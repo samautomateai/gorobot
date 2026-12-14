@@ -272,3 +272,68 @@ Extras
 		t.Fatal("bad layout accepted")
 	}
 }
+
+func TestProcess(t *testing.T) {
+	_, file, _, _ := runtime.Caller(0)
+	got := run(t, filepath.Join(filepath.Dir(file), "..", "..", "compatibility", "execution", "process.robot"))
+	for name, tr := range got {
+		if name != "Missing Command" && tr.Status != running.PASS {
+			t.Errorf("%s: %s", name, tr.Message)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	dir := t.TempDir()
+	src := `*** Settings ***
+Library    Process
+
+*** Test Cases ***
+Extras
+    Run Keyword And Expect Error    No active process.    Is Process Running
+    ${pid}=    Start Process    sleep 5    shell=True    alias=sleeper
+    ${running}=    Is Process Running    sleeper
+    Should Be True    ${running}
+    Process Should Be Running
+    Run Keyword And Expect Error    custom    Process Should Be Stopped    error_message=custom
+    Run Keyword And Expect Error    Getting results of unfinished processes is not supported.    Get Process Result
+    ${id}=    Get Process Id
+    ${r}=    Wait For Process    timeout=10ms
+    Should Be Equal    ${r}    ${None}
+    ${r}=    Wait For Process    timeout=10ms    on_timeout=terminate
+    Run Keyword And Expect Error    custom2    Process Should Be Running    error_message=custom2
+    ${rc}=    Get Process Result    rc=True
+    ${rc}    ${out}=    Get Process Result    sleeper    rc=True    stdout=True
+    ${all}=    Get Process Result
+    Start Process    sleep 5    shell=True    alias=second
+    Terminate Process    kill=True
+    Start Process    sleep 5    shell=True
+    Terminate Process
+    Start Process    sleep 5    shell=True
+    Terminate All Processes    kill=True
+    Switch Process    sleeper
+    Run Keyword And Expect Error    Non-existing index or alias 'nope'.    Switch Process    nope
+    ${r}=    Run Process    echo $GR_TEST    shell=True    env:GR_TEST=v    cwd=${CURDIR}
+    Should Be Equal    ${r.stdout}    v
+    ${r}=    Run Process    sh    -c    echo $A    env=${{{'A': 'x', 'PATH': '/usr/bin:/bin'}}}
+    Should Be Equal    ${r.stdout}    x
+    ${r}=    Run Process    cat    stdin=fed    stdout=${CURDIR}${/}out.txt    stderr=${CURDIR}${/}err.txt
+    Should Be Equal    ${r.stdout}    fed
+    ${r}=    Run Process    sleep 5    shell=True    timeout=20ms    on_timeout=kill
+    Run Keyword And Expect Error    *Invalid time*    Run Process    true    timeout=bad
+    Run Keyword And Expect Error    *No closing quotation*    Split Command Line    "open
+    ${j}=    Join Command Line    ${{['a', '']}}    x"y
+`
+	p := filepath.Join(dir, "p.robot")
+	if err := writeTestFile(p, src); err != nil {
+		t.Fatal(err)
+	}
+	for name, tr := range run(t, p) {
+		if tr.Status != running.PASS {
+			t.Errorf("%s: %s", name, tr.Message)
+		}
+	}
+	if args, _ := splitCommandLine(`a\ b c`); len(args) != 2 {
+		t.Fatalf("escape split: %v", args)
+	}
+}

@@ -149,6 +149,7 @@ jobs:
             compatibility/execution/semantics.robot \
             compatibility/execution/operatingsystem.robot \
             compatibility/execution/datetime.robot \
+            compatibility/execution/process.robot \
             compatibility/execution/tree
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
