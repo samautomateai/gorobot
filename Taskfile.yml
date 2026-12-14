@@ -70,3 +70,6 @@ tasks:
   sbom:
     cmds:
       - syft dir:. -o spdx-json=build/source.spdx.json
+  docker:resolve:
+    cmds:
+      - docker buildx imagetools inspect docker.io/library/golang:1.27.5
