@@ -56,7 +56,6 @@ jobs:
       - run: go build -o "$RUNNER_TEMP/gorobot" ./cmd/gorobot
       - run: python compatibility/parser_reference.py --binary "$RUNNER_TEMP/gorobot"
       - name: Generate compatibility evidence report
-        if: success() || failure()
         run: python compatibility/report.py
       - name: Collect Go coverage
         if: always()

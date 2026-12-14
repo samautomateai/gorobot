@@ -4,7 +4,7 @@ from report import validate, make_evidence
 
 class ReportTests(unittest.TestCase):
     def setUp(self):
-        self.scope = {"parserScope": "v3", "fixtures": [{"file": "fixtures/a.robot", "reference": True, "parser": True}]}
+        self.scope = {"reference": "7.5.1", "parserScope": "v3", "fixtures": [{"file": "fixtures/a.robot", "reference": True, "parser": True}]}
         self.reference = [{"fixture": "a", "passed": True}]
         self.parser = {"scope": "v3", "fixtures": [{"fixture": "a.robot", "matched": True}]}
 
