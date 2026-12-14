@@ -83,6 +83,24 @@ class ReportTests(unittest.TestCase):
         self.parser["fixtures"][0]["matched"] = "true"
         self.assertEqual([row[2] for row in validate(self.scope, self.reference, self.parser)], [False, False])
 
+    def test_rejects_invalid_result_structures(self):
+        for reference, parser in (({}, self.parser), (self.reference, []),
+                                  (self.reference, {"scope": "v3"})):
+            with self.subTest(reference=reference, parser=parser):
+                with self.assertRaisesRegex(ValueError, "invalid reference or parser"):
+                    validate(self.scope, reference, parser)
+
+    def test_rejects_malformed_result_entries(self):
+        for bad in (None, {"fixture": None}, {"fixture": 123}, "a"):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "malformed fixture evidence"):
+                    validate(self.scope, [bad], self.parser)
+
+    def test_missing_parser_scope_fails_closed(self):
+        self.parser.pop("scope")
+        with self.assertRaisesRegex(ValueError, "unexpected parser scope"):
+            validate(self.scope, self.reference, self.parser)
+
     def test_wrong_scope(self):
         self.parser["scope"] = "wrong"
         with self.assertRaises(ValueError):

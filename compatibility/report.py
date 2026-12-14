@@ -35,13 +35,17 @@ def validate(scope, reference, parser):
     expected = {kind: {Path(f["file"]).stem if kind == "reference" else Path(f["file"]).name
                        for f in scope["fixtures"] if f.get(kind)}
                 for kind in ("reference", "parser")}
+    if not isinstance(reference, list) or not isinstance(parser, dict) or not isinstance(parser.get("fixtures"), list):
+        raise ValueError("results: invalid reference or parser evidence structure")
     rows = []
     for kind, items, field in (("reference", reference, "passed"), ("parser", parser["fixtures"], "matched")):
+        if any(not isinstance(item, dict) or not isinstance(item.get("fixture"), str) for item in items):
+            raise ValueError(f"{kind}: malformed fixture evidence")
         names = [item["fixture"] for item in items]
         if len(names) != len(set(names)) or set(names) != expected[kind]:
             raise ValueError(f"{kind}: missing, duplicate or unexpected fixtures")
         rows.extend((kind, item["fixture"], item.get(field) is True) for item in items)
-    if parser["scope"] != scope["parserScope"]:
+    if parser.get("scope") != scope["parserScope"]:
         raise ValueError("unexpected parser scope")
     return rows
 
