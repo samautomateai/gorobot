@@ -56,6 +56,8 @@ type Result struct {
 	IterVars    [][2]string
 	Start2      string
 	Mode, Fill  string
+	// startNotified records that listeners received the start event.
+	startNotified bool
 }
 
 // Add appends a nested result.

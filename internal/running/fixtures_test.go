@@ -2,6 +2,7 @@ package running
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -283,5 +284,72 @@ func TestPythonLibraries(t *testing.T) {
 	got3 := runSource(t, "*** Settings ***\nLibrary    whatever_mod\n*** Test Cases ***\nT\n    Whatever\n", Options{}, nil)
 	if got3["T"].Status != FAIL {
 		t.Fatal("expected failure without interpreter")
+	}
+}
+
+func TestPythonListeners(t *testing.T) {
+	if pybridge.Executable() == "" {
+		t.Skip("no Python interpreter")
+	}
+	dir := t.TempDir()
+	out := filepath.Join(dir, "events.txt")
+	listener := filepath.Join(dir, "Lst.py")
+	os.WriteFile(listener, []byte(`
+from robot.libraries.BuiltIn import BuiltIn
+ROBOT_LISTENER_API_VERSION = 2
+events = []
+def start_suite(name, attrs): events.append("ss " + name)
+def end_suite(name, attrs): events.append("es " + attrs["status"])
+def start_test(name, attrs): events.append("st " + name)
+def end_test(name, attrs):
+    events.append("et " + attrs["status"])
+    BuiltIn().log("from listener")
+def start_keyword(name, attrs): events.append("sk " + name)
+def end_keyword(name, attrs): events.append("ek " + attrs["status"])
+def log_message(m): events.append("log " + m["message"])
+def message(m): events.append("msg " + m["level"])
+def output_file(p): events.append("out")
+def close():
+    open(r"`+out+`", "w").write("\n".join(events))
+`), 0o600)
+	broken := filepath.Join(dir, "Broken.py")
+	os.WriteFile(broken, []byte("ROBOT_LISTENER_API_VERSION = 2\ndef start_test(name, attrs):\n    raise RuntimeError('listener bug')\n"), 0o600)
+	src := "*** Test Cases ***\nT\n    Log    hello\n    Log    warn    WARN\n"
+	p := filepath.Join(dir, "s.robot")
+	os.WriteFile(p, []byte(src), 0o600)
+	s, err := Build([]string{p}, BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	r := NewRunner(Options{Console: &buf, Listeners: []string{listener, broken, "no_such_listener_mod:arg"}})
+	res := r.Run(s)
+	r.OutputWritten("output", filepath.Join(dir, "output.xml"))
+	r.Finish()
+	if res.Status != PASS {
+		t.Fatalf("status %s", res.Status)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ss S", "st T", "sk BuiltIn.Log", "log hello", "msg WARN", "et PASS", "es PASS", "out"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("missing event %q in %s", want, data)
+		}
+	}
+	var sawBug, sawMissing bool
+	for _, e := range r.Errors() {
+		sawBug = sawBug || strings.Contains(e.Text, "listener bug")
+		sawMissing = sawMissing || strings.Contains(e.Text, "no_such_listener_mod")
+	}
+	if !sawBug || !sawMissing {
+		t.Fatalf("listener errors not reported: %v", r.Errors())
+	}
+	if n, a := splitListenerSpec(`C:\x\l.py:arg`); n != `C:\x\l.py` || len(a) != 1 {
+		t.Fatalf("windows spec: %s %v", n, a)
+	}
+	if n, a := splitListenerSpec("mod;a;b"); n != "mod" || len(a) != 2 {
+		t.Fatalf("semicolon spec: %s %v", n, a)
 	}
 }

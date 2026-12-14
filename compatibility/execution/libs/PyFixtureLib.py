@@ -60,6 +60,9 @@ class PyFixtureLib:
     def helper(self):
         return "not exposed"
 
+    def call_other_python_keyword(self):
+        return BuiltIn().run_keyword("Add Numbers", "40")
+
     def call_builtin(self, value):
         BuiltIn().log("from python via builtin")
         return BuiltIn().get_variable_value("${FROM_SUITE}") + value

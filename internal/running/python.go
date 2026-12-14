@@ -142,10 +142,20 @@ func (r *Runner) pythonCallback(name string, args []any, kwargs [][2]any) (any, 
 	return r.RunKeywordItems(name, items)
 }
 
-// Close releases external resources such as the Python provider.
+// Close releases external resources such as the Python provider. Listeners
+// with pending output file events are closed by Finish instead.
 func (r *Runner) Close() {
+	if len(r.extraListeners) > 0 {
+		return
+	}
 	if r.python != nil {
 		r.python.Close()
 		r.python = nil
 	}
+}
+
+// Finish sends close events to listeners and stops the Python provider.
+func (r *Runner) Finish() {
+	r.CloseListeners()
+	r.Close()
 }

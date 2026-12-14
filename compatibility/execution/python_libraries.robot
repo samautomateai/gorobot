@@ -64,3 +64,7 @@ Conversion Failure
 Callback Into BuiltIn
     ${r}=    Call Builtin    !
     Should Be Equal    ${r}    suite!
+
+Nested Python Keyword Through BuiltIn
+    ${r}=    Call Other Python Keyword
+    Should Be Equal    ${r}    ${42}

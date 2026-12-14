@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"sort"
-	"sync"
 
 	"github.com/samautomateai/gorobot/internal/pyexpr"
 )
@@ -61,8 +60,6 @@ func (r *Ref) Call(args []any, kwargs map[string]any) (any, error) {
 }
 
 func (p *Provider) simple(req map[string]any) (any, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	resp, err := p.request(req, nil)
 	if err != nil {
 		return nil, err
@@ -141,9 +138,9 @@ func (f *Failure) Error() string { return f.Message }
 // Callback handles requests from Python code back into the engine.
 type Callback func(name string, args []any, kwargs [][2]any) (any, error)
 
-// Provider is a running Python keyword provider process.
+// Provider is a running Python keyword provider process. It is not safe for
+// concurrent use; nested requests issued from callbacks are supported.
 type Provider struct {
-	mu     sync.Mutex
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	out    *bufio.Reader
@@ -255,8 +252,6 @@ func (p *Provider) request(req map[string]any, cb Callback) (*response, error) {
 
 // Import loads a library and returns its handle, keywords and documentation.
 func (p *Provider) Import(name string, args []any, kwargs [][2]any, paths []string) (string, []Keyword, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	encoded := make([]any, 0, len(args)+len(kwargs))
 	for _, a := range args {
 		encoded = append(encoded, Encode(a))
@@ -284,8 +279,6 @@ func (p *Provider) Import(name string, args []any, kwargs [][2]any, paths []stri
 
 // Call runs a keyword method with arguments.
 func (p *Provider) Call(handle, method string, args []any, kwargs [][2]any, cb Callback) (any, []Log, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	enc := make([]any, len(args))
 	for i, a := range args {
 		enc[i] = Encode(a)
@@ -307,8 +300,6 @@ func (p *Provider) Call(handle, method string, args []any, kwargs [][2]any, cb C
 
 // Close stops the provider process.
 func (p *Provider) Close() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	_, _ = p.request(map[string]any{"method": "close"}, nil)
 	p.stdin.Close()
 	err := p.cmd.Wait()
@@ -438,4 +429,47 @@ func (p *Provider) Variables(path string, args []any) ([][2]any, error) {
 		out = append(out, [2]any{pyexpr.Str(pair[0]), pair[1]})
 	}
 	return out, nil
+}
+
+// Listener is a Python listener instance in the provider.
+type Listener struct {
+	Handle  string
+	Version int
+	Events  map[string]bool
+}
+
+// ImportListener loads a Python listener class or module.
+func (p *Provider) ImportListener(name string, args []any, paths []string) (*Listener, error) {
+	enc := make([]any, len(args))
+	for i, a := range args {
+		enc[i] = Encode(a)
+	}
+	v, err := p.simple(map[string]any{"method": "listener", "name": name, "args": enc, "paths": paths})
+	if err != nil {
+		return nil, err
+	}
+	d := v.(*pyexpr.Dict)
+	handle, _ := d.Get("handle")
+	version, _ := d.Get("version")
+	events, _ := d.Get("events")
+	l := &Listener{Handle: pyexpr.Str(handle), Version: int(version.(int64)), Events: map[string]bool{}}
+	for _, e := range events.(*pyexpr.List).Items {
+		l.Events[pyexpr.Str(e)] = true
+	}
+	return l, nil
+}
+
+// Event sends a listener event; callbacks let listeners run keywords.
+func (p *Provider) Event(l *Listener, event string, payload any, cb Callback) ([]Log, error) {
+	if !l.Events[event] {
+		return nil, nil
+	}
+	resp, err := p.request(map[string]any{"method": "event", "handle": l.Handle, "event": event, "version": l.Version, "payload": Encode(payload)}, cb)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != nil {
+		return resp.Logs, resp.Error
+	}
+	return resp.Logs, nil
 }

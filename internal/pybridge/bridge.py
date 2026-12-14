@@ -30,9 +30,13 @@ def _log(message, level="INFO", html=False):
 def _callback(kind, **payload):
     """Ask the GoRobot engine to do something (for example run a keyword)."""
     payload["callback"] = kind
-    PROTOCOL_OUT.write(json.dumps(payload) + "\n")
-    PROTOCOL_OUT.flush()
-    reply = json.loads(sys.stdin.readline())
+    _write(payload)
+    while True:
+        reply = json.loads(sys.stdin.readline())
+        if "method" not in reply:
+            break
+        # The engine may call back into Python while serving this callback.
+        _write(_dispatch(reply))
     if "callback_error" in reply:
         raise AssertionError(reply["callback_error"])
     return decode(reply.get("callback_result"))
@@ -372,6 +376,22 @@ def _variables(path, args):
     return result
 
 
+class _Model(types.SimpleNamespace):
+    """Read-only stand-in for Robot Framework model objects given to v3 listeners."""
+
+    def __str__(self):
+        return getattr(self, "name", "")
+
+
+def _namespace(payload):
+    if isinstance(payload, dict):
+        obj = _Model(**{k: _namespace(v) if isinstance(v, dict) else v for k, v in payload.items()})
+        status = payload.get("status")
+        obj.passed, obj.failed, obj.skipped = status == "PASS", status == "FAIL", status == "SKIP"
+        return obj
+    return payload
+
+
 def _error(exc):
     name = type(exc).__name__
     message = str(exc)
@@ -401,54 +421,98 @@ def _capture_stdout():
             _log(line, level)
 
 
+_STATE = {"libraries": {}}
+
+
+def _dispatch(request):
+    libraries = _STATE["libraries"]
+    response = {"id": request.get("id")}
+    saved = list(_LOGS)
+    del _LOGS[:]
+    try:
+        method = request["method"]
+        if method == "import":
+            lib = _import(request["name"], (request.get("args") or []), request.get("paths", []))
+            handle = str(len(libraries) + 1)
+            libraries[handle] = lib
+            response["result"] = {"handle": handle, "keywords": _keywords(lib),
+                                  "doc": inspect.getdoc(lib) or ""}
+        elif method == "call":
+            lib = libraries[request["handle"]]
+            args = [decode(a) for a in (request.get("args") or [])]
+            kwargs = {k: decode(v) for k, v in (request.get("kwargs") or [])}
+            method_name = request["method_name"]
+            if method_name.startswith("__dynamic__:"):
+                value = lib.run_keyword(method_name[len("__dynamic__:"):], args, kwargs) if kwargs else lib.run_keyword(method_name[len("__dynamic__:"):], args)
+            else:
+                func = getattr(lib, method_name)
+                args, kwargs = _convert(func, args, kwargs)
+                value = func(*args, **kwargs)
+            response["result"] = encode(value)
+        elif method == "variables":
+            response["result"] = _variables(request["path"], (request.get("args") or []))
+        elif method == "listener":
+            target = _import(request["name"], request.get("args") or [], request.get("paths") or [])
+            handle = str(len(libraries) + 1)
+            libraries[handle] = target
+            version = int(getattr(target, "ROBOT_LISTENER_API_VERSION", 3))
+            events = [e for e in ("start_suite", "end_suite", "start_test", "end_test", "start_keyword",
+                                  "end_keyword", "log_message", "message", "output_file", "log_file",
+                                  "report_file", "xunit_file", "close") if callable(getattr(target, e, None))]
+            response["result"] = encode({"handle": handle, "version": version, "events": events})
+        elif method == "event":
+            target = libraries[request["handle"]]
+            func = getattr(target, request["event"])
+            payload = decode(request.get("payload"))
+            if request["event"] in ("close",):
+                func()
+            elif request["event"] in ("output_file", "log_file", "report_file", "xunit_file"):
+                func(payload)
+            elif request["version"] == 2:
+                if request["event"] in ("log_message", "message"):
+                    func(payload)
+                else:
+                    func(payload.get("name"), payload)
+            else:
+                obj = _namespace(payload)
+                if request["event"] in ("log_message", "message"):
+                    func(obj)
+                else:
+                    func(obj, obj)
+            response["result"] = None
+        elif method == "getattr":
+            response["result"] = encode(getattr(_REFS[request["ref"]], request["name"]))
+        elif method == "call_ref":
+            target = _REFS[request["ref"]]
+            args = [decode(a) for a in (request.get("args") or [])]
+            kwargs = {k: decode(v) for k, v in (request.get("kwargs") or [])}
+            response["result"] = encode(target(*args, **kwargs))
+        elif method == "close":
+            response["result"] = None
+            response["close"] = True
+        else:
+            raise ValueError("Unknown method %r" % method)
+    except BaseException as exc:  # noqa: BLE001 - every failure is reported to the engine
+        response["error"] = _error(exc)
+    _capture_stdout()
+    response["logs"] = list(_LOGS)
+    _LOGS[:] = saved
+    return response
+
+
+def _write(message):
+    PROTOCOL_OUT.write(json.dumps(message) + "\n")
+    PROTOCOL_OUT.flush()
+
+
 def main():
     _install_shim()
-    libraries = {}
     for raw in sys.stdin:
-        request = json.loads(raw)
-        response = {"id": request.get("id")}
-        del _LOGS[:]
-        try:
-            method = request["method"]
-            if method == "import":
-                lib = _import(request["name"], (request.get("args") or []), request.get("paths", []))
-                handle = str(len(libraries) + 1)
-                libraries[handle] = lib
-                response["result"] = {"handle": handle, "keywords": _keywords(lib),
-                                      "doc": inspect.getdoc(lib) or ""}
-            elif method == "call":
-                lib = libraries[request["handle"]]
-                args = [decode(a) for a in (request.get("args") or [])]
-                kwargs = {k: decode(v) for k, v in (request.get("kwargs") or [])}
-                method_name = request["method_name"]
-                if method_name.startswith("__dynamic__:"):
-                    value = lib.run_keyword(method_name[len("__dynamic__:"):], args, kwargs) if kwargs else lib.run_keyword(method_name[len("__dynamic__:"):], args)
-                else:
-                    func = getattr(lib, method_name)
-                    args, kwargs = _convert(func, args, kwargs)
-                    value = func(*args, **kwargs)
-                response["result"] = encode(value)
-            elif method == "variables":
-                response["result"] = _variables(request["path"], (request.get("args") or []))
-            elif method == "getattr":
-                response["result"] = encode(getattr(_REFS[request["ref"]], request["name"]))
-            elif method == "call_ref":
-                target = _REFS[request["ref"]]
-                args = [decode(a) for a in (request.get("args") or [])]
-                kwargs = {k: decode(v) for k, v in (request.get("kwargs") or [])}
-                response["result"] = encode(target(*args, **kwargs))
-            elif method == "close":
-                PROTOCOL_OUT.write(json.dumps({"id": request.get("id"), "result": None}) + "\n")
-                PROTOCOL_OUT.flush()
-                return
-            else:
-                raise ValueError("Unknown method %r" % method)
-        except BaseException as exc:  # noqa: BLE001 - every failure is reported to the engine
-            response["error"] = _error(exc)
-        _capture_stdout()
-        response["logs"] = list(_LOGS)
-        PROTOCOL_OUT.write(json.dumps(response) + "\n")
-        PROTOCOL_OUT.flush()
+        response = _dispatch(json.loads(raw))
+        closing = response.pop("close", False)
+        _write(response)
+        if closing:
+            return
 
 
 if __name__ == "__main__":

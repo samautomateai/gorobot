@@ -42,6 +42,8 @@ type Options struct {
 	Metadata      [][2]string
 	// Randomize is all, suites, tests or none, optionally followed by :seed.
 	Randomize string
+	// Listeners are Python listener specifications (name or path, optional :args).
+	Listeners []string
 }
 
 // NamedValue is a variable name and value pair.
@@ -88,6 +90,9 @@ type Runner struct {
 	template    string
 	testMessage *string
 	python      *pybridge.Provider
+	// extraListeners are listeners loaded from --listener (Python).
+	extraListeners []Listener
+	inListener     bool
 }
 
 // NewRunner creates a runner.
@@ -137,13 +142,14 @@ func (r *Runner) Log(level, text string, html bool) {
 	m := Message{Time: time.Now(), Level: level, Text: text, HTML: html}
 	if level == "WARN" || level == "ERROR" {
 		r.errors = append(r.errors, m)
-		if r.opts.Listener != nil {
-			r.opts.Listener.Message(m)
+		for _, l := range r.listeners() {
+			l.Message(m)
 		}
 	}
 	if levels[level] < r.threshold {
 		return
 	}
+	r.notifyLog(m)
 	if c := r.current(); c != nil {
 		c.Items = append(c.Items, Item{Message: &m})
 	}
@@ -155,6 +161,14 @@ func (r *Runner) reportError(text string) {
 	if r.opts.Listener != nil {
 		r.opts.Listener.Message(m)
 	}
+	if r.inListener {
+		return
+	}
+	r.inListener = true
+	for _, l := range r.extraListeners {
+		l.Message(m)
+	}
+	r.inListener = false
 }
 
 func (r *Runner) currentUserKeyword() *UserKeyword {
@@ -176,6 +190,7 @@ func (r *Runner) Run(s *Suite) *SuiteResult {
 	}
 	r.randomize(s)
 	defer r.Close()
+	r.loadListeners()
 	for _, vf := range r.opts.VariableFiles {
 		path, argStr, _ := strings.Cut(vf, ";")
 		var args []any
@@ -213,8 +228,8 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *
 			res.Metadata[i][1] = v
 		}
 	}
-	if r.opts.Listener != nil {
-		r.opts.Listener.StartSuite(s, res)
+	for _, l := range r.listeners() {
+		l.StartSuite(s, res)
 	}
 	failure := parentFailure
 	skipped := ""
@@ -248,8 +263,8 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *
 	}
 	res.Status = suiteStatus(res)
 	res.Elapsed = time.Since(res.Start)
-	if r.opts.Listener != nil {
-		r.opts.Listener.EndSuite(s, res)
+	for _, l := range r.listeners() {
+		l.EndSuite(s, res)
 	}
 	r.scopes.EndSuite()
 	r.suite, r.suiteModel, r.ns = prevSuite, prevModel, prevNS
@@ -350,8 +365,8 @@ func (r *Runner) runTest(t *Test, suite *SuiteResult, parentFailure, parentSkip 
 		res.Doc = v
 	}
 	r.setTestVariables(res)
-	if r.opts.Listener != nil {
-		r.opts.Listener.StartTest(t, res)
+	for _, l := range r.listeners() {
+		l.StartTest(t, res)
 	}
 	r.execTest(t, res, parentFailure, parentSkip)
 	if res.Status == FAIL && (hasTag(res.Tags, "robot:skip-on-failure") || anyTag(res.Tags, r.opts.SkipOnFailure)) {
@@ -366,8 +381,8 @@ func (r *Runner) runTest(t *Test, suite *SuiteResult, parentFailure, parentSkip 
 	if res.Status == FAIL && (r.opts.ExitOnFailure || hasTag(res.Tags, "robot:exit-on-failure")) {
 		r.stopped = true
 	}
-	if r.opts.Listener != nil {
-		r.opts.Listener.EndTest(t, res)
+	for _, l := range r.listeners() {
+		l.EndTest(t, res)
 	}
 	r.scopes.EndTest()
 	r.test, r.testModel = nil, nil
@@ -671,9 +686,57 @@ func (r *Runner) startResult(res *Result) *Result {
 	return res
 }
 
+func (r *Runner) listeners() []Listener {
+	var out []Listener
+	if r.opts.Listener != nil {
+		out = append(out, r.opts.Listener)
+	}
+	if !r.inListener {
+		out = append(out, r.extraListeners...)
+	}
+	return out
+}
+
+func (r *Runner) keywordEvent(res *Result, start bool) {
+	if r.inListener || len(r.extraListeners) == 0 || start && res.startNotified {
+		return
+	}
+	if start {
+		res.startNotified = true
+	}
+	r.inListener = true
+	defer func() { r.inListener = false }()
+	for _, l := range r.extraListeners {
+		if kl, ok := l.(KeywordListener); ok {
+			if start {
+				kl.StartKeyword(res)
+			} else {
+				kl.EndKeyword(res)
+			}
+		}
+	}
+}
+
+func (r *Runner) notifyLog(m Message) {
+	if r.inListener || len(r.extraListeners) == 0 {
+		return
+	}
+	r.inListener = true
+	defer func() { r.inListener = false }()
+	for _, l := range r.extraListeners {
+		if pl, ok := l.(*pyListener); ok {
+			pl.LogMessage(m)
+		}
+	}
+}
+
 // finish completes a result from an error and returns the error.
 func (r *Runner) finish(res *Result, err error) error {
 	res.Elapsed = time.Since(res.Start)
+	if res.Type == "KEYWORD" || res.Type == "SETUP" || res.Type == "TEARDOWN" {
+		r.keywordEvent(res, true)
+		defer r.keywordEvent(res, false)
+	}
 	if err == nil {
 		res.Status = PASS
 		return nil
@@ -729,6 +792,7 @@ func (r *Runner) runKeywordStep(st Step) error {
 	if err := checkAssign(st.Assign); err != nil {
 		return r.finish(res, err)
 	}
+	r.keywordEvent(res, true)
 	r.stack = append(r.stack, res)
 	r.depth++
 	value, err := r.invoke(h, rawItems(st.Args), res)
@@ -1134,6 +1198,7 @@ func (r *Runner) RunKeywordItems(name string, items []argItem) (any, error) {
 		return nil, r.finish(res, &ExecError{Message: fmt.Sprintf("No keyword with name '%s' found.", name), Syntax: true})
 	}
 	r.describe(res, h)
+	r.keywordEvent(res, true)
 	r.stack = append(r.stack, res)
 	r.depth++
 	v, err := r.invoke(h, items, res)

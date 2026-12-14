@@ -38,6 +38,7 @@ Run options:
   -R --rerunfailed xml    Select tests that failed in an earlier output.xml.
      --variablefile file[;args]  Read global variables from a JSON, Python or YAML file.
   -A --argumentfile file  Read options and paths from a file (one per line).
+     --listener name[:args] *  Python listener class, module or path.
   -P --pythonpath path *  Additional locations for Python keyword libraries.
   -x --xunit file         xUnit compatible result file.
   -G --settag tag *       Add tag to all executed tests.
@@ -166,7 +167,7 @@ func parseArgs(args []string) (*runConfig, error) {
 		"-e": true, "--exclude": true, "-v": true, "--variable": true, "-d": true, "--outputdir": true, "-o": true, "--output": true, "-l": true, "--log": true, "-r": true, "--report": true,
 		"-L": true, "--loglevel": true, "-N": true, "--name": true, "-F": true, "--extension": true, "--skip": true,
 		"--skiponfailure": true, "-P": true, "--pythonpath": true, "-x": true, "--xunit": true, "-G": true, "--settag": true,
-		"-D": true, "--doc": true, "-M": true, "--metadata": true, "--randomize": true, "--console": true, "-R": true, "--rerunfailed": true, "--variablefile": true, "-W": true, "--consolewidth": true, "-C": true, "--consolecolors": true}
+		"-D": true, "--doc": true, "--listener": true, "-M": true, "--metadata": true, "--randomize": true, "--console": true, "-R": true, "--rerunfailed": true, "--variablefile": true, "-W": true, "--consolewidth": true, "-C": true, "--consolecolors": true}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") || a == "-" {
@@ -246,6 +247,8 @@ func parseArgs(args []string) (*runConfig, error) {
 			c.console = name[2:]
 		case "--nostatusrc":
 			c.noRC = true
+		case "--listener":
+			c.opts.Listeners = append(c.opts.Listeners, value)
 		case "--skip":
 			c.opts.Skip = append(c.opts.Skip, value)
 		case "--skiponfailure":
@@ -347,10 +350,13 @@ func execute(args []string, out, stderr io.Writer) int {
 		}
 		if err := writeFile(path, wr.write); err != nil {
 			fmt.Fprintf(stderr, "[ ERROR ] Writing %s file '%s' failed: %v\n", strings.ToLower(wr.label), path, err)
+			r.Finish()
 			return 252
 		}
 		fmt.Fprintf(out, "%-8s %s\n", wr.label+":", path)
+		r.OutputWritten(strings.ToLower(wr.label), path)
 	}
+	r.Finish()
 	failed := result.Stats().Fail + failedTeardowns(result)
 	if c.noRC {
 		failed = 0
