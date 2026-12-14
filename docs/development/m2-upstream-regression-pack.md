@@ -23,3 +23,7 @@ Inventory records now distinguish `reference-runner` (under `robot/`), `fixture-
 ## First differential diagnostic probe
 
 Build `go build -o build/gorobot ./cmd/gorobot` and install `compatibility/requirements.txt`, then run `python3 compatibility/parser_differential.py --gorobot build/gorobot --output build/parser-differential.json compatibility/fixtures/smoke.robot`. This compares only whether the pinned Robot parser and native parser report errors. It does **not** assert AST equality, diagnostic-message equality or execution compatibility. The reference error traversal must be broadened to nested AST nodes before it can serve as an acceptance gate. This probe is intentionally not added to required CI yet.
+
+## Nested reference syntax diagnostics
+
+The differential probe now traverses nested Robot Framework AST nodes, collecting node-level and token-level errors, with unit tests for nested syntax errors. The checker still compares error presence only: exact diagnostics, source spans, AST shape and execution semantics are outside its present scope. It remains an exploratory tool rather than a required compatibility gate.

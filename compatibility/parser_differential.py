@@ -3,6 +3,7 @@
 This is a differential diagnostic probe, not full AST equivalence certification.
 """
 import argparse
+import ast
 import json
 import subprocess
 import sys
@@ -11,18 +12,27 @@ from pathlib import Path
 from robot.api import get_model
 
 
-def reference(path: Path) -> dict:
-    model = get_model(str(path))
+def collect_errors(model) -> list[dict]:
+    """Walk the full Robot AST, including nested blocks and invalid statements."""
     errors = []
-    for node in model:
-        for token in getattr(node, "tokens", ()):
-            if getattr(token, "error", None):
-                errors.append({"line": token.lineno, "message": token.error})
+    for node in ast.walk(model):
+        line = getattr(node, "lineno", None)
+        for message in getattr(node, "errors", ()) or ():
+            errors.append({"line": line, "message": str(message)})
+        for token in getattr(node, "tokens", ()) or ():
+            message = getattr(token, "error", None)
+            if message:
+                errors.append({"line": getattr(token, "lineno", line), "message": str(message)})
+    return sorted(errors, key=lambda item: (item["line"] or 0, item["message"]))
+
+
+def reference(path: Path) -> dict:
+    errors = collect_errors(get_model(str(path)))
     return {"hasErrors": bool(errors), "errors": errors}
 
 
 def native(path: Path, executable: Path) -> dict:
-    process = subprocess.run([str(executable), "parse", str(path)],
+    process = subprocess.run([str(executable.resolve()), "parse", str(path.resolve())],
                              capture_output=True, text=True, timeout=30, check=False)
     return {"hasErrors": process.returncode != 0,
             "exitCode": process.returncode, "stderr": process.stderr.strip()}
