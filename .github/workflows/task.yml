@@ -170,3 +170,9 @@ jobs:
           export PATH="$RUNNER_TEMP/licence-venv/bin:$PATH"
           python3 -m pip install --require-hashes -r compatibility/requirements.txt
           task license:dependencies
+      - name: Install pinned OpenSpec CLI
+        if: success() || failure()
+        run: npm install --global @fission-ai/openspec@1.1.1
+      - name: Validate all OpenSpec specifications
+        if: success() || failure()
+        run: task spec:validate

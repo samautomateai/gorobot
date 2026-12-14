@@ -76,3 +76,6 @@ tasks:
   license:dependencies:
     cmds:
       - python3 engineering/check_licenses.py build/source.spdx.json
+  spec:validate:
+    cmds:
+      - openspec validate --all --strict
