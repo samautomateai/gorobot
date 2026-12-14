@@ -141,6 +141,7 @@
     "Iteration 12: build 15 passed; build 17 running. Select Astral python-build-standalone release 20261211, CPython 3.15.3 GIL-enabled install_only candidates. Add explicit upstream metadata resolver and manual evidence workflow. Actual asset resolution, attestation and licence review pending.",
     "Iteration 13: build 17 passed; build 19 running. Enable candidate resolver on feature-branch pushes and add TAR.GZ regression tests. Upstream API inaccessible from assistant web environment; no candidate lock promoted.",
     "Iteration 14: runtime resolution run 1 failed with upstream HTTP 403 after successful SHA-256 checkout and Go setup. Supply read-only workflow token. Add M1 semantic XML comparator and regression tests; native execution remains unsupported.",
-    "Iteration 15: authenticated runtime resolution run 2 passed; CI 23 running. Start M2 native space-separated lexer with source positions, UTF-8 validation and regression tests. Candidate runtime metadata review and native parser semantics remain outstanding."
+    "Iteration 15: authenticated runtime resolution run 2 passed; CI 23 running. Start M2 native space-separated lexer with source positions, UTF-8 validation and regression tests. Candidate runtime metadata review and native parser semantics remain outstanding.",
+    "Iteration 16: runtime candidate artifact 16736089091 located, not reviewed. CI 25 running. Add native section AST, pipe row lexing, comment handling and continuation folding with regression tests. Semantic parsing remains outstanding."
   ]
 }

@@ -29,7 +29,10 @@ func Lex(source string) ([]Row,error) {
 	for i,line:=range strings.Split(source,"\n") {
 		line=strings.TrimSuffix(line,"\r")
 		if strings.HasPrefix(strings.TrimSpace(line),"|") {
-			return nil,fmt.Errorf("line %d: pipe syntax not supported",i+1)
+			row,err:=lexPipe(line,i+1)
+			if err!=nil{return nil,err}
+			rows=append(rows,row)
+			continue
 		}
 		row:=Row{Line:i+1}
 		start:=0
@@ -55,4 +58,25 @@ func Lex(source string) ([]Row,error) {
 		rows=append(rows,row)
 	}
 	return rows,nil
+}
+
+func lexPipe(line string, number int) (Row,error) {
+	row:=Row{Line:number}
+	start:=strings.IndexByte(line,'|')+1
+	for i:=start;i<len(line);i++ {
+		if line[i]=='\\' && i+1<len(line){i++;continue}
+		if line[i]!='|' {continue}
+		if i>start && line[i-1]!=' ' && line[i-1]!='\t'{continue}
+		if i+1<len(line) && line[i+1]!=' ' && line[i+1]!='\t'{continue}
+		raw:=line[start:i]
+		trimmed:=strings.TrimLeft(raw," \t")
+		row.Cells=append(row.Cells,Cell{Text:strings.TrimRight(trimmed," \t"),Column:start+len(raw)-len(trimmed)+1})
+		start=i+1
+	}
+	if strings.TrimSpace(line[start:])!="" {
+		raw:=line[start:]
+		trimmed:=strings.TrimLeft(raw," \t")
+		row.Cells=append(row.Cells,Cell{Text:strings.TrimRight(trimmed," \t"),Column:start+len(raw)-len(trimmed)+1})
+	}
+	return row,nil
 }

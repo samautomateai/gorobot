@@ -13,7 +13,7 @@ func TestLex(t *testing.T) {
 }
 
 func TestUnsupported(t *testing.T) {
-	for _,source:=range []string{"| Log | hello |",string([]byte{255})}{
+	for _,source:=range []string{string([]byte{255})}{
 		if _,err:=Lex(source);err==nil{t.Fatal("accepted unsupported input")}
 	}
 }
