@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from regression_inventory import inventory, upstream_revision
+from regression_inventory import classify, inventory, upstream_revision
 
 
 class RegressionInventoryTests(unittest.TestCase):
@@ -30,6 +30,12 @@ class RegressionInventoryTests(unittest.TestCase):
             root = Path(directory)
             (root / "test.robot").write_text("*** Test Cases ***\\nTest\\n    No Operation\\n")
             self.assertEqual(inventory(root, revision="a" * 40)["revision"], "a" * 40)
+
+    def test_classification_keeps_runner_and_data_separate(self):
+        self.assertEqual(classify("robot/tags/test_tags.robot"), "reference-runner")
+        self.assertEqual(classify("testdata/tags/test_tags.robot"), "fixture-dependency")
+        self.assertEqual(classify("testresources/example.resource"), "fixture-dependency")
+        self.assertEqual(classify("README.rst"), "review-required")
 
     def test_rejects_empty_pack(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -12,6 +12,17 @@ from pathlib import Path
 EXTENSIONS = {".robot", ".resource", ".tsv", ".rst"}
 
 
+def classify(path: str) -> str:
+    """Conservative routing, not a claim of native compatibility."""
+    parts = path.lower().split("/")
+    if "testdata" in parts or "testresources" in parts or "resources" in parts:
+        return "fixture-dependency"
+    if "robot" in parts:
+        return "reference-runner"
+    return "review-required"
+
+
+
 def upstream_revision(root: Path) -> str:
     checkout = root.resolve()
     try:
@@ -41,6 +52,7 @@ def inventory(root: Path, revision: str | None = None) -> dict:
             "sha256": hashlib.sha256(content).hexdigest(),
             "bytes": len(content),
             "kind": path.suffix.lower().lstrip("."),
+            "classification": classify(relative),
             "status": "not-converted",
         })
     if not cases:

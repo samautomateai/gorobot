@@ -15,3 +15,7 @@ The inventory command now records the upstream Git HEAD revision and rejects dir
 ## First upstream-derived native parser regression
 
 `internal/syntax/parser_test.go::TestUpstreamTestTagsStructure` adapts the short upstream Robot Framework **v7.5.1** fixture `atest/testdata/tags/test_tags.robot`. It checks native Go section and cell preservation for suite-level `Test Tags` and per-test `[Tags]`. This is **structural parsing only**: it does not yet validate semantic tag inheritance, execution or complete differential parity. The upstream acceptance runner `atest/robot/tags/test_tags.robot` exercises those behaviours and remains pending conversion.
+
+## Classification rules
+
+Inventory records now distinguish `reference-runner` (under `robot/`), `fixture-dependency` (under `testdata/`, `testresources/` or `resources/`) and `review-required`. These are conservative path-based classifications, **not** statements that tests are converted or runnable natively. Conversion status stays `not-converted` until verified independently. Do not count runner and fixture files as equivalent test cases.
