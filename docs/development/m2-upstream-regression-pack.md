@@ -55,3 +55,14 @@ The CI reference job now runs the M2 diagnostic probe against the repository's e
 The pinned reference harness now produces a schema-2 AST comparison report with bounded, deterministic structural differences. Each mismatch includes a JSON-pointer-style path (for example `/tests/0/calls/1/arguments/0`), reason, reference value and native value. The comparison covers declarations, keyword calls (including assignments and source lines) and the existing supported control-block projection. It does **not** claim to compare every RF AST node or certify execution. The existing reference CI job runs this projection comparison and fails on differences.
 
 Run `python compatibility/parser_reference.py --binary build/gorobot --output build/ast-parity.json` to compare the maintained fixtures, or repeat `--fixture PATH` for specific upstream fixtures. Invalid native output and non-zero parser exit codes are recorded as failures, not matches. The report retains explicit false certification flags until full upstream coverage is demonstrated.
+
+## Batch structural AST regression
+
+The structural AST projection can now run across the entire pinned fixture-dependency inventory with content-integrity verification and resumable, atomic JSON reporting. Unlike the error-presence differential, this checks declaration names, kinds and lines, keyword calls and assignments, and supported control-flow block structure, retaining exact mismatch paths. The report explicitly records the projection and does not certify full AST or execution parity.
+
+```bash
+python compatibility/ast_regression_batch.py --inventory build/upstream-inventory.json --root /src/robotframework/atest --gorobot build/gorobot --output build/upstream-ast.json --limit 100
+python compatibility/ast_regression_batch.py --inventory build/upstream-inventory.json --root /src/robotframework/atest --gorobot build/gorobot --output build/upstream-ast.json --resume
+```
+
+Upstream fixture dependencies may contain syntax outside the currently supported Go parser. Such files are recorded as mismatches, not silently skipped or counted as compatible. The batch runner is an investigation and conversion tool, not a release gate until the official corpus has been pinned, exercised and triaged.
