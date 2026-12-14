@@ -13,7 +13,7 @@ class CorpusCategoriesTests(unittest.TestCase):
         self.assertEqual(category_for(item), ["keyword-calls", "nested-control-flow", "source-position"])
 
     def test_parse_failure(self):
-        self.assertEqual(category_for({"error": "native parse failed", "exitCode": 1}), "native-parse")
+        self.assertEqual(category_for({"error": "native parse failed", "exitCode": 1}), ["native-parse"])
 
     def test_aggregate_counts_are_per_fixture(self):
         report = {"revision": "abc", "binaryFingerprint": "def", "selected": 2,

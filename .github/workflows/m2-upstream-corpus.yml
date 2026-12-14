@@ -43,6 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           git clone --filter=blob:none --depth=1 --branch "$UPSTREAM_REF" https://github.com/robotframework/robotframework.git "$RUNNER_TEMP/robotframework"
+          mkdir -p compatibility/results
           git -C "$RUNNER_TEMP/robotframework" rev-parse HEAD | tee compatibility/results/upstream-revision.txt
       - name: Inventory and compare all selected upstream fixtures
         shell: bash

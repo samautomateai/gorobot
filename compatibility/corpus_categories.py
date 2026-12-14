@@ -17,9 +17,9 @@ CATEGORIES = (
 def category_for(item):
     error = str(item.get("error", "")).lower()
     if "native parse" in error or item.get("exitCode") is not None:
-        return "native-parse"
+        return ["native-parse"]
     if error:
-        return "infrastructure-or-reference"
+        return ["infrastructure-or-reference"]
     categories = set()
     for diff in item.get("differences", []):
         path = diff.get("path", "")
