@@ -49,3 +49,9 @@ Exit 1 means at least one diagnostic mismatch; zero means only error-presence ag
 The batch runner now checks every selected fixture's SHA-256 against the inventory before comparison and binds resume reports to a fingerprint of the complete inventory. Modifying a fixture after inventory creation, or resuming against a changed manifest even at the same revision, fails closed. This prevents misleading reuse of earlier comparison results.
 
 The CI reference job now runs the M2 diagnostic probe against the repository's existing smoke fixture and uploads its JSON evidence. This is a narrow error-presence gate, not full upstream regression coverage or AST equivalence. Full upstream batch execution remains operator-driven until the official checkout and case expectations are integrated.
+
+## Structural AST projection and mismatch reports
+
+The pinned reference harness now produces a schema-2 AST comparison report with bounded, deterministic structural differences. Each mismatch includes a JSON-pointer-style path (for example `/tests/0/calls/1/arguments/0`), reason, reference value and native value. The comparison covers declarations, keyword calls (including assignments and source lines) and the existing supported control-block projection. It does **not** claim to compare every RF AST node or certify execution. The existing reference CI job runs this projection comparison and fails on differences.
+
+Run `python compatibility/parser_reference.py --binary build/gorobot --output build/ast-parity.json` to compare the maintained fixtures, or repeat `--fixture PATH` for specific upstream fixtures. Invalid native output and non-zero parser exit codes are recorded as failures, not matches. The report retains explicit false certification flags until full upstream coverage is demonstrated.
