@@ -57,6 +57,25 @@ jobs:
       - run: python compatibility/parser_reference.py --binary "$RUNNER_TEMP/gorobot"
       - name: Generate compatibility evidence report
         run: python compatibility/report.py
+      - name: Verify machine-readable M1 evidence provenance
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          evidence = json.loads(Path("compatibility/results/compatibility-evidence.json").read_text(encoding="utf-8"))
+          scope = json.loads(Path("compatibility/scope.json").read_text(encoding="utf-8"))
+          expected = sum(bool(f.get(kind)) for f in scope["fixtures"] for kind in ("reference", "parser"))
+          assert evidence["schema"] == 1
+          assert evidence["commit"] == os.environ["GITHUB_SHA"]
+          assert evidence["referenceVersion"] == scope["reference"]
+          assert evidence["parserScope"] == scope["parserScope"]
+          assert evidence["nativeExecutionCertified"] is False
+          assert evidence["total"] == evidence["passed"] == len(evidence["fixtures"]) == expected
+          assert all(item["passed"] is True for item in evidence["fixtures"])
+          print(f"Verified {expected} M1 fixture checks at {evidence['commit']}")
+          PY
       - name: Collect Go coverage
         if: always()
         run: |
