@@ -143,6 +143,7 @@
     "Iteration 14: runtime resolution run 1 failed with upstream HTTP 403 after successful SHA-256 checkout and Go setup. Supply read-only workflow token. Add M1 semantic XML comparator and regression tests; native execution remains unsupported.",
     "Iteration 15: authenticated runtime resolution run 2 passed; CI 23 running. Start M2 native space-separated lexer with source positions, UTF-8 validation and regression tests. Candidate runtime metadata review and native parser semantics remain outstanding.",
     "Iteration 16: runtime candidate artifact 16736089091 located, not reviewed. CI 25 running. Add native section AST, pipe row lexing, comment handling and continuation folding with regression tests. Semantic parsing remains outstanding.",
-    "Iteration 17: CI 27 running. Add semantic declaration model, keyword call and assignment classification, native parse CLI and regression tests. Control-flow semantics and differential certification remain outstanding."
+    "Iteration 17: CI 27 running. Add semantic declaration model, keyword call and assignment classification, native parse CLI and regression tests. Control-flow semantics and differential certification remain outstanding.",
+    "Iteration 18: CI 27 passed; CI 29 queued. Add nested control-flow tree and structural diagnostics, expose tree in parse JSON, add regression tests. Inline IF and complete RF semantic validation remain outstanding."
   ]
 }

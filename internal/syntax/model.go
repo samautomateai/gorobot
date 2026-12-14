@@ -17,6 +17,7 @@ type Definition struct {
 	Kind string `json:"kind"`
 	Line int `json:"line"`
 	Body []Instruction `json:"body"`
+	Tree []Node `json:"tree"`
 }
 
 type Instruction struct {
@@ -101,6 +102,13 @@ func BuildModel(doc Document)(Model,error){
 				if err!=nil{return m,err}
 				current.Body=append(current.Body,item)
 			}
+		}
+	}
+	for _,defs:=range [][]Definition{m.Tests,m.Keywords}{
+		for i:=range defs{
+			tree,err:=BuildTree(defs[i].Body)
+			if err!=nil{return m,err}
+			defs[i].Tree=tree
 		}
 	}
 	return m,nil
