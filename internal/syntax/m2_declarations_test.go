@@ -19,10 +19,10 @@ func TestM2SettingsVariablesContinuations(t *testing.T) {
 		t.Fatalf("unexpected declaration counts: %d settings, %d variables", len(model.Settings), len(model.Variables))
 	}
 	cases := []struct {
-		got Instruction
-		name string
+		got       Instruction
+		name      string
 		arguments []string
-		line int
+		line      int
 	}{
 		{model.Settings[0], "Documentation", []string{"First line", "Second line"}, 2},
 		{model.Settings[3], "Metadata", []string{"owner", "qa"}, 6},
@@ -31,7 +31,7 @@ func TestM2SettingsVariablesContinuations(t *testing.T) {
 	}
 	for _, tc := range cases {
 		if tc.got.Name != tc.name || tc.got.Line != tc.line || !reflect.DeepEqual(tc.got.Arguments, tc.arguments) {
-		    t.Errorf("%s: got %#v, want line %d args %#v", tc.name, tc.got, tc.line, tc.arguments)
+			t.Errorf("%s: got %#v, want line %d args %#v", tc.name, tc.got, tc.line, tc.arguments)
 		}
 	}
 }
