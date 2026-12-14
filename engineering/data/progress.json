@@ -38,12 +38,12 @@
     {
       "id": "M7",
       "name": "provider SDK",
-      "status": "Planned"
+      "status": "In progress"
     },
     {
       "id": "M8",
       "name": "Python runtime",
-      "status": "Planned"
+      "status": "In progress"
     },
     {
       "id": "M9",
@@ -68,7 +68,7 @@
     {
       "id": "M13",
       "name": "developer tools",
-      "status": "Planned"
+      "status": "In progress"
     },
     {
       "id": "M14",
@@ -182,6 +182,7 @@
     "Iteration 55: Add explicit Go coverage quality enforcement to reference CI using its exact generated coverage.out, making M0 overall >=90% and core >=95% thresholds gate reference acceptance as well as Task validation. Record latest verified CI evidence; macOS still queued.",
     "Iteration 56: Native execution slice. Added internal/pyexpr (Python-compatible values and expression subset), internal/variables (scopes, ${}/@{}/&{}/%{} resolution, item access, extended and inline evaluation), internal/running (suite/directory/init/resource model, keyword resolution incl. embedded/BDD/full names, argument binding, FOR/WHILE/IF/inline IF/TRY/VAR/GROUP/RETURN/BREAK/CONTINUE, setups, teardowns, templates, timeouts, skip, continue-on-failure, tag selection, BuiltIn), internal/stdlibs (Collections, String), internal/output (output.xml schema 5, console) and `gorobot run`. Inline IF now parses as a single statement and item assignment targets are recognised. Local: go vet, go test (Go 1.24.7 via temporary modfile because go1.27.5 toolchain download is unavailable offline), coverage overall 92.88% / core 95.56%.",
     "Iteration 57: Added execution-parity CI job comparing native per-test status, message, tags and return code with pinned Robot Framework 7.5.1 on compatibility/execution fixtures (assertions, variables, control_flow, keywords, fixtures_status, stdlibs, tree). Evidence run 49403932310: assertions 29/29, variables 15/15, control_flow 27/27, keywords 24/24, fixtures_status 19/19 matched; tree differed only in return code (RF 7.5.1 counts failed suite teardowns, tests keep their status) and stdlibs had 3 message mismatches; both corrected and re-verification pending. Native execution remains uncertified until the gate is green.",
-    "Iteration 58: Native OperatingSystem, DateTime and Process libraries, native log.html/report.html, dry-run, rebot (with combining), --rerunfailed, JSON --variablefile and a lossless output.xml reader. Execution-parity evidence on commit 470dc24b8ec6f924fb327e98cd46549d9b420dbc2202a7482987156713f6385f (CI run 49407860952): all 11 fixtures / 185 tests matched Robot Framework 7.5.1 exactly (status, message, tags, return code): assertions 29, variables 15, control_flow 27, keywords 24, fixtures_status 19, stdlibs 18, semantics 26, operatingsystem 9, datetime 6, process 6, tree 6. Dry-run differential gate added; native log/report are GoRobot designs, not byte-compatible with RF's log.html (use rebot for RF's format). Python, JS and TS libraries remain unavailable."
+    "Iteration 58: Native OperatingSystem, DateTime and Process libraries, native log.html/report.html, dry-run, rebot (with combining), --rerunfailed, JSON --variablefile and a lossless output.xml reader. Execution-parity evidence on commit 470dc24b8ec6f924fb327e98cd46549d9b420dbc2202a7482987156713f6385f (CI run 49407860952): all 11 fixtures / 185 tests matched Robot Framework 7.5.1 exactly (status, message, tags, return code): assertions 29, variables 15, control_flow 27, keywords 24, fixtures_status 19, stdlibs 18, semantics 26, operatingsystem 9, datetime 6, process 6, tree 6. Dry-run differential gate added; native log/report are GoRobot designs, not byte-compatible with RF's log.html (use rebot for RF's format). Python, JS and TS libraries remain unavailable.",
+    "Iteration 59: Python keyword provider (internal/pybridge): JSON-lines subprocess bridge with robot.api/BuiltIn shim, object references, re-entrant callbacks, Python and YAML variable files, Python listeners (v2, v3 stand-ins); Remote library client; CLI argument files, --pythonpath, --xunit, --settag, --doc, --metadata, --randomize, console modes, --nostatusrc, --listener. Execution parity CI (run 49412654438) matched Robot Framework 7.5.1 on python_libraries (10 tests) and variable_files (3 tests); probes fixture exposed embedded-keyword ambiguity differences (RF reports multiple matches and lets variables match any pattern), fixed in the following commit with re-verification pending. Local: go test -race, staticcheck 2025.1.1, coverage overall 91.77% / core 97.05%."
   ]
 }

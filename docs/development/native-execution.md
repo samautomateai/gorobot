@@ -10,8 +10,9 @@ Python is never launched for execution.
 | `internal/pyexpr` | Python-compatible values (`str`/`repr`, truthiness, equality, ordering) and the expression subset used by `IF`/`WHILE` conditions, `Evaluate`, `Should Be True` and `${{ }}`. Includes `re`, `math`, `os`, `os.path`, `sys`, `string`, `time` and `random` subsets. |
 | `internal/variables` | Variable search (`${}`, `@{}`, `&{}`, `%{}`), escapes, item access, slicing, extended syntax, inline evaluation and global/suite/test/local scopes. |
 | `internal/running` | Suite model from files, directories, `__init__` files and resources; keyword resolution (exact, embedded, BDD prefixes, full names, search order); argument binding (defaults, varargs, named-only, kwargs, named syntax); control flow (`FOR` all flavours, `WHILE` limits, `IF`/inline `IF`, `TRY`/`EXCEPT` patterns, `BREAK`, `CONTINUE`, `RETURN`, `VAR`, `GROUP`); setups, teardowns, templates, timeouts, skip, continue-on-failure, tag selection; the BuiltIn library. |
-| `internal/stdlibs` | Native `Collections` and `String` libraries. |
-| `internal/output` | output.xml (schema 5, consumable by `rebot`) and verbose console output. |
+| `internal/stdlibs` | Native `Collections`, `String`, `OperatingSystem`, `DateTime`, `Process` and `Remote` (XML-RPC) libraries. |
+| `internal/pybridge` | Python keyword provider: a long-lived Python subprocess (JSON-lines protocol) serving Python keyword libraries, Python/YAML variable files and listeners (API v2 and v3 stand-ins), with a minimal `robot.api` / `robot.libraries.BuiltIn` shim and re-entrant callbacks into the native engine. |
+| `internal/output` | output.xml (schema 5, consumable by `rebot`), output.xml reader, native log.html/report.html, xUnit and console output (verbose, dotted, quiet, none). |
 
 ## Compatibility evidence
 
@@ -26,12 +27,13 @@ outcome rather than an assumed one.
 
 ## Known gaps
 
-- Python, JavaScript and TypeScript keyword libraries (M7–M10) are not available;
-  importing them reports `No module named ...` as Robot Framework would for a missing module.
-- Standard libraries other than BuiltIn, Collections and String are not implemented.
-- log.html and report.html are not generated natively; run `rebot output.xml` to produce them.
-- Variable files are supported for JSON only.
+- JavaScript and TypeScript keyword providers (M10) are not available.
+- Python libraries depending on Robot Framework internals beyond `robot.api` and
+  `robot.libraries.BuiltIn` need `GOROBOT_USE_REAL_ROBOT=1` with Robot Framework installed.
+- XML, Telnet, Screenshot and Dialogs libraries are not implemented.
+- log.html and report.html are native GoRobot designs, not Robot Framework's
+  JavaScript log; Robot Framework's `rebot` accepts GoRobot output.xml.
 - Python expressions are a documented subset; regular expressions use RE2 semantics
   (no look-around or back-references).
-- Parallel execution, listeners, pre-run modifiers, `--rerunfailed`, dry-run and
-  `--randomize` are not implemented.
+- Localisation, parallel execution, pre-run/pre-rebot modifiers and Go-native listeners
+  are not implemented.
