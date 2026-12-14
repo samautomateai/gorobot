@@ -75,7 +75,9 @@ type UserKeyword struct {
 	Owner     string
 	Error     string
 	embedded  *regexp.Regexp
-	embedVars []string
+	// embeddedLoose lets ${variables} in a call match any custom pattern.
+	embeddedLoose *regexp.Regexp
+	embedVars     []string
 }
 
 // Import is a Library, Resource or Variables import.
@@ -560,11 +562,14 @@ func buildKeyword(def syntax.Definition, source, owner string) *UserKeyword {
 }
 
 func (k *UserKeyword) compileEmbedded() {
-	var pattern strings.Builder
+	var pattern, loose strings.Builder
 	pattern.WriteString("(?i)^")
+	loose.WriteString("(?i)^")
 	pos := 0
 	for _, loc := range embeddedRe.FindAllStringSubmatchIndex(k.Name, -1) {
-		pattern.WriteString(regexp.QuoteMeta(k.Name[pos:loc[0]]))
+		literal := regexp.QuoteMeta(k.Name[pos:loc[0]])
+		pattern.WriteString(literal)
+		loose.WriteString(literal)
 		name := k.Name[loc[2]:loc[3]]
 		custom := ".*?"
 		if loc[4] >= 0 {
@@ -572,16 +577,19 @@ func (k *UserKeyword) compileEmbedded() {
 		}
 		k.embedVars = append(k.embedVars, name)
 		pattern.WriteString("(" + custom + ")")
+		loose.WriteString(`((?:` + custom + `)|(?:[$@&%]\{[^}]*\}(?:\[[^\]]*\])*))`)
 		pos = loc[1]
 	}
-	pattern.WriteString(regexp.QuoteMeta(k.Name[pos:]))
-	pattern.WriteString("$")
+	tail := regexp.QuoteMeta(k.Name[pos:]) + "$"
+	pattern.WriteString(tail)
+	loose.WriteString(tail)
 	re, err := regexp.Compile(pattern.String())
 	if err != nil {
 		k.Error = fmt.Sprintf("Compiling embedded arguments regexp failed: %v", err)
 		return
 	}
 	k.embedded = re
+	k.embeddedLoose, _ = regexp.Compile(loose.String())
 }
 
 // Embedded returns the embedded argument values if name matches.
@@ -590,6 +598,9 @@ func (k *UserKeyword) Embedded(name string) ([]string, bool) {
 		return nil, false
 	}
 	m := k.embedded.FindStringSubmatch(name)
+	if m == nil && k.embeddedLoose != nil && strings.Contains(name, "{") {
+		m = k.embeddedLoose.FindStringSubmatch(name)
+	}
 	if m == nil {
 		return nil, false
 	}
