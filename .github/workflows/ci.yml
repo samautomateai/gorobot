@@ -73,3 +73,12 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go run ./cmd/gorobot-generate -check
+      - run: go run ./cmd/gorobot-runtime -manifest toolchains/runtimes.lock.json
+      - name: Reject unresolved release metadata
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/runtime-check" ./cmd/gorobot-runtime
+          if "$RUNNER_TEMP/runtime-check" -manifest toolchains/runtimes.lock.json -release; then
+            echo 'Unexpected acceptance of unresolved manifest'
+            exit 1
+          fi

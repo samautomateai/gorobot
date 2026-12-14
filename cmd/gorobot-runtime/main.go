@@ -8,22 +8,42 @@ import (
 	"github.com/samautomateai/gorobot/internal/runtimeintegrity"
 )
 
-func main() {
+func run() error {
 	path := flag.String("file", "", "local runtime artifact")
 	digest := flag.String("sha256", "", "trusted expected SHA-256")
+	manifest := flag.String("manifest", "", "runtime manifest to validate")
+	release := flag.Bool("release", false, "require resolved manifest metadata")
 	flag.Parse()
-	if *path == "" || *digest == "" {
-		fmt.Fprintln(os.Stderr, "file and sha256 are required")
-		os.Exit(2)
+	if *manifest != "" {
+		if *path != "" || *digest != "" {
+			return fmt.Errorf("manifest and artifact modes are exclusive")
+		}
+		f, err := os.Open(*manifest)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		m, err := runtimeintegrity.Decode(f)
+		if err != nil {
+			return err
+		}
+		return m.Validate(*release)
 	}
-	file, err := os.Open(*path)
-	if err == nil {
-		err = runtimeintegrity.Verify(file, *digest)
-		file.Close()
+	if *release || *path == "" || *digest == "" {
+		return fmt.Errorf("provide manifest or file and sha256")
 	}
+	f, err := os.Open(*path)
 	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return runtimeintegrity.Verify(f, *digest)
+}
+
+func main() {
+	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Println("Artifact digest verified")
+	fmt.Println("Validation passed")
 }
