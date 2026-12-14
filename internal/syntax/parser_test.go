@@ -34,13 +34,13 @@ func TestParseUTF8SourcePosition(t *testing.T) {
 	}
 	cell := rows[1].Rows[0].Cells[2]
 	if cell.Text != "café" || cell.Column != 12 || rows[1].Rows[0].Line != 3 {
-	    t.Fatalf("lost UTF-8 source location: %#v", cell)
+		t.Fatalf("lost UTF-8 source location: %#v", cell)
 	}
 }
 
 func TestParseRejectsInvalidUTF8(t *testing.T) {
 	if _, err := Parse("*** Test Cases ***\\n" + string([]byte{0xff})); err == nil {
-	    t.Fatal("invalid UTF-8 accepted")
+		t.Fatal("invalid UTF-8 accepted")
 	}
 }
 
@@ -64,14 +64,14 @@ Own tags
 		t.Fatal(err)
 	}
 	if len(doc.Sections) != 2 || doc.Sections[0].Kind != "settings" || doc.Sections[1].Kind != "tests" {
-	    t.Fatalf("unexpected sections: %#v", doc.Sections)
+		t.Fatalf("unexpected sections: %#v", doc.Sections)
 	}
 	settings := doc.Sections[0].Statements
 	if len(settings) != 1 || settings[0].Rows[0].Cells[0].Text != "Test Tags" {
-	    t.Fatalf("lost suite-level tags: %#v", settings)
+		t.Fatalf("lost suite-level tags: %#v", settings)
 	}
 	tests := doc.Sections[1].Statements
 	if len(tests) != 5 || tests[3].Rows[0].Cells[1].Text != "[Tags]" || tests[3].Rows[0].Cells[2].Text != "own" {
-	    t.Fatalf("lost test-level tags: %#v", tests)
+		t.Fatalf("lost test-level tags: %#v", tests)
 	}
 }
