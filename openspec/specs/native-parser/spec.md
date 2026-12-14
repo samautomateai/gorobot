@@ -1,5 +1,9 @@
 # Native parser
 
+## Purpose
+
+Define native Robot Framework parsing and differential compatibility evidence.
+
 ## Requirements
 
 ### Requirement: Native parsing
