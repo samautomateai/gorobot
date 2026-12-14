@@ -1,5 +1,6 @@
 """Generate compatibility evidence; fail closed on missing or duplicate fixtures."""
 import json
+import os
 from html import escape
 from pathlib import Path
 
@@ -29,6 +30,17 @@ def main():
     out = ROOT / "results"
     rows = validate(scope, json.loads((out / "reference.json").read_text(encoding="utf-8")),
                     json.loads((out / "parser.json").read_text(encoding="utf-8")))
+    evidence = {
+        "schema": 1,
+        "commit": os.environ.get("GITHUB_SHA"),
+        "referenceVersion": scope["reference"],
+        "parserScope": scope["parserScope"],
+        "nativeExecutionCertified": False,
+        "total": len(rows),
+        "passed": sum(ok for _, _, ok in rows),
+        "fixtures": [{"kind": kind, "fixture": name, "passed": ok} for kind, name, ok in rows],
+    }
+    (out / "compatibility-evidence.json").write_text(json.dumps(evidence, indent=2) + "\\n", encoding="utf-8")
     body = "".join(f"<tr><td>{escape(kind)}</td><td>{escape(name)}</td><td>{'Pass' if ok else 'Fail'}</td></tr>" for kind, name, ok in rows)
     (out / "compatibility.html").write_text(
         '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>GoRobot compatibility evidence</title>'
