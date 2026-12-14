@@ -89,7 +89,7 @@ func indexIn(l *pyexpr.List, v any) (int, error) {
 		j += n
 	}
 	if j < 0 || j >= n {
-		return 0, fail("Given index %d is out of the range 0-%d.", i, n-1)
+		return 0, fail("IndexError: Given index %d is out of the range 0-%d.", i, n-1)
 	}
 	return int(j), nil
 }
@@ -829,13 +829,13 @@ func compareDicts(d1, d2 *pyexpr.Dict, a *running.Bound, equal bool) error {
 	var missing1, missing2 []string
 	for _, key := range k2 {
 		if !hasKey(d1, key, ic) {
-			missing1 = append(missing1, pyexpr.Str(key))
+			missing1 = append(missing1, pyexpr.Repr(key))
 		}
 	}
 	if equal {
 		for _, key := range k1 {
 			if !hasKey(d2, key, ic) {
-				missing2 = append(missing2, pyexpr.Str(key))
+				missing2 = append(missing2, pyexpr.Repr(key))
 			}
 		}
 	}

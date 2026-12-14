@@ -18,22 +18,22 @@
     {
       "id": "M3",
       "name": "suite model",
-      "status": "Planned"
+      "status": "In progress"
     },
     {
       "id": "M4",
       "name": "variables and arguments",
-      "status": "Planned"
+      "status": "In progress"
     },
     {
       "id": "M5",
       "name": "keyword execution",
-      "status": "Planned"
+      "status": "In progress"
     },
     {
       "id": "M6",
       "name": "control flow",
-      "status": "Planned"
+      "status": "In progress"
     },
     {
       "id": "M7",
@@ -58,12 +58,12 @@
     {
       "id": "M11",
       "name": "standard libraries",
-      "status": "Planned"
+      "status": "In progress"
     },
     {
       "id": "M12",
       "name": "reporting",
-      "status": "Planned"
+      "status": "In progress"
     },
     {
       "id": "M13",
@@ -179,6 +179,8 @@
     "Iteration 52: Add machine-readable compatibility-evidence.json with exact GitHub commit SHA, reference version, parser scope, all per-fixture results and explicit native-execution non-certification; publish alongside HTML and raw CI evidence. CI pending.",
     "Iteration 53: Fail closed on missing or malformed exact SHA-256 GitHub commit for M1 acceptance evidence; reject any M1 native-execution certification; add three metadata regression tests and fix JSON trailing newline. CI pending.",
     "Iteration 54: Repair M1 reference CI failure from iteration 53: test scope now includes RF reference version; report generation requires successful upstream reference and parser results, while artefact upload remains always-on. No acceptance threshold changed; CI pending.",
-    "Iteration 55: Add explicit Go coverage quality enforcement to reference CI using its exact generated coverage.out, making M0 overall >=90% and core >=95% thresholds gate reference acceptance as well as Task validation. Record latest verified CI evidence; macOS still queued."
+    "Iteration 55: Add explicit Go coverage quality enforcement to reference CI using its exact generated coverage.out, making M0 overall >=90% and core >=95% thresholds gate reference acceptance as well as Task validation. Record latest verified CI evidence; macOS still queued.",
+    "Iteration 56: Native execution slice. Added internal/pyexpr (Python-compatible values and expression subset), internal/variables (scopes, ${}/@{}/&{}/%{} resolution, item access, extended and inline evaluation), internal/running (suite/directory/init/resource model, keyword resolution incl. embedded/BDD/full names, argument binding, FOR/WHILE/IF/inline IF/TRY/VAR/GROUP/RETURN/BREAK/CONTINUE, setups, teardowns, templates, timeouts, skip, continue-on-failure, tag selection, BuiltIn), internal/stdlibs (Collections, String), internal/output (output.xml schema 5, console) and `gorobot run`. Inline IF now parses as a single statement and item assignment targets are recognised. Local: go vet, go test (Go 1.24.7 via temporary modfile because go1.27.5 toolchain download is unavailable offline), coverage overall 92.88% / core 95.56%.",
+    "Iteration 57: Added execution-parity CI job comparing native per-test status, message, tags and return code with pinned Robot Framework 7.5.1 on compatibility/execution fixtures (assertions, variables, control_flow, keywords, fixtures_status, stdlibs, tree). Evidence run 49403932310: assertions 29/29, variables 15/15, control_flow 27/27, keywords 24/24, fixtures_status 19/19 matched; tree differed only in return code (RF 7.5.1 counts failed suite teardowns, tests keep their status) and stdlibs had 3 message mismatches; both corrected and re-verification pending. Native execution remains uncertified until the gate is green."
   ]
 }

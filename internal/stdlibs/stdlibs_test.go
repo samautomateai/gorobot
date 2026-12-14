@@ -35,7 +35,7 @@ func TestStdlibFixture(t *testing.T) {
 		}
 	}
 	fails := map[string]string{
-		"Get From List Out Of Range":      "Given index 5 is out of the range 0-1.",
+		"Get From List Out Of Range":      "IndexError: Given index 5 is out of the range 0-1.",
 		"List Should Contain Value Fails": "[ a | b ] does not contain value 'x'.",
 		"Lists Differ":                    "Lists are different:\nIndex 1: b != c",
 		"Lists Differ In Length":          "Lengths are different: 1 != 2",
@@ -43,7 +43,7 @@ func TestStdlibFixture(t *testing.T) {
 		"Dictionary Item Mismatch":        "Value of dictionary key 'a' does not match: 1 != 2",
 		"Should Contain Match Fails":      "[ apple ] does not contain match for pattern 'z*'.",
 		"Should Be Lower Case Fails":      "'Abc' is not lower case.",
-		"Should Be String Fails":          "'1' is integer, not a string.",
+		"Should Be String Fails":          "1 is integer, not a string.",
 	}
 	for name, msg := range fails {
 		if got[name].Status != running.FAIL || got[name].Message != msg {

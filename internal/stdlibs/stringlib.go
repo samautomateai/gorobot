@@ -344,7 +344,7 @@ func stringKeywords() []*running.LibKeyword {
 		}),
 		k("Should Be String", "item, msg=None", "Fails if the given item is not a string.", func(r *running.Runner, a *running.Bound) (any, error) {
 			if _, ok := a.Get("item").(string); !ok {
-				return nil, defaultMsg(a.Get("msg"), fmt.Sprintf("'%s' is %s, not a string.", pyexpr.Str(a.Get("item")), typeName(a.Get("item"))))
+				return nil, defaultMsg(a.Get("msg"), fmt.Sprintf("%s is %s, not a string.", pyexpr.Repr(a.Get("item")), typeName(a.Get("item"))))
 			}
 			return nil, nil
 		}),
