@@ -65,7 +65,7 @@ type Scopes struct {
 	suiteBases []int
 	// inherited holds, per suite, variables propagated to child suites.
 	inherited []*Store
-	testBase   int
+	testBase  int
 }
 
 // NewScopes creates scopes with built-in variables populated.
