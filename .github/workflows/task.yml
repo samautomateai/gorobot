@@ -166,4 +166,7 @@ jobs:
         run: |
           python3 -m unittest discover -s engineering -p 'test_check_licenses.py'
           python3 -c 'import json; d=json.load(open("build/source.spdx.json")); print(json.dumps(d["packages"], indent=2))'
+          python3 -m venv "$RUNNER_TEMP/licence-venv"
+          export PATH="$RUNNER_TEMP/licence-venv/bin:$PATH"
+          python3 -m pip install --require-hashes -r compatibility/requirements.txt
           task license:dependencies
