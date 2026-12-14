@@ -193,7 +193,6 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *
 		r.scopes.SetSuite("SUITE MESSAGE", res.Message)
 		res.Teardown = r.runFixture(s.Teardown, "TEARDOWN")
 		if res.Teardown.Status == FAIL {
-			markTeardownFailure(res, res.Teardown.Message)
 			if res.Message != "" {
 				res.Message += "\n\nAlso suite teardown failed:\n" + res.Teardown.Message
 			} else {
@@ -218,24 +217,10 @@ func suiteStatus(s *SuiteResult) string {
 		return FAIL
 	case st.Pass == 0 && st.Skip > 0:
 		return SKIP
-	case s.Setup != nil && s.Setup.Status == FAIL:
+	case s.Setup != nil && s.Setup.Status == FAIL, s.Teardown != nil && s.Teardown.Status == FAIL:
 		return FAIL
 	}
 	return PASS
-}
-
-func markTeardownFailure(s *SuiteResult, msg string) {
-	for _, t := range s.AllTests() {
-		if t.Status == SKIP {
-			continue
-		}
-		if t.Status == FAIL && t.Message != "" {
-			t.Message += "\n\nAlso parent suite teardown failed:\n" + msg
-		} else {
-			t.Message = "Parent suite teardown failed:\n" + msg
-		}
-		t.Status = FAIL
-	}
 }
 
 func (r *Runner) setSuiteVariables(s *Suite, res *SuiteResult) {
@@ -323,6 +308,13 @@ func (r *Runner) runTest(t *Test, suite *SuiteResult, parentFailure, parentSkip 
 		r.opts.Listener.StartTest(t, res)
 	}
 	r.execTest(t, res, parentFailure, parentSkip)
+	if res.Status == FAIL && (hasTag(res.Tags, "robot:skip-on-failure") || anyTag(res.Tags, r.opts.SkipOnFailure)) {
+		how := "'robot:skip-on-failure' tag"
+		if anyTag(res.Tags, r.opts.SkipOnFailure) {
+			how = "'--skip-on-failure' command line option"
+		}
+		res.Status, res.Message = SKIP, fmt.Sprintf("Failed test skipped using %s.\n\nOriginal failure:\n%s", how, res.Message)
+	}
 	res.Elapsed = time.Since(res.Start)
 	r.prevTest = [3]string{res.Name, res.Status, res.Message}
 	if res.Status == FAIL && (r.opts.ExitOnFailure || hasTag(res.Tags, "robot:exit-on-failure")) {
@@ -479,13 +471,6 @@ func (r *Runner) execTest(t *Test, res *TestResult, parentFailure, parentSkip st
 				res.Status, res.Message = SKIP, res.Teardown.Message
 			}
 		}
-	}
-	if res.Status == FAIL && (hasTag(res.Tags, "robot:skip-on-failure") || anyTag(res.Tags, r.opts.SkipOnFailure)) {
-		how := "'robot:skip-on-failure' tag"
-		if anyTag(res.Tags, r.opts.SkipOnFailure) {
-			how = "'--skip-on-failure' command line option"
-		}
-		res.Status, res.Message = SKIP, fmt.Sprintf("Failed test skipped using %s.\n\nOriginal failure:\n%s", how, res.Message)
 	}
 }
 
@@ -682,7 +667,7 @@ func (r *Runner) runTemplated(st Step) error {
 func (r *Runner) runKeywordStep(st Step) error {
 	res := r.startResult(&Result{Type: "KEYWORD", Name: st.Name, Args: st.Args, Assign: normalizeAssign(st.Assign)})
 	if r.depth >= maxDepth {
-		return r.finish(res, &ExecError{Message: "Maximum limit of started keywords and control structures exceeded.", Syntax: true})
+		return r.finish(res, &ExecError{Message: "Recursive execution stopped.", Syntax: true})
 	}
 	h, err := r.lookup(st.Name)
 	if err != nil {
@@ -1071,7 +1056,7 @@ func (r *Runner) RunKeywordItems(name string, items []argItem) (any, error) {
 		}
 	}
 	if r.depth >= maxDepth {
-		return nil, r.finish(res, &ExecError{Message: "Maximum limit of started keywords and control structures exceeded.", Syntax: true})
+		return nil, r.finish(res, &ExecError{Message: "Recursive execution stopped.", Syntax: true})
 	}
 	if err := r.checkTimeout(); err != nil {
 		return nil, r.finish(res, err)
@@ -1285,7 +1270,7 @@ func (r *Runner) runIf(st Step, cont bool) error {
 			}
 			ok, err := r.EvaluateCondition(b.Args[0])
 			if err != nil {
-				outErr = r.finish(br, err)
+				outErr = r.finish(br, &ExecError{Message: "Invalid IF condition: " + err.Error(), Syntax: asExec(err).Syntax})
 				continue
 			}
 			run = ok

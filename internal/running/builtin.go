@@ -268,7 +268,7 @@ func ToInteger(v any, base any) (int64, error) {
 	if base != nil {
 		bv, err := pyexpr.ToInt(pyexpr.Str(base), 10)
 		if err != nil {
-			return 0, failf("'%s' cannot be converted to an integer: ValueError: invalid base", pyexpr.Str(base))
+			return 0, failf("ValueError: '%s' cannot be converted to an integer: invalid literal for int() with base 10: '%s'", pyexpr.Str(base), pyexpr.Str(base))
 		}
 		b, hasBase = bv.(int64), true
 	}
@@ -307,7 +307,7 @@ func ToInteger(v any, base any) (int64, error) {
 		if f, ferr := strconv.ParseFloat(sign+s, 64); ferr == nil && b == 10 {
 			return int64(f), nil
 		}
-		return 0, failf("'%s' cannot be converted to an integer: ValueError: invalid literal for int() with base %d: '%s'", pyexpr.Str(v), b, sign+s)
+		return 0, failf("ValueError: '%s' cannot be converted to an integer: invalid literal for int() with base %d: '%s'", pyexpr.Str(v), b, sign+s)
 	}
 	return n, nil
 }
@@ -327,7 +327,7 @@ func ToNumber(v any, precision any) (float64, error) {
 	default:
 		fv, err := pyexpr.ToFloat(strings.TrimSpace(pyexpr.Str(v)))
 		if err != nil {
-			return 0, failf("'%s' cannot be converted to a floating point number: ValueError: could not convert string to float: '%s'", pyexpr.Str(v), pyexpr.Str(v))
+			return 0, failf("ValueError: '%s' cannot be converted to a floating point number: could not convert string to float: '%s'", pyexpr.Str(v), pyexpr.Str(v))
 		}
 		f = fv.(float64)
 	}
@@ -819,12 +819,7 @@ func newBuiltIn() *Library {
 			if ok {
 				return nil, nil
 			}
-			_, isStr := orig.(string)
-			delim := "does not contain"
-			if !isStr {
-				delim = "does not contain value"
-			}
-			return nil, stringMsg(orig, a.Get("item"), a.Get("msg"), a.Get("values"), delim, isStr, true)
+			return nil, stringMsg(orig, a.Get("item"), a.Get("msg"), a.Get("values"), "does not contain", true, true)
 		}),
 		kw("Should Not Contain", "container, item, msg=None, values=True, ignore_case=False, strip_spaces=False, collapse_spaces=False", "Fails if container contains item one or more times.", func(r *Runner, a *Bound) (any, error) {
 			orig := a.Get("container")
@@ -838,12 +833,7 @@ func newBuiltIn() *Library {
 			if !ok {
 				return nil, nil
 			}
-			_, isStr := orig.(string)
-			delim := "contains"
-			if !isStr {
-				delim = "contains value"
-			}
-			return nil, stringMsg(orig, a.Get("item"), a.Get("msg"), a.Get("values"), delim, isStr, true)
+			return nil, stringMsg(orig, a.Get("item"), a.Get("msg"), a.Get("values"), "contains", true, true)
 		}),
 		kw("Should Contain Any", "container, *items, **configuration", "Fails if container does not contain any of the *items.", func(r *Runner, a *Bound) (any, error) {
 			if len(a.VarArgs) == 0 {

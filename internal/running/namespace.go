@@ -520,3 +520,17 @@ func (r *Runner) variableValue(ident byte, args []string) (any, error) {
 	}
 	return d, nil
 }
+
+// NewKeyword creates a library keyword from a Python-style argument spec.
+func NewKeyword(name, spec, doc string, run func(r *Runner, a *Bound) (any, error)) *LibKeyword {
+	return kw(name, spec, doc, run)
+}
+
+// Fail creates a keyword failure with the given message.
+func Fail(format string, args ...any) error { return failf(format, args...) }
+
+// FormatAssigned renders a value like Robot Framework logs assignments.
+func FormatAssigned(ident byte, v any) string { return formatAssigned(ident, v) }
+
+// GlobMatch reports whether s matches a glob pattern.
+func GlobMatch(pattern, s string) bool { return globMatch(pattern, s, false) }

@@ -494,7 +494,7 @@ func (r *Runner) runWhile(st Step, cont bool) error {
 		if cond != "" {
 			v, err := r.EvaluateCondition(cond)
 			if err != nil {
-				return r.finish(res, err)
+				return r.finish(res, &ExecError{Message: "Invalid WHILE loop condition: " + err.Error(), Syntax: asExec(err).Syntax})
 			}
 			ok = v
 		}
