@@ -7,20 +7,20 @@ Closure requires evidence tied to the exact reviewed commit. A green workflow al
 - [x] SHA-256 checkout and three-platform build, vet and race tests (CI 35).
 - [x] Generated report consistency (CI 35).
 - [ ] Complete repository foundation: licence, OpenSpec, Docker, Taskfile, dependency update policy and remaining source import verified.
-- [ ] Formatting, static analysis, vulnerability, secret and licence checks enforced.
+- [x] Formatting, static analysis, vulnerability, secret and licence checks enforced (Task validation 49, repository-security passed).
 - [ ] Go overall coverage >=90%, core >=95%, with measured evidence.
 - [ ] Exact toolchain and CI action pins verified; unresolved runtime metadata remains a release blocker.
-- [ ] CI workflow validation and documented reproducible local commands.
+- [x] CI workflow validation and documented reproducible local commands (Task validation 49 repository-security passed, including actionlint and strict OpenSpec).
 - [ ] Final acceptance review and green CI.
 
 ## M1 Compatibility harness
 
 - [x] Pinned RF reference installation and execution fixtures (CI 35).
 - [x] Differential declaration and call comparison (CI 35).
-- [ ] Control block comparison and negative fixtures pass CI.
-- [ ] Candidate execution adapter, timeout and result evidence contract verified using test doubles; native execution parity belongs to later milestones.
-- [ ] Comparator tests cover mismatch, malformed output and missing evidence.
-- [ ] Explicit supported scope, fixture inventory and HTML evidence report.
+- [x] Control block comparison and negative fixtures pass CI (reference job CI 92 passed).
+- [x] Candidate execution adapter, timeout and result evidence contract verified using test doubles (reference job CI 92 passed); native execution parity belongs to later milestones.
+- [x] Comparator tests cover mismatch, malformed output and missing evidence (reference job CI 92 passed).
+- [x] Explicit supported scope, fixture inventory and HTML evidence report (reference job CI 92 passed; artefact 16791006624).
 - [ ] Final acceptance review and green CI.
 
 ## M2 Native parser
@@ -31,3 +31,11 @@ Closure requires evidence tied to the exact reviewed commit. A green workflow al
 - [ ] Final acceptance review and green CI.
 
 Runtime distribution provenance and packaging are also required for M8 and release acceptance. Do not claim runtime approval based on metadata resolution alone.
+
+## Acceptance evidence at commit aa483d43 (iteration 50)
+
+- [Task validation 49](https://github.com/samautomateai/gorobot/actions/runs/49352219156): Docker, Linux, Windows and repository-security jobs succeeded; macOS job not yet confirmed complete when recorded. Repository-security logs confirm strict OpenSpec 1/1 passed, licence gate passed and SBOM generated.
+- [CI 92](https://github.com/samautomateai/gorobot/actions/runs/49352219179): reference, generated, Linux Go and Windows Go jobs succeeded; macOS Go job not yet confirmed complete when recorded.
+- [Reference artefact](https://github.com/samautomateai/gorobot/actions/runs/49352219179/artifacts/16791006624): reference-results.zip uploaded, 9 files, includes generated HTML compatibility evidence.
+- Acceptance must still review actual overall/core coverage, outstanding workflow audit findings, full source import, runtime pin policy and both macOS jobs before M0/M1 closure.
+- The compatibility harness uses test doubles for candidate execution; this is not evidence that the GoRobot runtime executes Robot Framework suites.
