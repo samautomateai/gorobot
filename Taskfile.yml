@@ -22,3 +22,16 @@ tasks:
     cmds:
       - docker build -t gorobot:dev .
       - docker run --rm gorobot:dev --version
+  generate-check:
+    cmds:
+      - go run ./cmd/gorobot-generate -check
+  runtime-check:
+    cmds:
+      - go run ./cmd/gorobot-runtime -manifest toolchains/runtimes.lock.json
+  coverage:
+    cmds:
+      - go test -covermode=atomic -coverprofile=coverage.out ./...
+      - go tool cover -func=coverage.out
+  benchmark:
+    cmds:
+      - go test ./internal/syntax -run '^$' -bench BenchmarkParseModel -benchmem -count=5

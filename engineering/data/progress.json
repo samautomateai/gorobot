@@ -149,6 +149,7 @@
     "Iteration 20: CI 33 queued. Extend differential parser gate to keyword calls, arguments, assignments and source lines, including nested blocks. Add dedicated task and continuation parser fixture and native parser benchmark. No measured performance or compatibility certification yet.",
     "Iteration 21: CI 33 and 35 passed. Compare nested control block topology against official RF AST; add negative native parser fixtures and CI coverage/benchmark evidence. Threshold enforcement and measured baseline remain outstanding.",
     "Iteration 22: CI 37 failed before job creation because benchmark insertion corrupted workflow YAML through replacement-string expansion. Restore last valid workflow and insert coverage/benchmark steps literally. Add explicit milestone closure criteria; no milestone closed pending evidence.",
-    "Iteration 23: CI 38 queued. Confirm missing foundation files by repository lookup. Add Dockerfile, Taskfile, OpenSpec configuration and native parser requirements, Renovate policy and local build documentation. Licence text, Docker digest and CI validation remain outstanding."
+    "Iteration 23: CI 38 queued. Confirm missing foundation files by repository lookup. Add Dockerfile, Taskfile, OpenSpec configuration and native parser requirements, Renovate policy and local build documentation. Licence text, Docker digest and CI validation remain outstanding.",
+    "Iteration 24: CI 40 queued. Add independent Task validation workflow on three OS targets and Linux Docker job; exercise aggregate check, generation, runtime, coverage and benchmark tasks. Provisional Task v3.45.4 pin and Docker build require CI verification."
   ]
 }
