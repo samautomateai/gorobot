@@ -119,6 +119,10 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
+      - name: Validate M0 tracked foundation inventory
+        run: |
+          python3 -m unittest discover -s engineering -p 'test_*.py'
+          python3 engineering/check_foundation.py
       - name: Install pinned Task
         run: go install github.com/go-task/task/v3/cmd/task@v3.45.4
       - name: Install Gitleaks using declared module path
