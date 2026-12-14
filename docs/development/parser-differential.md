@@ -1,0 +1,3 @@
+# Differential parser gate
+
+The reference CI job builds the native Go executable and compares declaration names, kinds, order within each declaration category and one-based source lines against the official Robot Framework parser for every existing .robot fixture. Evidence is written to compatibility/results/parser.json and uploaded with reference results. Missing output, nonzero candidate exit, timeout or mismatch fails the gate. This is declarations-v1 only, not a full AST or execution comparison. Negative syntax cases, resource files, body instructions and control-flow comparison remain outstanding.
