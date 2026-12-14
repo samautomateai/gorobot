@@ -99,12 +99,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Install pinned repository scanners
-        run: |
-          go install github.com/go-task/task/v3/cmd/task@v3.45.4
-          go install github.com/gitleaks/gitleaks/v8@v8.30.1
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+      - name: Install pinned Task
+        run: go install github.com/go-task/task/v3/cmd/task@v3.45.4
+      - name: Install Gitleaks using declared module path
+        run: go install github.com/zricethezav/gitleaks/v8@v8.30.1
+      - name: Install actionlint independently
+        if: success() || failure()
+        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
       - run: task secrets
+        if: success() || failure()
       - run: task secrets:history
         if: success() || failure()
       - run: task ci:validate
