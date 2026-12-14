@@ -2,6 +2,7 @@ package stdlibs
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -119,11 +120,98 @@ Misc Passing
     ${i}=    Insert Into List    ${{[1]}}    0    0
 `
 	p := filepath.Join(dir, "s.robot")
-	if err := writeFile(p, src); err != nil {
+	if err := writeTestFile(p, src); err != nil {
 		t.Fatal(err)
 	}
 	got := run(t, p)
 	for name, tr := range got {
+		if tr.Status != running.PASS {
+			t.Errorf("%s: %s", name, strings.ReplaceAll(tr.Message, "\n", " | "))
+		}
+	}
+}
+
+func TestOperatingSystem(t *testing.T) {
+	_, file, _, _ := runtime.Caller(0)
+	got := run(t, filepath.Join(filepath.Dir(file), "..", "..", "compatibility", "execution", "operatingsystem.robot"))
+	for _, name := range []string{"Files", "Directories", "Paths", "Environment", "Run Commands"} {
+		if got[name].Status != running.PASS {
+			t.Errorf("%s: %s", name, got[name].Message)
+		}
+	}
+	dir := t.TempDir()
+	src := `*** Settings ***
+Library    OperatingSystem
+
+*** Test Cases ***
+Errors And Extras
+    Run Keyword And Expect Error    *not empty*    File Should Be Empty    ${CURDIR}${/}s.robot
+    Run Keyword And Expect Error    *is empty*    File Should Not Be Empty    ${CURDIR}${/}e.txt
+    Run Keyword And Expect Error    *does not exist*    File Should Be Empty    ${CURDIR}${/}none
+    Run Keyword And Expect Error    *does not exist*    File Should Not Be Empty    ${CURDIR}${/}none
+    Run Keyword And Expect Error    *is not empty*    Directory Should Be Empty    ${CURDIR}
+    Run Keyword And Expect Error    *is empty*    Directory Should Not Be Empty    ${CURDIR}${/}emptydir
+    Run Keyword And Expect Error    *does not exist*    List Directory    ${CURDIR}${/}none
+    Run Keyword And Expect Error    *exists*    Should Not Exist    ${CURDIR}
+    Run Keyword And Expect Error    *does not exist*    Should Exist    ${CURDIR}${/}none
+    Run Keyword And Expect Error    *exists*    File Should Not Exist    ${CURDIR}${/}s.robot
+    Run Keyword And Expect Error    *exists*    Directory Should Not Exist    ${CURDIR}
+    Run Keyword And Expect Error    *not a directory*    Create Directory    ${CURDIR}${/}s.robot
+    Run Keyword And Expect Error    *not a file*    Remove File    ${CURDIR}${/}emptydir
+    Run Keyword And Expect Error    *not a directory*    Remove Directory    ${CURDIR}${/}s.robot
+    Run Keyword And Expect Error    *not empty*    Remove Directory    ${CURDIR}
+    Run Keyword And Expect Error    *does not exist*    Empty Directory    ${CURDIR}${/}none
+    Run Keyword And Expect Error    *does not exist*    Copy File    ${CURDIR}${/}none    x
+    Run Keyword And Expect Error    *does not exist*    Copy Directory    ${CURDIR}${/}none    x
+    Run Keyword And Expect Error    *does not exist*    Move Directory    ${CURDIR}${/}none    x
+    Run Keyword And Expect Error    *does not exist*    Get File Size    ${CURDIR}${/}none
+    Run Keyword And Expect Error    *does not exist*    Get Modified Time    ${CURDIR}${/}none
+    Run Keyword And Expect Error    *does not exist*    Get Binary File    ${CURDIR}${/}none
+    Run Keyword And Expect Error    *does not exist*    Grep File    ${CURDIR}${/}none    x
+    Run Keyword And Expect Error    *does not exist*    Log File    ${CURDIR}${/}none
+    Run Keyword And Expect Error    *directory*    Touch    ${CURDIR}
+    Run Keyword And Expect Error    *was not created*    Wait Until Created    ${CURDIR}${/}none    20ms
+    Run Keyword And Expect Error    *was not removed*    Wait Until Removed    ${CURDIR}    20ms
+    Run Keyword And Expect Error    *Invalid time*    Wait Until Created    x    bad
+    Run Keyword And Expect Error    custom    Environment Variable Should Be Set    GOROBOT_NONE_X    msg=custom
+    Wait Until Created    ${CURDIR}
+    Wait Until Removed    ${CURDIR}${/}none
+    Create Binary File    ${CURDIR}${/}bin.dat    abc
+    ${b}=    Get Binary File    ${CURDIR}${/}bin.dat
+    ${b2}=    Convert To Bytes    xyz
+    Create Binary File    ${CURDIR}${/}bin2.dat    ${b2}
+    ${t}=    Get Modified Time    ${CURDIR}${/}bin.dat
+    ${e}=    Get Modified Time    ${CURDIR}${/}bin.dat    epoch
+    Touch    ${CURDIR}${/}bin.dat
+    ${g}=    Grep File    ${CURDIR}${/}s.robot    Err*Extras
+    ${g}=    Grep File    ${CURDIR}${/}s.robot    ^Errors    regexp=True
+    Log File    ${CURDIR}${/}bin.dat
+    ${n}=    Count Items In Directory    ${CURDIR}
+    ${n}=    Count Directories In Directory    ${CURDIR}
+    ${l}=    List Directory    ${CURDIR}    absolute=True
+    Copy File    ${CURDIR}${/}bin.dat    ${CURDIR}${/}newdir${/}
+    Move Directory    ${CURDIR}${/}newdir    ${CURDIR}${/}emptydir
+    Empty Directory    ${CURDIR}${/}emptydir
+    Remove Files    ${CURDIR}${/}bin*.dat
+    Remove File    ${CURDIR}${/}none
+    Remove Directory    ${CURDIR}${/}none
+    ${paths}=    Join Paths    base    a    /abs
+    ${n}=    Normalize Path    ${EMPTY}
+    ${n}=    Normalize Path    ~/x    case_normalize=True
+    ${r}=    Split Path    /x
+    ${s}=    Split Extension    .bashrc
+    Append To Environment Variable    GOROBOT_APPEND    a    b    separator=:
+    Append To Environment Variable    GOROBOT_APPEND    c
+    ${all}=    Get Environment Variables
+    Run Keyword And Expect Error    *is set*    Environment Variable Should Not Be Set    GOROBOT_APPEND
+`
+	os.MkdirAll(filepath.Join(dir, "emptydir"), 0o755)
+	os.WriteFile(filepath.Join(dir, "e.txt"), nil, 0o600)
+	p := filepath.Join(dir, "s.robot")
+	if err := writeTestFile(p, src); err != nil {
+		t.Fatal(err)
+	}
+	for name, tr := range run(t, p) {
 		if tr.Status != running.PASS {
 			t.Errorf("%s: %s", name, strings.ReplaceAll(tr.Message, "\n", " | "))
 		}
