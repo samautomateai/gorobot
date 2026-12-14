@@ -82,3 +82,7 @@ The settings and variables projection is now an executable, strict CI gate again
 ## Nested control-flow AST body parity
 
 The structural AST projection now compares keyword calls **inside** IF/FOR/WHILE/TRY/GROUP bodies and their branches, not only the control-block outlines. Each nested call is compared for keyword name, arguments, assignments and line number. The existing reference CI parser gate exercises the maintained control-flow fixture; regressions now report paths into nested bodies such as `/tests/0/blocks/0/body/0/name`. This remains a scoped projection and does not imply support for every statement type.
+
+## Native control-flow correctness
+
+The Go AST builder now explicitly enforces TRY branch ordering: EXCEPT branches precede an optional ELSE, and FINALLY can only terminate the branch sequence. It rejects EXCEPT or ELSE after FINALLY, duplicate ELSE, and EXCEPT after ELSE. Native regression tests cover valid and invalid transitions and nested TRY/IF ownership. This fixes a native parser acceptance gap independently of the reference projection; it does not certify all RF control-flow syntax.
