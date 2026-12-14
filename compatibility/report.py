@@ -1,0 +1,43 @@
+"""Generate compatibility evidence; fail closed on missing or duplicate fixtures."""
+import json
+from html import escape
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+
+
+def validate(scope, reference, parser):
+    expected = {kind: {Path(f["file"]).stem if kind == "reference" else Path(f["file"]).name
+                       for f in scope["fixtures"] if f.get(kind)}
+                for kind in ("reference", "parser")}
+    rows = []
+    for kind, items, field in (("reference", reference, "passed"), ("parser", parser["fixtures"], "matched")):
+        names = [item["fixture"] for item in items]
+        if len(names) != len(set(names)) or set(names) != expected[kind]:
+            raise ValueError(f"{kind}: missing, duplicate or unexpected fixtures")
+        rows.extend((kind, item["fixture"], item.get(field) is True) for item in items)
+    if parser["scope"] != scope["parserScope"]:
+        raise ValueError("unexpected parser scope")
+    return rows
+
+
+def main():
+    scope = json.loads((ROOT / "scope.json").read_text(encoding="utf-8"))
+    actual = {str(p.relative_to(ROOT).as_posix()) for folder in ("fixtures", "parser-fixtures", "invalid-parser-fixtures") for p in (ROOT / folder).glob("*.robot")}
+    if actual != {f["file"] for f in scope["fixtures"]}:
+        raise ValueError("fixture inventory differs from repository")
+    out = ROOT / "results"
+    rows = validate(scope, json.loads((out / "reference.json").read_text(encoding="utf-8")),
+                    json.loads((out / "parser.json").read_text(encoding="utf-8")))
+    body = "".join(f"<tr><td>{escape(kind)}</td><td>{escape(name)}</td><td>{'Pass' if ok else 'Fail'}</td></tr>" for kind, name, ok in rows)
+    (out / "compatibility.html").write_text(
+        '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>GoRobot compatibility evidence</title>'
+        '<style>body{font:16px system-ui;max-width:960px;margin:40px auto;padding:16px;color:#172033}table{border-collapse:collapse;width:100%}td,th{padding:12px;border-bottom:1px solid #ccc;text-align:left}</style>'
+        '<h1>GoRobot compatibility evidence</h1><p>Reference RF 7.5.1; declarations, calls and blocks. Native execution is not certified.</p>'
+        f'<p>{sum(ok for _, _, ok in rows)} / {len(rows)} checks passed.</p><table><thead><tr><th>Scope</th><th>Fixture</th><th>Result</th></tr></thead><tbody>{body}</tbody></table></html>',
+        encoding="utf-8")
+    return 0 if all(ok for _, _, ok in rows) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
