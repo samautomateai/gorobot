@@ -73,6 +73,13 @@ jobs:
           assert evidence["parserScope"] == scope["parserScope"]
           assert evidence["nativeExecutionCertified"] is False
           assert evidence["total"] == evidence["passed"] == len(evidence["fixtures"]) == expected
+          expected_ids = {
+              (kind, Path(f["file"]).stem if kind == "reference" else Path(f["file"]).name)
+              for f in scope["fixtures"] for kind in ("reference", "parser") if f.get(kind)
+          }
+          actual_ids = [(item["kind"], item["fixture"]) for item in evidence["fixtures"]]
+          assert len(actual_ids) == len(set(actual_ids)), "duplicate fixture evidence"
+          assert set(actual_ids) == expected_ids, "missing or unexpected fixture evidence"
           assert all(item["passed"] is True for item in evidence["fixtures"])
           print(f"Verified {expected} M1 fixture checks at {evidence['commit']}")
           PY
