@@ -10,7 +10,7 @@ Convert Date Formats
     ${d}=    Convert Date    20140611 100742
     Should Be Equal    ${d}    2014-06-11 10:07:42.000
     ${d}=    Convert Date    2014-06-11 10:07:42.500    exclude_millis=True
-    Should Be Equal    ${d}    2014-06-11 10:07:42
+    Should Be Equal    ${d}    2014-06-11 10:07:43
     ${d}=    Convert Date    2014-06-11 10:07:42    result_format=%d.%m.%Y %H:%M
     Should Be Equal    ${d}    11.06.2014 10:07
     ${d}=    Convert Date    11.06.2014    date_format=%d.%m.%Y

@@ -107,18 +107,8 @@ func parseDate(v any, dateFormat string) (time.Time, error) {
 
 func roundMillis(t time.Time) time.Time { return t.Round(time.Millisecond) }
 
-// roundSecond rounds half to even like Python's round().
-func roundSecond(t time.Time) time.Time {
-	base := t.Truncate(time.Second)
-	frac := t.Sub(base)
-	switch {
-	case frac > 500*time.Millisecond:
-		return base.Add(time.Second)
-	case frac == 500*time.Millisecond && base.Unix()%2 != 0:
-		return base.Add(time.Second)
-	}
-	return base
-}
+// roundSecond rounds to the nearest second (halves away from zero, as RF does).
+func roundSecond(t time.Time) time.Time { return t.Round(time.Second) }
 
 func formatDate(t time.Time, format string, excludeMillis bool) (any, error) {
 	switch strings.ToLower(format) {
