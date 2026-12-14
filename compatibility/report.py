@@ -9,6 +9,12 @@ ROOT = Path(__file__).resolve().parent
 
 
 def validate(scope, reference, parser):
+    fixtures = scope["fixtures"]
+    names = [f["file"] for f in fixtures]
+    if not names or len(names) != len(set(names)):
+        raise ValueError("scope: empty or duplicate fixture declarations")
+    if any(not f.get("reference") and not f.get("parser") for f in fixtures):
+        raise ValueError("scope: every fixture must declare at least one check")
     expected = {kind: {Path(f["file"]).stem if kind == "reference" else Path(f["file"]).name
                        for f in scope["fixtures"] if f.get(kind)}
                 for kind in ("reference", "parser")}

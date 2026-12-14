@@ -11,6 +11,21 @@ class ReportTests(unittest.TestCase):
     def test_valid(self):
         self.assertEqual(len(validate(self.scope, self.reference, self.parser)), 2)
 
+    def test_duplicate_scope_declaration(self):
+        self.scope["fixtures"].append(dict(self.scope["fixtures"][0]))
+        with self.assertRaisesRegex(ValueError, "duplicate fixture"):
+            validate(self.scope, self.reference, self.parser)
+
+    def test_empty_scope(self):
+        self.scope["fixtures"] = []
+        with self.assertRaisesRegex(ValueError, "empty"):
+            validate(self.scope, [], {"scope": "v3", "fixtures": []})
+
+    def test_unchecked_scope_fixture(self):
+        self.scope["fixtures"][0] = {"file": "fixtures/a.robot"}
+        with self.assertRaisesRegex(ValueError, "at least one check"):
+            validate(self.scope, self.reference, self.parser)
+
     def test_missing(self):
         with self.assertRaises(ValueError):
             validate(self.scope, [], self.parser)
