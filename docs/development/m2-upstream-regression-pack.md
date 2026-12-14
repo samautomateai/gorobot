@@ -66,3 +66,7 @@ python compatibility/ast_regression_batch.py --inventory build/upstream-inventor
 ```
 
 Upstream fixture dependencies may contain syntax outside the currently supported Go parser. Such files are recorded as mismatches, not silently skipped or counted as compatible. The batch runner is an investigation and conversion tool, not a release gate until the official corpus has been pinned, exercised and triaged.
+
+## Evidence identity correction
+
+The M1 evidence validator uses fixture basenames, while M2 batch reports retain checkout-relative paths. The default scoped AST report now emits basenames to preserve the existing M1 evidence contract; explicit upstream batch comparisons continue to retain their own relative path identity. This keeps the established CI evidence gate strict rather than weakening validation.

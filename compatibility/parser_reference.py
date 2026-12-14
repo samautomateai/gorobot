@@ -180,6 +180,9 @@ def main():
                                 "diagnostic": run.stderr})
             except (OSError, subprocess.SubprocessError) as exc:
                 results.append({"fixture": str(path), "matched": False, "error": str(exc)})
+    if not args.fixture:
+        for item in results:
+            item["fixture"] = Path(item["fixture"]).name
     report = {"schema": 2, "scope": "declarations-calls-blocks-v3",
               "astParityCertified": False, "nativeExecutionCertified": False,
               "total": len(results), "matched": sum(bool(r["matched"]) for r in results),
