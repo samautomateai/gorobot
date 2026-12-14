@@ -1,6 +1,7 @@
 """Generate compatibility evidence; fail closed on missing or duplicate fixtures."""
 import json
 import os
+import re
 from html import escape
 from pathlib import Path
 
@@ -22,6 +23,23 @@ def validate(scope, reference, parser):
     return rows
 
 
+def make_evidence(scope, rows, commit):
+    if not isinstance(commit, str) or re.fullmatch(r"[0-9a-f]{64}", commit) is None:
+        raise ValueError("64-character SHA-256 commit required for acceptance evidence")
+    if scope["nativeExecutionCertified"] is not False:
+        raise ValueError("M1 cannot certify native execution")
+    return {
+        "schema": 1,
+        "commit": commit,
+        "referenceVersion": scope["reference"],
+        "parserScope": scope["parserScope"],
+        "nativeExecutionCertified": False,
+        "total": len(rows),
+        "passed": sum(ok for _, _, ok in rows),
+        "fixtures": [{"kind": kind, "fixture": name, "passed": ok} for kind, name, ok in rows],
+    }
+
+
 def main():
     scope = json.loads((ROOT / "scope.json").read_text(encoding="utf-8"))
     actual = {str(p.relative_to(ROOT).as_posix()) for folder in ("fixtures", "parser-fixtures", "invalid-parser-fixtures") for p in (ROOT / folder).glob("*.robot")}
@@ -30,17 +48,8 @@ def main():
     out = ROOT / "results"
     rows = validate(scope, json.loads((out / "reference.json").read_text(encoding="utf-8")),
                     json.loads((out / "parser.json").read_text(encoding="utf-8")))
-    evidence = {
-        "schema": 1,
-        "commit": os.environ.get("GITHUB_SHA"),
-        "referenceVersion": scope["reference"],
-        "parserScope": scope["parserScope"],
-        "nativeExecutionCertified": False,
-        "total": len(rows),
-        "passed": sum(ok for _, _, ok in rows),
-        "fixtures": [{"kind": kind, "fixture": name, "passed": ok} for kind, name, ok in rows],
-    }
-    (out / "compatibility-evidence.json").write_text(json.dumps(evidence, indent=2) + "\\n", encoding="utf-8")
+    evidence = make_evidence(scope, rows, os.environ.get("GITHUB_SHA"))
+    (out / "compatibility-evidence.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
     body = "".join(f"<tr><td>{escape(kind)}</td><td>{escape(name)}</td><td>{'Pass' if ok else 'Fail'}</td></tr>" for kind, name, ok in rows)
     (out / "compatibility.html").write_text(
         '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>GoRobot compatibility evidence</title>'

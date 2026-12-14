@@ -1,5 +1,5 @@
 import unittest
-from report import validate
+from report import validate, make_evidence
 
 
 class ReportTests(unittest.TestCase):
@@ -27,3 +27,22 @@ class ReportTests(unittest.TestCase):
     def test_failed(self):
         self.reference[0]["passed"] = False
         self.assertFalse(validate(self.scope, self.reference, self.parser)[0][2])
+
+    def test_evidence_exact_sha256(self):
+        rows = validate(self.scope, self.reference, self.parser)
+        self.scope["nativeExecutionCertified"] = False
+        evidence = make_evidence(self.scope, rows, "a" * 64)
+        self.assertEqual(evidence["commit"], "a" * 64)
+        self.assertEqual(evidence["passed"], 2)
+        self.assertFalse(evidence["nativeExecutionCertified"])
+
+    def test_evidence_rejects_missing_or_short_commit(self):
+        self.scope["nativeExecutionCertified"] = False
+        for commit in (None, "", "a" * 40, "g" * 64):
+            with self.subTest(commit=commit), self.assertRaises(ValueError):
+                make_evidence(self.scope, [], commit)
+
+    def test_evidence_rejects_native_certification(self):
+        self.scope["nativeExecutionCertified"] = True
+        with self.assertRaises(ValueError):
+            make_evidence(self.scope, [], "a" * 64)
