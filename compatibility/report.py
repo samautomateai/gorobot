@@ -19,8 +19,8 @@ def validate(scope, reference, parser):
         if (path.is_absolute() or len(path.parts) != 2
                 or path.parts[0] not in allowed_folders
                 or path.suffix != ".robot"
-                or any(part in (".", "..") for part in name.replace("\\\\", "/").split("/"))
-                or "\\\\" in name):
+                or any(part in (".", "..") for part in name.replace(chr(92), "/").split("/"))
+                or chr(92) in name):
             raise ValueError(f"scope: unsafe or unsupported fixture path: {name!r}")
     if any(not f.get("reference") and not f.get("parser") for f in fixtures):
         raise ValueError("scope: every fixture must declare at least one check")
