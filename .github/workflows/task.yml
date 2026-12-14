@@ -22,7 +22,7 @@ jobs:
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse --show-object-format)" = sha256
           test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
       - name: Install pinned Task
@@ -50,14 +50,14 @@ jobs:
           task fmt:check
           git diff --binary -- cmd internal > "$RUNNER_TEMP/gofmt.patch"
           git diff --exit-code -- cmd internal
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: formatting-patch-${{ matrix.os }}
           path: ${{ runner.temp }}/gofmt.patch
       - run: task benchmark
         if: always()
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: task-coverage-${{ matrix.os }}
@@ -77,7 +77,7 @@ jobs:
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse --show-object-format)" = sha256
           test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
       - run: go install github.com/go-task/task/v3/cmd/task@v3.45.4
@@ -96,7 +96,7 @@ jobs:
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
           test "$(git rev-parse --is-shallow-repository)" = false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
       - name: Install pinned Task
