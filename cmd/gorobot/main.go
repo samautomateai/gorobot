@@ -215,7 +215,7 @@ func execute(args []string, out, stderr io.Writer) int {
 		}
 		fmt.Fprintf(out, "Output:  %s\n", path)
 	}
-	failed := result.Stats().Fail
+	failed := result.Stats().Fail + failedTeardowns(result)
 	if failed > 250 {
 		failed = 250
 	}
@@ -223,3 +223,16 @@ func execute(args []string, out, stderr io.Writer) int {
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+
+// failedTeardowns counts suites whose teardown failed; Robot Framework 7.5
+// includes them in the return code because tests no longer fail with them.
+func failedTeardowns(s *running.SuiteResult) int {
+	n := 0
+	if s.Teardown != nil && s.Teardown.Status == running.FAIL {
+		n++
+	}
+	for _, c := range s.Suites {
+		n += failedTeardowns(c)
+	}
+	return n
+}

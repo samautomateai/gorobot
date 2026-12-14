@@ -513,7 +513,7 @@ func (r *Runner) runWhile(st Step, cont bool) error {
 			} else {
 				msg = fmt.Sprintf("WHILE loop was aborted because it did not finish within the limit of %d iterations. Use the 'limit' argument to increase or remove the limit if needed.", maxIter)
 			}
-			return r.finish(res, &ExecError{Message: msg})
+			return r.finish(res, failuresOrNil(append(failures, &ExecError{Message: msg})))
 		}
 		count++
 		it := r.startResult(&Result{Type: "ITERATION"})

@@ -62,6 +62,7 @@ type Namespace struct {
 	libraries []*Library
 	aliases   map[string]*Library
 	imported  map[string]bool
+	order     []string
 }
 
 type handler struct {
@@ -101,16 +102,19 @@ func (r *Runner) handleImports(ns *Namespace, res *ResourceFile) {
 		r.reportError(e)
 	}
 	for _, imp := range res.Imports {
-		if err := r.importOne(ns, res, imp); err != nil {
+		if err := r.importOne(ns, res, imp, false); err != nil {
 			r.reportError(fmt.Sprintf("Error in file '%s' on line %d: %v", res.Source, imp.Line, err))
 		}
 	}
 }
 
-func (r *Runner) importOne(ns *Namespace, res *ResourceFile, imp Import) error {
-	name, err := r.res.ReplaceString(imp.Name)
-	if err != nil {
-		return err
+func (r *Runner) importOne(ns *Namespace, res *ResourceFile, imp Import, resolved bool) error {
+	name := imp.Name
+	if !resolved {
+		var err error
+		if name, err = r.res.ReplaceString(imp.Name); err != nil {
+			return err
+		}
 	}
 	switch imp.Kind {
 	case "Library":
@@ -272,6 +276,9 @@ func (r *Runner) findKeyword(name string) (*handler, error) {
 }
 
 func (r *Runner) findKeywordExact(name string) (*handler, error) {
+	if r.ns == nil {
+		r.ns = r.newNamespace(&Suite{Resource: &ResourceFile{}})
+	}
 	ns := r.ns
 	if name == "" {
 		return nil, failf("Keyword name cannot be empty.")
@@ -351,7 +358,7 @@ func (r *Runner) findKeywordExact(name string) (*handler, error) {
 }
 
 func (r *Runner) bySearchOrder(found []*handler) *handler {
-	for _, o := range r.searchOrder {
+	for _, o := range r.ns.order {
 		for _, h := range found {
 			if normName(h.owner()) == normName(o) {
 				return h

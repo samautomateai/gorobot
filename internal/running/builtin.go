@@ -1371,13 +1371,13 @@ func newBuiltIn() *Library {
 			return nil, nil
 		}),
 		kw("Set Library Search Order", "*search_order", "Sets the resolution order to use when a name matches multiple keywords.", func(r *Runner, a *Bound) (any, error) {
-			old := make([]any, len(r.searchOrder))
-			for i, s := range r.searchOrder {
+			old := make([]any, len(r.ns.order))
+			for i, s := range r.ns.order {
 				old[i] = s
 			}
-			r.searchOrder = nil
+			r.ns.order = nil
 			for _, s := range a.VarArgs {
-				r.searchOrder = append(r.searchOrder, pyexpr.Str(s))
+				r.ns.order = append(r.ns.order, pyexpr.Str(s))
 			}
 			return pyexpr.NewList(old...), nil
 		}),
@@ -1399,7 +1399,7 @@ func newBuiltIn() *Library {
 		}),
 		kw("Import Resource", "path", "Imports a resource file with the given path.", func(r *Runner, a *Bound) (any, error) {
 			from := r.suiteModel.Source
-			return nil, r.importOne(r.ns, &ResourceFile{Source: from}, Import{Kind: "Resource", Name: a.Str("path")})
+			return nil, r.importOne(r.ns, &ResourceFile{Source: from}, Import{Kind: "Resource", Name: a.Str("path")}, true)
 		}),
 		kw("Import Library", "name, *args", "Imports a library with the given name and optional arguments.", func(r *Runner, a *Bound) (any, error) {
 			args := a.VarArgs

@@ -57,7 +57,6 @@ type Runner struct {
 	fatal       bool
 	stopped     bool
 	threshold   int
-	searchOrder []string
 	kwStack     []*UserKeyword
 	depth       int
 	ctx         context.Context
