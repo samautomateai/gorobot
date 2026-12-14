@@ -219,7 +219,7 @@ func numberVariable(base string) (any, bool) {
 	if b == "" {
 		return nil, false
 	}
-	low := strings.ToLower(strings.TrimLeft(b, "+-"))
+	low := strings.ToLower(b)
 	if strings.HasPrefix(low, "0x") || strings.HasPrefix(low, "0o") || strings.HasPrefix(low, "0b") {
 		if v, err := pyexpr.ToInt(b, 0); err == nil {
 			return v, true

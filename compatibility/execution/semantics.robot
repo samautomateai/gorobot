@@ -60,7 +60,8 @@ Unicode Ünïcödé Näme
 
 Numbers In Strings
     Should Be Equal    ${1e3}    ${1000.0}
-    Should Be Equal    ${-0x10}    ${-16}
+    Should Be Equal    ${0x10}    ${16}
+    Variable Should Not Exist    ${-0x10}
     Should Be True    ${1_000} == 1000
 
 Keyword With Dots In Name

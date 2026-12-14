@@ -49,3 +49,31 @@ func TestM2EmptyVariableListIsPreserved(t *testing.T) {
 		t.Fatalf("empty list declaration lost: %#v", model.Variables)
 	}
 }
+
+func TestRowBreaksAndItemAssignment(t *testing.T) {
+	src := "*** Settings ***\nDocumentation    a    b\n...    c\n*** Test Cases ***\nT\n    [Documentation]    x\n    ...    y    z\n    ${d}[key] =    Set Variable    1\n    ${v}=    Log    a\n    ...    b\n"
+	doc, err := Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := BuildModel(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(m.Settings[0].RowBreaks, []int{2}) {
+		t.Fatalf("settings breaks: %v", m.Settings[0].RowBreaks)
+	}
+	body := m.Tests[0].Body
+	if !reflect.DeepEqual(body[0].RowBreaks, []int{1}) {
+		t.Fatalf("doc breaks: %v", body[0].RowBreaks)
+	}
+	if len(body[1].Assignments) != 1 || body[1].Name != "Set Variable" {
+		t.Fatalf("item assignment not recognised: %#v", body[1])
+	}
+	if !reflect.DeepEqual(body[2].RowBreaks, []int{1}) {
+		t.Fatalf("call breaks: %v", body[2].RowBreaks)
+	}
+	if assignment("${x}[") || assignment("@{x}[0]") {
+		t.Fatal("invalid item assignment accepted")
+	}
+}
