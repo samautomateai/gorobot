@@ -77,8 +77,23 @@ def verify_import_manifest(root: Path, tracked: set[str]) -> list[str]:
         if data.get("schema") != 1 or not isinstance(data.get("files"), dict) or not data["files"]:
             return ["source import baseline: invalid schema or empty files"]
         problems = []
+        if data.get("complete") is not True:
+            problems.append("source import baseline: complete=true declaration required")
+        if not isinstance(data.get("source"), str) or not data["source"].strip():
+            problems.append("source import baseline: source provenance required")
+        declared = set(data["files"])
+        actual = {name for name in tracked
+                  if name.startswith(SOURCE_PREFIXES) and name.endswith((".go", ".py"))}
+        missing = sorted(actual - declared)
+        if missing:
+            problems.append("source import baseline: undeclared tracked sources: " + ", ".join(missing))
         for name, digest in data["files"].items():
-            if not isinstance(name, str) or not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            if (not isinstance(name, str) or not name.startswith(SOURCE_PREFIXES)
+                    or not name.endswith((".go", ".py"))
+                    or "/" not in name or name.startswith("/")
+                    or chr(92) in name or any(part in (".", "..") for part in name.split("/"))
+                    or not isinstance(digest, str) or len(digest) != 64
+                    or any(c not in "0123456789abcdef" for c in digest)):
                 problems.append(f"source import baseline: invalid entry {name!r}")
                 continue
             if name not in tracked or not (root / name).is_file() or (root / name).is_symlink():

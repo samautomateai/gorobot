@@ -59,7 +59,7 @@ class FoundationInventoryTests(unittest.TestCase):
             (root / "engineering/data").mkdir(parents=True)
             (root / "internal/example.go").write_bytes(b"example")
             digest = hashlib.sha256(b"example").hexdigest()
-            (root / SOURCE_MANIFEST).write_text(json.dumps({"schema": 1, "files": {"internal/example.go": digest}}), encoding="utf-8")
+            (root / SOURCE_MANIFEST).write_text(json.dumps({"schema": 1, "complete": True, "source": "approved archive", "files": {"internal/example.go": digest}}), encoding="utf-8")
             tracked = {SOURCE_MANIFEST, "internal/example.go"}
             self.assertEqual(verify_import_manifest(root, tracked), [])
             (root / "internal/example.go").write_bytes(b"modified")
@@ -72,6 +72,25 @@ class FoundationInventoryTests(unittest.TestCase):
             (root / "engineering/data").mkdir(parents=True)
             (root / SOURCE_MANIFEST).write_text(json.dumps({"schema": 1, "files": {"internal/example.go": "not-a-hash"}}), encoding="utf-8")
             self.assertIn("invalid entry", verify_import_manifest(root, {SOURCE_MANIFEST})[0])
+
+    def test_manifest_requires_completeness_and_provenance(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "engineering/data").mkdir(parents=True)
+            (root / SOURCE_MANIFEST).write_text(json.dumps({"schema": 1, "files": {"internal/a.go": "a" * 64}}), encoding="utf-8")
+            problems = verify_import_manifest(root, {SOURCE_MANIFEST})
+            self.assertTrue(any("complete=true" in p for p in problems))
+            self.assertTrue(any("source provenance" in p for p in problems))
+
+    def test_manifest_rejects_unlisted_source(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "engineering/data").mkdir(parents=True)
+            (root / SOURCE_MANIFEST).write_text(json.dumps({"schema": 1, "complete": True, "source": "archive", "files": {"internal/a.go": "a" * 64}}), encoding="utf-8")
+            problems = verify_import_manifest(root, {SOURCE_MANIFEST, "internal/a.go", "internal/b.go"})
+            self.assertTrue(any("undeclared tracked sources" in p for p in problems))
 
     def test_missing_source_root(self):
         with tempfile.TemporaryDirectory() as directory:
