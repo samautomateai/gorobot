@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "tasks": [
+    {
+      "id": "go-lock",
+      "status": "active",
+      "command": [
+        "go",
+        "mod",
+        "tidy"
+      ]
+    },
+    {
+      "id": "reports",
+      "status": "active",
+      "command": [
+        "go",
+        "run",
+        "./cmd/gorobot-report"
+      ]
+    },
+    {
+      "id": "python-lock",
+      "status": "planned"
+    },
+    {
+      "id": "typescript-lock",
+      "status": "planned"
+    },
+    {
+      "id": "runtime-lock",
+      "status": "planned"
+    }
+  ]
+}
