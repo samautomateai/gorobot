@@ -1,0 +1,3 @@
+# Software bill of materials
+
+`task sbom` generates a source-tree SPDX JSON inventory using Syft v1.38.0. Create the build directory first (`mkdir -p build` on Linux). CI validates the SPDX version field and nonempty package inventory and uploads the result. The exact Syft pin is provisional until installation and compatibility are verified. This source inventory is not a release binary or container SBOM, does not prove licence compliance, and does not cover future bundled Python runtimes. Docker digest pinning, release artefact SBOMs and licence policy enforcement remain separate requirements.

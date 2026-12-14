@@ -67,3 +67,6 @@ tasks:
   ci:audit:
     cmds:
       - zizmor --offline --min-severity medium --min-confidence medium .github/workflows
+  sbom:
+    cmds:
+      - syft dir:. -o spdx-json=build/source.spdx.json

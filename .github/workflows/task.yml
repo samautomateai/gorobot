@@ -133,3 +133,18 @@ jobs:
         with:
           name: workflow-security-audit
           path: ${{ runner.temp }}/zizmor.json
+      - name: Install pinned SBOM generator
+        if: success() || failure()
+        run: go install github.com/anchore/syft/cmd/syft@v1.38.0
+      - name: Generate source SBOM
+        if: success() || failure()
+        run: |
+          mkdir -p build
+          task sbom
+          python3 -c 'import json; d=json.load(open("build/source.spdx.json")); assert d["spdxVersion"].startswith("SPDX-"); assert d["packages"]'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: source-sbom
+          path: build/source.spdx.json
+          if-no-files-found: error
