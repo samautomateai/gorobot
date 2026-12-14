@@ -6,10 +6,10 @@ Closure requires evidence tied to the exact reviewed commit. A green workflow al
 
 - [x] SHA-256 checkout and three-platform build, vet and race tests (CI 35).
 - [x] Generated report consistency (CI 35).
-- [ ] Complete repository foundation: licence, OpenSpec, Docker, Taskfile, dependency update policy and remaining source import verified.
+- [x] Current tracked repository accepted as the M0 source baseline by project decision; required-file and source-root inventory enforced in repository-security CI. This is not an external source-import audit.
 - [x] Formatting, static analysis, vulnerability, secret and licence checks enforced (Task validation 49, repository-security passed).
 - [x] Go overall coverage >=90%, core >=95%, with measured evidence (commit 3ace1048, CI 49360189974 reference job: overall 90.43%, core syntax 97.24%; Linux Task 49360189951 independently confirmed both).
-- [ ] Exact toolchain and CI action pins verified; unresolved runtime metadata remains a release blocker.
+- [ ] Independent toolchain and CI action provenance review parked by project decision; unresolved embedded-runtime metadata remains an M8/release blocker.
 - [x] CI workflow validation and documented reproducible local commands (Task validation 49 repository-security passed, including actionlint and strict OpenSpec).
 - [ ] Final acceptance review and green CI.
 
@@ -96,3 +96,10 @@ Exact commit: `81634f01fe6ed79bb660f205a3f7bb39503024cf06ff66edebd956ef4250aaf7`
 - [Task validation 49381396335](https://github.com/samautomateai/gorobot/actions/runs/49381396335): repository-security, Linux Task, Windows Task and Docker **passed (4/4)**.
 - The Docker job now checks the registry-resolved Go builder manifest digest against the Dockerfile pin. Repository-security includes tracked-file integrity, optional source-baseline validation, workflow structure regression tests and existing security gates.
 - **Not milestone sign-off:** no authoritative original-source manifest is supplied; upstream compiler and action provenance is not independently attested; the six future embedded-runtime distributions remain unresolved; macOS is deliberately deferred until a review checkpoint. The compatibility harness does not certify native Robot suite execution.
+
+## Iteration 81: baseline and provenance scope decision
+
+- Project decision: treat the currently tracked GoRobot repository as the intended source baseline. No original archive or external import comparison is required for M0. Existing tracked-file, non-empty source, case-collision and CI checks remain enforced.
+- Independent third-party provenance verification is parked, not passed. Record it as deferred work rather than falsely marking the verification complete.
+- This decision does not change Go coverage thresholds, compatibility evidence, native-execution claims or the macOS review/release gate.
+- [Verified prior commit](https://github.com/samautomateai/gorobot/commit/1687594f268147b753bbe46f63f018eeda7870e31fc127402421f1d85b3fefd6): routine CI 4/4 and Task 4/4 passed. The present documentation commit requires its own CI check.

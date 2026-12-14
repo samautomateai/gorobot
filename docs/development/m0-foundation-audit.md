@@ -29,3 +29,9 @@ This is an evidence inventory, not milestone sign-off. Source state inspected at
 4. **Platform acceptance:** complete macOS validation on an exact reviewed commit before final cross-platform M0/M1 closure.
 
 Do not lower coverage, security, compatibility or platform thresholds to close the milestone.
+
+## Iteration 81 project decisions
+
+- **Source baseline accepted:** the current tracked repository is the intended project baseline. The absence of an external source-import archive is no longer an M0 acceptance blocker. This is a scope decision, not proof of historical completeness.
+- **Independent provenance review parked:** retain the existing digest, version and security gates; do not claim independent attestation. Revisit before release if required by release governance.
+- **Unchanged:** macOS validation at a review checkpoint, explicit unresolved embedded-runtime metadata and no native execution certification from the M1 harness.
