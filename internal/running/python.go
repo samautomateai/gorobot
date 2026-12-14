@@ -1,6 +1,7 @@
 package running
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,10 +77,17 @@ var errNoPython = &pythonError{"No Python interpreter available for Python keywo
 func (r *Runner) pythonKeyword(handle string, k pybridge.Keyword) *LibKeyword {
 	spec := ArgSpec{Positional: k.Spec.Positional, VarArgs: k.Spec.VarArgs, KwArgs: k.Spec.KwArgs, NamedOnly: k.Spec.NamedOnly, Defaults: map[string]any{}}
 	for _, d := range k.Spec.Defaults {
-		spec.Defaults[d[0].(string)] = pythonDefault{}
+		repr := "None"
+		if d[1] != nil {
+			repr = fmt.Sprint(d[1])
+			if b, ok := d[1].(bool); ok {
+				repr = map[bool]string{true: "True", false: "False"}[b]
+			}
+		}
+		spec.Defaults[d[0].(string)] = pythonDefault{repr: repr}
 	}
 	method := k.Method
-	return &LibKeyword{Name: k.Name, Spec: spec, Doc: k.Doc, Run: func(r *Runner, b *Bound) (any, error) {
+	return &LibKeyword{Name: k.Name, Spec: spec, Doc: k.Doc, Types: k.Spec.Types, Run: func(r *Runner, b *Bound) (any, error) {
 		var pos []any
 		var kwargs [][2]any
 		positional := true
@@ -132,7 +140,7 @@ func (r *Runner) pythonKeyword(handle string, k pybridge.Keyword) *LibKeyword {
 }
 
 // pythonDefault marks a Python parameter left to its own default value.
-type pythonDefault struct{}
+type pythonDefault struct{ repr string }
 
 func (r *Runner) pythonCallback(name string, args []any, kwargs [][2]any) (any, error) {
 	items := valueItems(args)

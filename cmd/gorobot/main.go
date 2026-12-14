@@ -19,6 +19,7 @@ const usage = `Usage: gorobot --version
        gorobot parse FILE
        gorobot run [options] PATH...
        gorobot rebot [options] OUTPUT.xml...
+       gorobot libdoc [options] LIBRARY_OR_RESOURCE OUTPUT|list|show
 
 Run options:
   -t --test name *        Select tests by name or long name (glob).
@@ -71,6 +72,9 @@ func run(args []string, out, stderr io.Writer) int {
 	}
 	if len(args) >= 1 && args[0] == "rebot" {
 		return rebot(args[1:], out, stderr)
+	}
+	if len(args) >= 1 && args[0] == "libdoc" {
+		return libdoc(args[1:], out, stderr)
 	}
 	fmt.Fprint(stderr, usage)
 	return 2

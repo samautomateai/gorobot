@@ -161,6 +161,14 @@ jobs:
           python compatibility/execution_differential.py --gorobot "$RUNNER_TEMP/gorobot" --option=--dryrun \
             --output compatibility/results/m5-dryrun-differential.json \
             compatibility/execution/dryrun.robot
+      - name: M13 libdoc differential gate
+        if: always()
+        run: |
+          python compatibility/libdoc_differential.py --gorobot "$RUNNER_TEMP/gorobot" \
+            --output compatibility/results/m13-libdoc-differential.json \
+            BuiltIn Collections String OperatingSystem DateTime Process XML \
+            +compatibility/execution/libs/PyFixtureLib.py \
+            +compatibility/execution/tree/shared.resource
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

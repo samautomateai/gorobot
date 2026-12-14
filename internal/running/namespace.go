@@ -22,6 +22,8 @@ type LibKeyword struct {
 	// Lazy keywords receive raw (unresolved) argument strings in VarArgs,
 	// used by Run Keyword If style keywords whose branches must not be resolved eagerly.
 	Lazy bool
+	// Types documents argument types (used by libdoc).
+	Types map[string]string
 }
 
 // Library is a keyword library.

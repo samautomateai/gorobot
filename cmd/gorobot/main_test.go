@@ -206,3 +206,54 @@ func TestProcessesOption(t *testing.T) {
 		t.Fatal("parallel console output missing")
 	}
 }
+
+func TestLibdocCommand(t *testing.T) {
+	dir := t.TempDir()
+	res := filepath.Join(dir, "r.resource")
+	os.WriteFile(res, []byte("*** Settings ***\nDocumentation    Res doc\n*** Keywords ***\nKw\n    [Arguments]    ${a}    ${b}=1    @{c}    ${d}    &{e}\n    [Documentation]    First line.\n    ...\n    ...    More.\n    [Tags]    t\n    No Operation\nNamed Only\n    [Arguments]    @{}    ${x: int}=3\n    No Operation\n"), 0o600)
+	var out, errOut bytes.Buffer
+	for _, target := range []string{"r.json", "r.html"} {
+		if rc := run([]string{"libdoc", res, filepath.Join(dir, target)}, &out, &errOut); rc != 0 {
+			t.Fatalf("%s rc=%d %s", target, rc, errOut.String())
+		}
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "r.json"))
+	for _, want := range []string{`"type": "RESOURCE"`, `"repr": "b=1"`, `"repr": "*c"`, `"repr": "**e"`, `"shortdoc": "First line."`, `"repr": "x: int = 3"`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("libdoc json missing %s", want)
+		}
+	}
+	out.Reset()
+	if rc := run([]string{"libdoc", "BuiltIn", "list", "should be eq*"}, &out, &errOut); rc != 0 || !strings.Contains(out.String(), "Should Be Equal As Strings") {
+		t.Fatalf("list: %d %s", rc, out.String())
+	}
+	if rc := run([]string{"libdoc", "Collections", "show", "Get From List"}, &out, &errOut); rc != 0 || !strings.Contains(out.String(), "Arguments: [list_, index]") {
+		t.Fatalf("show: %s", out.String())
+	}
+	if rc := run([]string{"libdoc", "--format", "json", "-P", dir, "Process", filepath.Join(dir, "p.out")}, &out, &errOut); rc != 0 {
+		t.Fatal("format option")
+	}
+	if rc := run([]string{"libdoc", "Remote::http://127.0.0.1:1", filepath.Join(dir, "x.json")}, &out, &errOut); rc != 252 {
+		t.Fatal("unreachable remote accepted")
+	}
+	if rc := run([]string{"libdoc", "BuiltIn", filepath.Join(dir, "x.txt")}, &out, &errOut); rc != 252 {
+		t.Fatal("bad format accepted")
+	}
+	if rc := run([]string{"libdoc", "--bogus", "x", "y"}, &out, &errOut); rc != 252 {
+		t.Fatal("bad option accepted")
+	}
+	if rc := run([]string{"libdoc", "x"}, &out, &errOut); rc != 252 {
+		t.Fatal("missing output accepted")
+	}
+	if rc := run([]string{"libdoc", filepath.Join(dir, "missing.resource"), filepath.Join(dir, "m.json")}, &out, &errOut); rc != 252 {
+		t.Fatal("missing resource accepted")
+	}
+	if rc := run([]string{"libdoc", "BuiltIn", filepath.Join(dir, "nodir", "x.json")}, &out, &errOut); rc != 252 {
+		t.Fatal("unwritable output accepted")
+	}
+	bad := filepath.Join(dir, "bad.resource")
+	os.WriteFile(bad, []byte("*** Test Cases ***\nT\n    No Operation\n"), 0o600)
+	if rc := run([]string{"libdoc", bad, filepath.Join(dir, "b.json")}, &out, &errOut); rc != 252 {
+		t.Fatal("invalid resource accepted")
+	}
+}

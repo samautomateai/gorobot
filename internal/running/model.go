@@ -706,24 +706,26 @@ func inlineIf(in syntax.Instruction) Step {
 // IsAssignTarget reports whether s is an assignment target.
 func IsAssignTarget(s string) bool { return variables.IsAssign(s, true) }
 
-// joinDoc joins documentation cells with spaces and rows with newlines.
+// joinDoc joins documentation cells with spaces and rows with newlines
+// (an empty continuation row yields an empty line).
 func joinDoc(args []string, breaks []int) string {
 	var b strings.Builder
-	next := 0
 	for i, a := range args {
 		if i > 0 {
-			if next < len(breaks) && breaks[next] == i {
-				prev := args[i-1]
-				if !strings.HasSuffix(prev, "\\n") {
-					b.WriteString("\n")
+			n := 0
+			for _, br := range breaks {
+				if br == i {
+					n++
 				}
-				next++
-			} else {
-				b.WriteString(" ")
 			}
-		}
-		for next < len(breaks) && breaks[next] < i {
-			next++
+			switch {
+			case n == 0:
+				b.WriteString(" ")
+			case strings.HasSuffix(args[i-1], "\\n"):
+				b.WriteString(strings.Repeat("\n", n-1))
+			default:
+				b.WriteString(strings.Repeat("\n", n))
+			}
 		}
 		b.WriteString(a)
 	}
