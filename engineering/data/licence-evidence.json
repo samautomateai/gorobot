@@ -1,0 +1,20 @@
+[
+  {
+    "repository": "actions/setup-go",
+    "ref": "40f1582b2485089dde7abd97c1529aa768e1baff",
+    "license": "MIT",
+    "source": "https://github.com/actions/setup-go/blob/40f1582b2485089dde7abd97c1529aa768e1baff/LICENSE"
+  },
+  {
+    "repository": "actions/setup-python",
+    "ref": "a26af69be951a213d495a4c3e4e4022e16d87065",
+    "license": "MIT",
+    "source": "https://github.com/actions/setup-python/blob/a26af69be951a213d495a4c3e4e4022e16d87065/LICENSE"
+  },
+  {
+    "repository": "actions/upload-artifact",
+    "ref": "ea165f8d65b6e75b540449e92b4886f43607fa02",
+    "license": "MIT",
+    "source": "https://github.com/actions/upload-artifact/blob/ea165f8d65b6e75b540449e92b4886f43607fa02/LICENSE"
+  }
+]
