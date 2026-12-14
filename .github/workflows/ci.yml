@@ -153,6 +153,7 @@ jobs:
             compatibility/execution/python_libraries.robot \
             compatibility/execution/variable_files.robot \
             compatibility/execution/probes.robot \
+            compatibility/execution/xml.robot \
             compatibility/execution/tree
       - name: M5 dry-run differential gate
         if: always()

@@ -61,20 +61,20 @@ type Test struct {
 
 // UserKeyword is a keyword implemented in Robot Framework syntax.
 type UserKeyword struct {
-	Name      string
-	Doc       string
-	Args      []string
-	Tags      []string
-	Setup     *Fixture
-	Teardown  *Fixture
-	Return    []string
-	Timeout   string
-	Body      []Step
-	Line      int
-	Source    string
-	Owner     string
-	Error     string
-	embedded  *regexp.Regexp
+	Name     string
+	Doc      string
+	Args     []string
+	Tags     []string
+	Setup    *Fixture
+	Teardown *Fixture
+	Return   []string
+	Timeout  string
+	Body     []Step
+	Line     int
+	Source   string
+	Owner    string
+	Error    string
+	embedded *regexp.Regexp
 	// embeddedLoose lets ${variables} in a call match any custom pattern.
 	embeddedLoose *regexp.Regexp
 	embedVars     []string
