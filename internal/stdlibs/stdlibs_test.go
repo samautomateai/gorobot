@@ -217,3 +217,58 @@ Errors And Extras
 		}
 	}
 }
+
+func TestDateTime(t *testing.T) {
+	_, file, _, _ := runtime.Caller(0)
+	got := run(t, filepath.Join(filepath.Dir(file), "..", "..", "compatibility", "execution", "datetime.robot"))
+	for _, name := range []string{"Convert Date Formats", "Convert Time Formats", "Arithmetic", "Current Date"} {
+		if got[name].Status != running.PASS {
+			t.Errorf("%s: %s", name, got[name].Message)
+		}
+	}
+	dir := t.TempDir()
+	src := `*** Settings ***
+Library    DateTime
+
+*** Test Cases ***
+Extras
+    ${e}=    Convert Date    ${1402480062}    epoch
+    ${e}=    Convert Date    ${1402480062.5}    epoch    exclude_millis=True
+    ${d}=    Convert Date    1402480062    datetime
+    ${d}=    Convert Date    2014-06-11 10:07:42    %j %w %f %%
+    ${d}=    Convert Date    2014-06-11 10:07:42.5    %S    exclude_millis=True
+    ${t}=    Convert Time    -90    compact
+    ${t}=    Convert Time    -90    timer
+    ${t}=    Convert Time    0    compact
+    ${t}=    Convert Time    ${1.5}    timedelta
+    ${t}=    Convert Time    ${2}
+    ${t}=    Subtract Date From Date    2014-01-01    2014-01-02    timer    exclude_millis=True
+    ${d}=    Get Current Date    increment=1 day
+    Run Keyword And Expect Error    *does not match format*    Convert Date    x    date_format=%Y
+    Run Keyword And Expect Error    *Unknown format*    Convert Time    1    bogus
+    Run Keyword And Expect Error    *unsupported directive*    Convert Date    2014-01-01    %Q
+    Run Keyword And Expect Error    *Invalid time*    Get Current Date    increment=x
+    Run Keyword And Expect Error    *Invalid time*    Add Time To Date    2014-01-01    x
+    Run Keyword And Expect Error    *Invalid timestamp*    Add Time To Date    x    1
+    Run Keyword And Expect Error    *Invalid timestamp*    Subtract Time From Date    x    1
+    Run Keyword And Expect Error    *Invalid time*    Subtract Time From Date    2014-01-01    x
+    Run Keyword And Expect Error    *Invalid timestamp*    Subtract Date From Date    x    2014-01-01
+    Run Keyword And Expect Error    *Invalid timestamp*    Subtract Date From Date    2014-01-01    x
+    Run Keyword And Expect Error    *Invalid time*    Add Time To Time    x    1
+    Run Keyword And Expect Error    *Invalid time*    Add Time To Time    1    x
+    Run Keyword And Expect Error    *Invalid time*    Subtract Time From Time    x    1
+    Run Keyword And Expect Error    *Invalid time*    Subtract Time From Time    1    x
+`
+	p := filepath.Join(dir, "d.robot")
+	if err := writeTestFile(p, src); err != nil {
+		t.Fatal(err)
+	}
+	for name, tr := range run(t, p) {
+		if tr.Status != running.PASS {
+			t.Errorf("%s: %s", name, tr.Message)
+		}
+	}
+	if _, err := goLayout("%Q"); err == nil {
+		t.Fatal("bad layout accepted")
+	}
+}
