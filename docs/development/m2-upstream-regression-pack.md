@@ -78,3 +78,7 @@ A separate `compatibility/ast_declarations.py` projection now extracts semantic 
 ## Enforced M2 declaration parity
 
 The settings and variables projection is now an executable, strict CI gate against the pinned Robot Framework 7.5.1 parser. It compares semantic names, ordered values and source lines for `compatibility/fixtures/variables.robot`, with actual reference-model tests for suite settings and scalar/list/dictionary variables. Parser failures, invalid native JSON and reference syntax errors fail closed. Evidence is uploaded as `m2-declarations.json` in the reference artifact. This is **scoped AST parity**, not full-language AST or execution certification. Expand fixture coverage only with verified upstream expectations.
+
+## Nested control-flow AST body parity
+
+The structural AST projection now compares keyword calls **inside** IF/FOR/WHILE/TRY/GROUP bodies and their branches, not only the control-block outlines. Each nested call is compared for keyword name, arguments, assignments and line number. The existing reference CI parser gate exercises the maintained control-flow fixture; regressions now report paths into nested bodies such as `/tests/0/blocks/0/body/0/name`. This remains a scoped projection and does not imply support for every statement type.

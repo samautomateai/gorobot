@@ -31,6 +31,11 @@ class Calls(ModelVisitor):
 def reference_blocks(body):
     result = []
     for node in body:
+        if isinstance(node, KeywordCall):
+            result.append({"kind": "call", "line": node.lineno,
+                           "name": node.keyword, "arguments": list(node.args),
+                           "assignments": list(node.assign)})
+            continue
         if type(node).__name__ not in BLOCKS:
             continue
         entry = {"kind": node.header.type, "line": node.lineno,
@@ -48,6 +53,11 @@ def candidate_blocks(nodes):
     result = []
     for node in nodes or []:
         ins = node["instruction"]
+        if ins["kind"] == "call":
+            result.append({"kind": "call", "line": ins["line"],
+                           "name": ins["name"], "arguments": ins.get("arguments") or [],
+                           "assignments": ins.get("assignments") or []})
+            continue
         if ins["kind"] != "control" or ins["name"] not in {"IF", "FOR", "WHILE", "TRY", "GROUP"}:
             continue
         result.append({"kind": ins["name"], "line": ins["line"],

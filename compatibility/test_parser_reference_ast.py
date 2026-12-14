@@ -9,6 +9,25 @@ import parser_reference
 
 
 class StructuralASTTests(unittest.TestCase):
+    def test_nested_call_projection(self):
+        native = [{"instruction": {"kind": "control", "name": "IF", "line": 2},
+                   "body": [{"instruction": {"kind": "call", "name": "Log",
+                                            "line": 3, "arguments": ["hello"],
+                                            "assignments": []}}],
+                   "branches": [{"instruction": {"kind": "control", "name": "ELSE", "line": 4},
+                                 "body": [{"instruction": {"kind": "call", "name": "Fail",
+                                                          "line": 5, "arguments": ["bad"]}}]}]}]
+        result = parser_reference.candidate_blocks(native)
+        self.assertEqual(result[0]["body"][0]["name"], "Log")
+        self.assertEqual(result[0]["branches"][0]["body"][0]["name"], "Fail")
+        self.assertEqual(result[0]["branches"][0]["body"][0]["arguments"], ["bad"])
+
+    def test_nested_call_mismatch_path(self):
+        native = [{"kind": "IF", "body": [{"kind": "call", "name": "Log"}]}]
+        reference = [{"kind": "IF", "body": [{"kind": "call", "name": "Fail"}]}]
+        self.assertEqual(parser_reference.differences(reference, native)[0]["path"],
+                         "/0/body/0/name")
+
     def test_equal_nested_structure(self):
         expected = {"tests": [{"name": "Demo", "calls": [{"name": "Log", "line": 3}]}]}
         self.assertEqual(parser_reference.differences(expected, expected), [])
