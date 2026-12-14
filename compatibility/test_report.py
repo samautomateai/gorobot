@@ -34,6 +34,15 @@ class ReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate(self.scope, self.reference * 2, self.parser)
 
+    def test_rejects_unsafe_fixture_paths(self):
+        for name in ("../outside.robot", "/tmp/outside.robot",
+                     "fixtures/../outside.robot", "fixtures/subdir/a.robot",
+                     "fixtures/a.txt", "other/a.robot", "fixtures\\\\a.robot"):
+            with self.subTest(name=name):
+                self.scope["fixtures"][0]["file"] = name
+                with self.assertRaisesRegex(ValueError, "unsafe or unsupported"):
+                    validate(self.scope, self.reference, self.parser)
+
     def test_unexpected_reference_fixture(self):
         self.reference.append({"fixture": "unexpected", "passed": True})
         with self.assertRaises(ValueError):

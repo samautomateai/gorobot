@@ -13,6 +13,15 @@ def validate(scope, reference, parser):
     names = [f["file"] for f in fixtures]
     if not names or len(names) != len(set(names)):
         raise ValueError("scope: empty or duplicate fixture declarations")
+    allowed_folders = {"fixtures", "parser-fixtures", "invalid-parser-fixtures"}
+    for name in names:
+        path = Path(name)
+        if (path.is_absolute() or len(path.parts) != 2
+                or path.parts[0] not in allowed_folders
+                or path.suffix != ".robot"
+                or any(part in (".", "..") for part in name.replace("\\\\", "/").split("/"))
+                or "\\\\" in name):
+            raise ValueError(f"scope: unsafe or unsupported fixture path: {name!r}")
     if any(not f.get("reference") and not f.get("parser") for f in fixtures):
         raise ValueError("scope: every fixture must declare at least one check")
     expected = {kind: {Path(f["file"]).stem if kind == "reference" else Path(f["file"]).name
