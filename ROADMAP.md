@@ -1,2 +1,0 @@
-# Roadmap
-M0 engineering foundation; M1 compatibility harness; M2 parser; M3 suite model; M4 variables and arguments; M5 keyword execution; M6 control flow; M7 provider SDK; M8 Python runtime; M9 Python compatibility; M10 JS/TS; M11 standard libraries; M12 reporting; M13 developer tools; M14 parallel execution; M15 standalone RC; M16 server; M17 scheduler; M18 agents; M19 console; M20 server RC; M21 integrations; M22 scale; M23 pilot; M24 GA. All open.
