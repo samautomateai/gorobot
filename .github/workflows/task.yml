@@ -161,3 +161,8 @@ jobs:
           name: source-sbom
           path: build/source.spdx.json
           if-no-files-found: error
+      - name: Enforce source dependency licence policy
+        if: success() || failure()
+        run: |
+          python3 -m unittest discover -s engineering -p 'test_check_licenses.py'
+          task license:dependencies

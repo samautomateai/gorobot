@@ -73,3 +73,6 @@ tasks:
   docker:resolve:
     cmds:
       - docker buildx imagetools inspect docker.io/library/golang:1.27.5
+  license:dependencies:
+    cmds:
+      - python3 engineering/check_licenses.py build/source.spdx.json

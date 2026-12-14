@@ -1,0 +1,3 @@
+# Dependency licence policy
+
+The initial conservative allowlist accepts individual permissive SPDX identifiers only. Missing declarations, compound expressions and unapproved licences fail closed. No blanket exemptions are permitted. Review actual package metadata before extending the policy. This is source SBOM declaration enforcement, not a legal determination or complete binary/runtime licence inventory. The initial CI may fail on NOASSERTION; resolve evidence rather than bypassing the gate.
