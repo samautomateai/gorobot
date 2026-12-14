@@ -34,6 +34,31 @@ class ReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate(self.scope, self.reference * 2, self.parser)
 
+    def test_unexpected_reference_fixture(self):
+        self.reference.append({"fixture": "unexpected", "passed": True})
+        with self.assertRaises(ValueError):
+            validate(self.scope, self.reference, self.parser)
+
+    def test_duplicate_parser_fixture(self):
+        self.parser["fixtures"].append(dict(self.parser["fixtures"][0]))
+        with self.assertRaises(ValueError):
+            validate(self.scope, self.reference, self.parser)
+
+    def test_missing_parser_fixture(self):
+        self.parser["fixtures"] = []
+        with self.assertRaises(ValueError):
+            validate(self.scope, self.reference, self.parser)
+
+    def test_parser_mismatch_is_not_a_pass(self):
+        self.parser["fixtures"][0]["matched"] = False
+        rows = validate(self.scope, self.reference, self.parser)
+        self.assertEqual(rows[1], ("parser", "a.robot", False))
+
+    def test_non_boolean_pass_is_not_a_pass(self):
+        self.reference[0]["passed"] = 1
+        self.parser["fixtures"][0]["matched"] = "true"
+        self.assertEqual([row[2] for row in validate(self.scope, self.reference, self.parser)], [False, False])
+
     def test_wrong_scope(self):
         self.parser["scope"] = "wrong"
         with self.assertRaises(ValueError):
