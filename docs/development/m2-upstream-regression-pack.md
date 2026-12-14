@@ -74,3 +74,7 @@ The M1 evidence validator uses fixture basenames, while M2 batch reports retain 
 ## Settings and variables AST projection (experimental)
 
 A separate `compatibility/ast_declarations.py` projection now extracts semantic setting and variable tokens from the official RF parser and compares them with the native JSON model, retaining source lines and argument order. This is intentionally not yet added to the strict CI parity gate: the upstream corpus must first establish which setting token variants and continuation semantics are supported. The module and its unit tests provide a concrete starting point for closing those gaps without changing the established M1 evidence contract.
+
+## Enforced M2 declaration parity
+
+The settings and variables projection is now an executable, strict CI gate against the pinned Robot Framework 7.5.1 parser. It compares semantic names, ordered values and source lines for `compatibility/fixtures/variables.robot`, with actual reference-model tests for suite settings and scalar/list/dictionary variables. Parser failures, invalid native JSON and reference syntax errors fail closed. Evidence is uploaded as `m2-declarations.json` in the reference artifact. This is **scoped AST parity**, not full-language AST or execution certification. Expand fixture coverage only with verified upstream expectations.

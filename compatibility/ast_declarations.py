@@ -1,8 +1,14 @@
-"""Additional M2 AST projection for suite settings and variable declarations.
+"""Strict M2 settings/variables projection against Robot Framework 7.5.1.
 
-Uses the pinned Robot Framework parser's semantic token categories. This is
-separate from the established declaration/call/block M1 evidence contract.
+Compare semantic names, values and source lines. Unsupported syntax fails closed.
+This is a scoped parity gate, not full Robot Framework AST certification.
 """
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
 from robot.api import get_model
 from robot.parsing.lexer.tokens import Token
 
@@ -20,25 +26,17 @@ def reference_declarations(path):
         if not kind:
             continue
         for item in section.body:
+            errors = getattr(item, "errors", ()) or ()
+            if errors:
+                raise ValueError(f"unsupported reference syntax at line {item.lineno}: {errors}")
             tokens = [token for token in item.tokens if token.type not in IGNORED]
             if not tokens:
                 continue
-            # Header token holds the setting/variable name; subsequent semantic
-            # tokens hold its values, including continuation lines.
-            head = tokens[0]
-            if head.type not in {Token.SETTING_HEADER, Token.VARIABLE, Token.NAME,
-                                 Token.LIBRARY, Token.RESOURCE, Token.VARIABLES,
-                                 Token.DOCUMENTATION, Token.METADATA, Token.SUITE_SETUP,
-                                 Token.SUITE_TEARDOWN, Token.TEST_SETUP,
-                                 Token.TEST_TEARDOWN, Token.TEST_TAGS,
-                                 Token.TEST_TEMPLATE, Token.TEST_TIMEOUT,
-                                 Token.TASK_SETUP, Token.TASK_TEARDOWN,
-                                 Token.TASK_TAGS, Token.TASK_TEMPLATE,
-                                 Token.TASK_TIMEOUT}:
-                continue
-            result[kind].append({"name": head.value, "arguments": [
-                token.value for token in tokens[1:] if token.type != Token.ERROR
-            ], "line": item.lineno})
+            if any(token.type == Token.ERROR for token in tokens):
+                raise ValueError(f"reference token error at line {item.lineno}")
+            result[kind].append({"name": tokens[0].value,
+                                 "arguments": [token.value for token in tokens[1:]],
+                                 "line": item.lineno})
     return result
 
 
@@ -54,5 +52,44 @@ def compare_declarations(path, native_model):
     diff = differences(expected, actual)
     return {"fixture": str(path), "matched": not diff, "differences": diff,
             "reference": expected, "candidate": actual,
-            "scope": "settings-and-variables-projection",
-            "fullASTCertified": False}
+            "scope": "settings-and-variables-v1", "fullASTCertified": False}
+
+
+def compare_file(path, binary):
+    process = subprocess.run([str(binary.resolve()), "parse", str(path.resolve())],
+                             capture_output=True, text=True, encoding="utf-8",
+                             timeout=30, check=False)
+    if process.returncode:
+        return {"fixture": str(path), "matched": False,
+                "error": "native parse failed", "exitCode": process.returncode,
+                "stderr": process.stderr.strip()}
+    try:
+        return compare_declarations(path, json.loads(process.stdout))
+    except (ValueError, KeyError, TypeError) as exc:
+        return {"fixture": str(path), "matched": False, "error": str(exc)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("fixtures", nargs="+", type=Path)
+    args = parser.parse_args()
+    if not args.binary.is_file():
+        parser.error("native binary not found")
+    if any(not p.is_file() for p in args.fixtures):
+        parser.error("fixture not found")
+    results = [compare_file(path, args.binary) for path in args.fixtures]
+    report = {"schema": 1, "referenceVersion": "7.5.1",
+              "scope": "settings-and-variables-v1",
+              "matched": sum(item["matched"] is True for item in results),
+              "total": len(results), "fullASTCertified": False,
+              "nativeExecutionCertified": False, "results": results}
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(f"Settings/variables AST: {report['matched']}/{report['total']} matched")
+    return 0 if results and all(item["matched"] for item in results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
