@@ -22,7 +22,11 @@ func lazy(name, doc string, run func(r *Runner, raw []string) (any, error)) *Lib
 	return &LibKeyword{Name: name, Spec: ParseLibSpec("*args"), Doc: doc, Lazy: true, Run: func(r *Runner, a *Bound) (any, error) {
 		raw := make([]string, len(a.VarArgs))
 		for i, v := range a.VarArgs {
-			raw[i] = v.(string)
+			if s, ok := v.(string); ok {
+				raw[i] = s
+			} else {
+				raw[i] = pyexpr.Str(v)
+			}
 		}
 		return run(r, raw)
 	}}

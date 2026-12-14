@@ -8,6 +8,14 @@ import (
 // Callable is a native function exposed to expressions.
 type Callable func(args []any, kwargs map[string]any) (any, error)
 
+// Object is implemented by foreign objects (for example Python objects held
+// by a keyword provider) that resolve attributes and calls themselves.
+type Object interface {
+	GetAttr(name string) (any, error)
+	Call(args []any, kwargs map[string]any) (any, error)
+	TypeName() string
+}
+
 // Module is a namespace of attributes (for example re, os, math).
 type Module struct {
 	Name  string
@@ -734,6 +742,9 @@ func Slice(v, lo, hi, step any) (any, error) {
 
 // Call invokes a callable value.
 func Call(fn any, args []any, kwargs map[string]any) (any, error) {
+	if o, ok := fn.(Object); ok {
+		return o.Call(args, kwargs)
+	}
 	c, ok := fn.(Callable)
 	if !ok {
 		return nil, errorf("TypeError", "'%s' object is not callable", TypeName(fn))

@@ -178,11 +178,16 @@ func (r *Runner) importLibrary(ns *Namespace, name string, args []any, alias str
 	if normName(base) == "builtin" {
 		return nil
 	}
-	f, ok := libraryRegistry[normName(base)]
-	if !ok {
-		return fmt.Errorf("Importing library '%s' failed: ModuleNotFoundError: No module named '%s'", name, name)
+	var lib *Library
+	var err error
+	if f, ok := libraryRegistry[normName(base)]; ok {
+		lib, err = f(r, args)
+	} else {
+		lib, err = r.pythonLibrary(resolveLibraryPath(name, ns), args)
+		if err != nil {
+			return fmt.Errorf("Importing library '%s' failed: %v", name, err)
+		}
 	}
-	lib, err := f(r, args)
 	if err != nil {
 		return fmt.Errorf("Initializing library '%s' with arguments %s failed: %v", name, pyexpr.Repr(pyexpr.NewList(args...)), err)
 	}
@@ -556,3 +561,13 @@ func FormatAssigned(ident byte, v any) string { return formatAssigned(ident, v) 
 
 // GlobMatch reports whether s matches a glob pattern.
 func GlobMatch(pattern, s string) bool { return globMatch(pattern, s, false) }
+
+func resolveLibraryPath(name string, ns *Namespace) string {
+	if !strings.HasSuffix(strings.ToLower(name), ".py") && !strings.ContainsAny(name, "/\\") {
+		return name
+	}
+	if filepath.IsAbs(name) || ns == nil || ns.suite == nil {
+		return name
+	}
+	return resolvePath(name, ns.suite.Source)
+}

@@ -1,0 +1,423 @@
+// Package pybridge serves keywords from Python libraries through a
+// long-lived Python subprocess speaking a JSON-lines protocol. Python is a
+// keyword provider only: suites, variables and control flow always run in
+// the native Go engine.
+package pybridge
+
+import (
+	"bufio"
+	_ "embed"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"sort"
+	"sync"
+
+	"github.com/samautomateai/gorobot/internal/pyexpr"
+)
+
+//go:embed bridge.py
+var bridgeSource string
+
+// Ref is an opaque Python object that stays in the provider process.
+type Ref struct {
+	ID       string
+	Repr     string
+	Type     string
+	provider *Provider
+}
+
+func (r *Ref) String() string { return r.Repr }
+
+// TypeName returns the Python type name.
+func (r *Ref) TypeName() string { return r.Type }
+
+// GetAttr reads an attribute of the Python object.
+func (r *Ref) GetAttr(name string) (any, error) {
+	if r.provider == nil {
+		return nil, fmt.Errorf("AttributeError: '%s' object has no attribute '%s'", r.Type, name)
+	}
+	return r.provider.simple(map[string]any{"method": "getattr", "ref": r.ID, "name": name})
+}
+
+// Call invokes the Python object.
+func (r *Ref) Call(args []any, kwargs map[string]any) (any, error) {
+	if r.provider == nil {
+		return nil, fmt.Errorf("TypeError: '%s' object is not callable", r.Type)
+	}
+	enc := make([]any, len(args))
+	for i, a := range args {
+		enc[i] = Encode(a)
+	}
+	kw := [][2]any{}
+	for k, v := range kwargs {
+		kw = append(kw, [2]any{k, Encode(v)})
+	}
+	return r.provider.simple(map[string]any{"method": "call_ref", "ref": r.ID, "args": enc, "kwargs": kw})
+}
+
+func (p *Provider) simple(req map[string]any) (any, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	resp, err := p.request(req, nil)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != nil {
+		return nil, resp.Error
+	}
+	return p.decodeResult(resp.Result)
+}
+
+func (p *Provider) decodeResult(raw json.RawMessage) (any, error) {
+	var v any
+	dec := json.NewDecoder(bytesReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	out := Decode(v)
+	p.attach(out)
+	return out, nil
+}
+
+func (p *Provider) attach(v any) {
+	switch x := v.(type) {
+	case *Ref:
+		x.provider = p
+	case *pyexpr.List:
+		for _, it := range x.Items {
+			p.attach(it)
+		}
+	case *pyexpr.Dict:
+		for _, k := range x.Keys() {
+			val, _ := x.Get(k)
+			p.attach(val)
+		}
+	}
+}
+
+// Spec describes a Python keyword's arguments.
+type Spec struct {
+	Positional []string          `json:"positional"`
+	Defaults   [][2]any          `json:"defaults"`
+	VarArgs    string            `json:"varargs"`
+	KwArgs     string            `json:"kwargs"`
+	NamedOnly  []string          `json:"named_only"`
+	Types      map[string]string `json:"types"`
+}
+
+// Keyword is a keyword exposed by a Python library.
+type Keyword struct {
+	Name   string   `json:"name"`
+	Method string   `json:"method"`
+	Spec   Spec     `json:"spec"`
+	Doc    string   `json:"doc"`
+	Tags   []string `json:"tags"`
+}
+
+// Log is a message emitted by Python code during a call.
+type Log struct {
+	Level   string `json:"level"`
+	Message string `json:"message"`
+	HTML    bool   `json:"html"`
+}
+
+// Failure is an exception raised by a Python keyword.
+type Failure struct {
+	Message     string `json:"message"`
+	Continuable bool   `json:"continuable"`
+	Fatal       bool   `json:"fatal"`
+	Skip        bool   `json:"skip"`
+	Traceback   string `json:"traceback"`
+}
+
+func (f *Failure) Error() string { return f.Message }
+
+// Callback handles requests from Python code back into the engine.
+type Callback func(name string, args []any, kwargs [][2]any) (any, error)
+
+// Provider is a running Python keyword provider process.
+type Provider struct {
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	out    *bufio.Reader
+	nextID int
+	script string
+}
+
+// Executable returns the Python interpreter to use, or "" if none is found.
+func Executable() string {
+	if p := os.Getenv("GOROBOT_PYTHON"); p != "" {
+		return p
+	}
+	for _, name := range []string{"python3", "python"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// Start launches a provider process using the given interpreter.
+func Start(python string) (*Provider, error) {
+	if python == "" {
+		return nil, fmt.Errorf("no Python interpreter found (set GOROBOT_PYTHON)")
+	}
+	f, err := os.CreateTemp("", "gorobot-bridge-*.py")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := f.WriteString(bridgeSource); err != nil {
+		f.Close()
+		return nil, err
+	}
+	f.Close()
+	cmd := exec.Command(python, "-u", f.Name())
+	cmd.Stderr = os.Stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		os.Remove(f.Name())
+		return nil, err
+	}
+	return &Provider{cmd: cmd, stdin: stdin, out: bufio.NewReaderSize(stdout, 1<<20), script: f.Name()}, nil
+}
+
+type response struct {
+	ID       *int            `json:"id"`
+	Result   json.RawMessage `json:"result"`
+	Error    *Failure        `json:"error"`
+	Logs     []Log           `json:"logs"`
+	Callback string          `json:"callback"`
+	Name     string          `json:"name"`
+	Args     []any           `json:"args"`
+	Kwargs   [][2]any        `json:"kwargs"`
+}
+
+func (p *Provider) request(req map[string]any, cb Callback) (*response, error) {
+	p.nextID++
+	req["id"] = p.nextID
+	data, _ := json.Marshal(req)
+	if _, err := p.stdin.Write(append(data, '\n')); err != nil {
+		return nil, fmt.Errorf("Python provider stopped: %v", err)
+	}
+	for {
+		line, err := p.out.ReadBytes('\n')
+		if err != nil {
+			return nil, fmt.Errorf("Python provider stopped: %v", err)
+		}
+		var resp response
+		dec := json.NewDecoder(bytesReader(line))
+		dec.UseNumber()
+		if err := dec.Decode(&resp); err != nil {
+			return nil, fmt.Errorf("invalid provider response: %v", err)
+		}
+		if resp.Callback == "" {
+			return &resp, nil
+		}
+		reply := map[string]any{}
+		if cb == nil {
+			reply["callback_error"] = "callbacks are not available"
+		} else {
+			args := make([]any, len(resp.Args))
+			for i, a := range resp.Args {
+				args[i] = Decode(a)
+			}
+			kwargs := make([][2]any, len(resp.Kwargs))
+			for i, kv := range resp.Kwargs {
+				kwargs[i] = [2]any{fmt.Sprint(kv[0]), Decode(kv[1])}
+			}
+			v, err := cb(resp.Name, args, kwargs)
+			if err != nil {
+				reply["callback_error"] = err.Error()
+			} else {
+				reply["callback_result"] = Encode(v)
+			}
+		}
+		data, _ := json.Marshal(reply)
+		if _, err := p.stdin.Write(append(data, '\n')); err != nil {
+			return nil, fmt.Errorf("Python provider stopped: %v", err)
+		}
+	}
+}
+
+// Import loads a library and returns its handle, keywords and documentation.
+func (p *Provider) Import(name string, args []any, kwargs [][2]any, paths []string) (string, []Keyword, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	encoded := make([]any, 0, len(args)+len(kwargs))
+	for _, a := range args {
+		encoded = append(encoded, Encode(a))
+	}
+	for _, kv := range kwargs {
+		encoded = append(encoded, []any{"__named__", []any{kv[0], Encode(kv[1])}})
+	}
+	resp, err := p.request(map[string]any{"method": "import", "name": name, "args": encoded, "paths": paths}, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	if resp.Error != nil {
+		return "", nil, resp.Error
+	}
+	var result struct {
+		Handle   string    `json:"handle"`
+		Keywords []Keyword `json:"keywords"`
+	}
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		return "", nil, err
+	}
+	sort.SliceStable(result.Keywords, func(i, j int) bool { return result.Keywords[i].Name < result.Keywords[j].Name })
+	return result.Handle, result.Keywords, nil
+}
+
+// Call runs a keyword method with arguments.
+func (p *Provider) Call(handle, method string, args []any, kwargs [][2]any, cb Callback) (any, []Log, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	enc := make([]any, len(args))
+	for i, a := range args {
+		enc[i] = Encode(a)
+	}
+	kw := make([][2]any, len(kwargs))
+	for i, kv := range kwargs {
+		kw[i] = [2]any{kv[0], Encode(kv[1])}
+	}
+	resp, err := p.request(map[string]any{"method": "call", "handle": handle, "method_name": method, "args": enc, "kwargs": kw}, cb)
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.Error != nil {
+		return nil, resp.Logs, resp.Error
+	}
+	v, err := p.decodeResult(resp.Result)
+	return v, resp.Logs, err
+}
+
+// Close stops the provider process.
+func (p *Provider) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, _ = p.request(map[string]any{"method": "close"}, nil)
+	p.stdin.Close()
+	err := p.cmd.Wait()
+	os.Remove(p.script)
+	return err
+}
+
+// Encode converts a Go value into the JSON wire format.
+func Encode(v any) any {
+	switch x := v.(type) {
+	case nil, bool, string, int64:
+		return x
+	case float64:
+		switch {
+		case math.IsNaN(x):
+			return map[string]any{"__float__": "nan"}
+		case math.IsInf(x, 1):
+			return map[string]any{"__float__": "inf"}
+		case math.IsInf(x, -1):
+			return map[string]any{"__float__": "-inf"}
+		}
+		return x
+	case []byte:
+		return map[string]any{"__bytes__": base64.StdEncoding.EncodeToString(x)}
+	case *pyexpr.List:
+		items := make([]any, len(x.Items))
+		for i, it := range x.Items {
+			items[i] = Encode(it)
+		}
+		if x.Tuple {
+			return map[string]any{"__tuple__": items}
+		}
+		return items
+	case *pyexpr.Dict:
+		pairs := make([]any, 0, x.Len())
+		for _, k := range x.Keys() {
+			val, _ := x.Get(k)
+			pairs = append(pairs, []any{Encode(k), Encode(val)})
+		}
+		return map[string]any{"__dict__": pairs}
+	case *Ref:
+		return map[string]any{"__ref__": x.ID}
+	}
+	return pyexpr.Str(v)
+}
+
+// Decode converts the JSON wire format into Python-compatible Go values.
+func Decode(v any) any {
+	switch x := v.(type) {
+	case json.Number:
+		if n, err := x.Int64(); err == nil {
+			return n
+		}
+		f, _ := x.Float64()
+		return f
+	case float64:
+		return x
+	case []any:
+		out := make([]any, len(x))
+		for i, it := range x {
+			out[i] = Decode(it)
+		}
+		return pyexpr.NewList(out...)
+	case map[string]any:
+		if ref, ok := x["__ref__"]; ok {
+			return &Ref{ID: fmt.Sprint(ref), Repr: fmt.Sprint(x["repr"]), Type: fmt.Sprint(x["type"])}
+		}
+		if b, ok := x["__bytes__"]; ok {
+			data, _ := base64.StdEncoding.DecodeString(fmt.Sprint(b))
+			return data
+		}
+		if t, ok := x["__tuple__"].([]any); ok {
+			l := Decode(t).(*pyexpr.List)
+			l.Tuple = true
+			return l
+		}
+		if f, ok := x["__float__"]; ok {
+			switch f {
+			case "nan":
+				return math.NaN()
+			case "inf":
+				return math.Inf(1)
+			}
+			return math.Inf(-1)
+		}
+		d := pyexpr.NewDict()
+		if pairs, ok := x["__dict__"].([]any); ok {
+			for _, p := range pairs {
+				kv := p.([]any)
+				d.Set(Decode(kv[0]), Decode(kv[1]))
+			}
+		}
+		return d
+	}
+	return v
+}
+
+type byteReader struct {
+	b []byte
+	i int
+}
+
+func (r *byteReader) Read(p []byte) (int, error) {
+	if r.i >= len(r.b) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.b[r.i:])
+	r.i += n
+	return n, nil
+}
+
+func bytesReader(b []byte) io.Reader { return &byteReader{b: b} }

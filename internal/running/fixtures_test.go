@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/samautomateai/gorobot/internal/pybridge"
 )
 
 func fixturesDir() string {
@@ -245,4 +247,35 @@ Same
 		"Defined Error":       {FAIL, "Non-existing setting 'Bogus'."},
 		"Library Conflict Kw": {FAIL, "Keyword with same name defined multiple times."},
 	})
+}
+
+func TestPythonLibraries(t *testing.T) {
+	if pybridge.Executable() == "" {
+		t.Skip("no Python interpreter")
+	}
+	res, r := runPath(t, Options{}, filepath.Join(fixturesDir(), "python_libraries.robot"))
+	got := statuses(res)
+	for _, name := range []string{"Arguments And Conversion", "Library State And Init Arguments", "Return Values", "Logging", "Custom Names And Modules", "Callback Into BuiltIn"} {
+		if got[name] != PASS {
+			t.Errorf("%s: %s", name, got[name])
+		}
+	}
+	for _, name := range []string{"Not Exposed", "Assertion Failure", "Other Exception", "Conversion Failure"} {
+		if got[name] != FAIL {
+			t.Errorf("%s should fail", name)
+		}
+	}
+	if len(r.Errors()) == 0 {
+		t.Fatal("python warning not collected")
+	}
+	src := "*** Settings ***\nLibrary    no_such_python_module_gr\n*** Test Cases ***\nT\n    No Operation\n"
+	got2 := runSource(t, src, Options{}, nil)
+	if got2["T"].Status != PASS {
+		t.Fatal("missing python module must not fail tests")
+	}
+	t.Setenv("GOROBOT_PYTHON", filepath.Join(t.TempDir(), "missing-python"))
+	got3 := runSource(t, "*** Settings ***\nLibrary    whatever_mod\n*** Test Cases ***\nT\n    Whatever\n", Options{}, nil)
+	if got3["T"].Status != FAIL {
+		t.Fatal("expected failure without interpreter")
+	}
 }

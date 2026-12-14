@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samautomateai/gorobot/internal/pybridge"
 	"github.com/samautomateai/gorobot/internal/pyexpr"
 	"github.com/samautomateai/gorobot/internal/variables"
 )
@@ -78,6 +79,7 @@ type Runner struct {
 	template    string
 	testMessage *string
 	keywordTags bool
+	python      *pybridge.Provider
 }
 
 // NewRunner creates a runner.
@@ -157,6 +159,7 @@ func (r *Runner) currentUserKeyword() *UserKeyword {
 // Run executes a suite tree and returns its result.
 func (r *Runner) Run(s *Suite) *SuiteResult {
 	r.filter(s)
+	defer r.Close()
 	return r.runSuite(s, nil, "")
 }
 

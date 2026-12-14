@@ -1,0 +1,170 @@
+package pybridge
+
+import (
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/samautomateai/gorobot/internal/pyexpr"
+)
+
+func provider(t *testing.T) *Provider {
+	t.Helper()
+	exe := Executable()
+	if exe == "" {
+		t.Skip("no Python interpreter")
+	}
+	p, err := Start(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	return p
+}
+
+func TestProviderRoundTrip(t *testing.T) {
+	p := provider(t)
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "Lib.py")
+	os.WriteFile(lib, []byte(`
+from robot.api.deco import keyword
+from robot.libraries.BuiltIn import BuiltIn
+
+class Lib:
+    def __init__(self, a, b=None):
+        self.a, self.b = a, b
+    def echo(self, value, *rest, flag=False, **kw):
+        return [value, list(rest), flag, kw, self.a, self.b]
+    def obj(self):
+        class O:
+            name = "n"
+            def greet(self, who):
+                return "hi " + who
+            def __str__(self):
+                return "O!"
+        return O()
+    def floats(self):
+        return [float("nan"), float("inf"), float("-inf"), b"by", (1,)]
+    def take(self, v):
+        return repr(v)
+    def boom(self):
+        class Custom(Exception):
+            ROBOT_CONTINUE_ON_FAILURE = True
+        raise Custom("")
+    def skipper(self):
+        class S(Exception):
+            ROBOT_SKIP_EXECUTION = True
+            ROBOT_SUPPRESS_NAME = True
+        raise S("skipped")
+    def fatal(self):
+        class F(RuntimeError):
+            ROBOT_EXIT_ON_FAILURE = True
+        raise F("stop")
+    def callback(self):
+        return BuiltIn().run_keyword("Echo Back", 1, k="v")
+    def html_print(self):
+        print("*HTML* <b>x</b>")
+`), 0o600)
+	handle, kws, err := p.Import(lib, []any{"A"}, [][2]any{{"b", "B"}}, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]Keyword{}
+	for _, k := range kws {
+		names[k.Name] = k
+	}
+	if names["Echo"].Spec.VarArgs != "rest" || names["Echo"].Spec.KwArgs != "kw" || len(names["Echo"].Spec.NamedOnly) != 1 {
+		t.Fatalf("spec: %+v", names["Echo"].Spec)
+	}
+	d := pyexpr.NewDict()
+	d.Set("k", int64(1))
+	v, _, err := p.Call(handle, "echo", []any{"x", pyexpr.NewList("r")}, [][2]any{{"flag", true}, {"extra", d}}, nil)
+	if err != nil || pyexpr.Repr(v) != "['x', [['r']], True, {'extra': {'k': 1}}, 'A', 'B']" {
+		t.Fatalf("echo: %v %s", err, pyexpr.Repr(v))
+	}
+	obj, _, err := p.Call(handle, "obj", nil, nil, nil)
+	if err != nil || pyexpr.Str(obj) != "O!" || pyexpr.TypeName(obj) != "O" {
+		t.Fatalf("obj: %v %v", err, obj)
+	}
+	name, err := pyexpr.GetAttr(obj, "name")
+	if err != nil || name != "n" {
+		t.Fatalf("getattr: %v %v", name, err)
+	}
+	greet, _ := pyexpr.GetAttr(obj, "greet")
+	if out, err := pyexpr.Call(greet, []any{"you"}, map[string]any{}); err != nil || out != "hi you" {
+		t.Fatalf("call ref: %v %v", out, err)
+	}
+	if _, err := pyexpr.GetAttr(obj, "missing"); err == nil {
+		t.Fatal("missing attribute")
+	}
+	if back, _, err := p.Call(handle, "take", []any{obj}, nil, nil); err != nil || !strings.Contains(back.(string), "O object") {
+		t.Fatalf("ref round trip: %v %v", back, err)
+	}
+	f, _, err := p.Call(handle, "floats", nil, nil, nil)
+	items := f.(*pyexpr.List).Items
+	if err != nil || !math.IsNaN(items[0].(float64)) || !math.IsInf(items[1].(float64), 1) || !math.IsInf(items[2].(float64), -1) || string(items[3].([]byte)) != "by" || !items[4].(*pyexpr.List).Tuple {
+		t.Fatalf("floats: %v %v", err, f)
+	}
+	if v, _, _ := p.Call(handle, "take", []any{math.NaN(), math.Inf(1), math.Inf(-1), []byte("b"), &pyexpr.List{Items: []any{int64(1)}, Tuple: true}}, nil, nil); v == nil {
+		_ = v
+	}
+	_, _, err = p.Call(handle, "boom", nil, nil, nil)
+	if fe, ok := err.(*Failure); !ok || !fe.Continuable || fe.Message != "Custom" {
+		t.Fatalf("boom: %#v", err)
+	}
+	_, _, err = p.Call(handle, "skipper", nil, nil, nil)
+	if fe, ok := err.(*Failure); !ok || !fe.Skip || fe.Message != "skipped" {
+		t.Fatalf("skip: %#v", err)
+	}
+	_, _, err = p.Call(handle, "fatal", nil, nil, nil)
+	if fe, ok := err.(*Failure); !ok || !fe.Fatal || fe.Message != "F: stop" {
+		t.Fatalf("fatal: %#v", err)
+	}
+	v, _, err = p.Call(handle, "callback", nil, nil, func(name string, args []any, kwargs [][2]any) (any, error) {
+		return name + pyexpr.Repr(pyexpr.NewList(args...)) + kwargs[0][0].(string), nil
+	})
+	if err != nil || v != "Echo Back[1]k" {
+		t.Fatalf("callback: %v %v", v, err)
+	}
+	if _, _, err := p.Call(handle, "callback", nil, nil, nil); err == nil {
+		t.Fatal("callback without handler must fail")
+	}
+	_, logs, _ := p.Call(handle, "html_print", nil, nil, nil)
+	if len(logs) != 1 || !logs[0].HTML {
+		t.Fatalf("html log: %v", logs)
+	}
+	if _, _, err := p.Import("no_such_module_xyz", nil, nil, nil); err == nil {
+		t.Fatal("missing module")
+	}
+	if _, _, err := p.Call("99", "x", nil, nil, nil); err == nil {
+		t.Fatal("bad handle")
+	}
+	if (&Failure{Message: "m"}).Error() != "m" {
+		t.Fatal("failure error")
+	}
+	if Encode(struct{}{}) != "{}" {
+		t.Fatalf("fallback encode %v", Encode(struct{}{}))
+	}
+	r := &Ref{Type: "T"}
+	if _, err := r.GetAttr("x"); err == nil {
+		t.Fatal("detached getattr")
+	}
+	if _, err := r.Call(nil, nil); err == nil {
+		t.Fatal("detached call")
+	}
+}
+
+func TestStartErrors(t *testing.T) {
+	if _, err := Start(""); err == nil {
+		t.Fatal("empty interpreter accepted")
+	}
+	if _, err := Start(filepath.Join(t.TempDir(), "no-python")); err == nil {
+		t.Fatal("missing interpreter accepted")
+	}
+	t.Setenv("GOROBOT_PYTHON", "custom-python")
+	if Executable() != "custom-python" {
+		t.Fatal("GOROBOT_PYTHON ignored")
+	}
+}

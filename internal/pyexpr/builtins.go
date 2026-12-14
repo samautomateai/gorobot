@@ -726,6 +726,9 @@ func method(name string, f func(args []any, kw map[string]any) (any, error)) Cal
 
 // GetAttr resolves value.name for supported value types.
 func GetAttr(v any, name string) (any, error) {
+	if o, ok := v.(Object); ok {
+		return o.GetAttr(name)
+	}
 	switch x := v.(type) {
 	case *Module:
 		if a, ok := x.Attrs[name]; ok {

@@ -126,6 +126,8 @@ func TypeName(v any) string {
 		return "module"
 	case Callable:
 		return "builtin_function_or_method"
+	case Object:
+		return x.TypeName()
 	}
 	return fmt.Sprintf("%T", v)
 }

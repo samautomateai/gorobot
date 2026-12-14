@@ -1,0 +1,415 @@
+"""GoRobot Python keyword provider bridge.
+
+Runs as a subprocess of the native GoRobot engine and serves keywords from
+Python libraries over a JSON-lines protocol on stdin/stdout. Robot Framework
+itself is never imported or required: a minimal `robot.api` shim provides the
+decorators and logger commonly used by keyword libraries.
+"""
+import base64
+import importlib
+import importlib.util
+import inspect
+import io
+import json
+import os
+import sys
+import traceback
+import types
+
+PROTOCOL_OUT = sys.stdout
+sys.stdout = io.StringIO()
+
+_LOGS = []
+_REFS = {}
+
+
+def _log(message, level="INFO", html=False):
+    _LOGS.append({"level": level.upper(), "message": str(message), "html": bool(html)})
+
+
+def _callback(kind, **payload):
+    """Ask the GoRobot engine to do something (for example run a keyword)."""
+    payload["callback"] = kind
+    PROTOCOL_OUT.write(json.dumps(payload) + "\n")
+    PROTOCOL_OUT.flush()
+    reply = json.loads(sys.stdin.readline())
+    if "callback_error" in reply:
+        raise AssertionError(reply["callback_error"])
+    return decode(reply.get("callback_result"))
+
+
+class _BuiltInShim:
+    """Forwards robot.libraries.BuiltIn calls to the native BuiltIn library."""
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        keyword = name.replace("_", " ").title()
+
+        def call(*args, **kwargs):
+            return _callback("run_keyword", name="BuiltIn." + keyword,
+                             args=[encode(a) for a in args],
+                             kwargs=[[k, encode(v)] for k, v in kwargs.items()])
+        return call
+
+    def run_keyword(self, name, *args, **kwargs):
+        return _callback("run_keyword", name=name, args=[encode(a) for a in args],
+                         kwargs=[[k, encode(v)] for k, v in kwargs.items()])
+
+
+def _install_shim():
+    if "robot" in sys.modules:
+        return
+    if os.environ.get("GOROBOT_USE_REAL_ROBOT") and importlib.util.find_spec("robot") is not None:
+        return
+    robot = types.ModuleType("robot")
+    api = types.ModuleType("robot.api")
+    deco = types.ModuleType("robot.api.deco")
+    logger = types.ModuleType("robot.api.logger")
+    exceptions = types.ModuleType("robot.api.exceptions")
+
+    def keyword(name=None, tags=(), types=()):
+        if callable(name):
+            func = name
+            func.robot_name = None
+            func.robot_tags = ()
+            return func
+
+        def decorator(func):
+            func.robot_name = name
+            func.robot_tags = tags
+            return func
+        return decorator
+
+    def not_keyword(func):
+        func.robot_not_keyword = True
+        return func
+
+    def library(cls=None, scope=None, version=None, converters=None, doc_format=None, listener=None, auto_keywords=False):
+        def decorator(c):
+            c.ROBOT_AUTO_KEYWORDS = auto_keywords
+            if scope:
+                c.ROBOT_LIBRARY_SCOPE = scope
+            return c
+        return decorator(cls) if cls is not None else decorator
+
+    deco.keyword, deco.not_keyword, deco.library = keyword, not_keyword, library
+    for lvl in ("trace", "debug", "info", "warn", "error"):
+        setattr(logger, lvl, (lambda L: lambda msg, html=False, also_console=False: _log(msg, L.upper(), html))(lvl))
+    logger.write = lambda msg, level="INFO", html=False: _log(msg, level, html)
+    logger.console = lambda msg, newline=True, stream="stdout": sys.stderr.write(str(msg) + ("\n" if newline else ""))
+
+    class Failure(AssertionError):
+        ROBOT_SUPPRESS_NAME = True
+
+    class ContinuableFailure(Failure):
+        ROBOT_CONTINUE_ON_FAILURE = True
+
+    class Error(RuntimeError):
+        ROBOT_SUPPRESS_NAME = True
+
+    class FatalError(Error):
+        ROBOT_EXIT_ON_FAILURE = True
+
+    class SkipExecution(Exception):
+        ROBOT_SKIP_EXECUTION = True
+        ROBOT_SUPPRESS_NAME = True
+
+    for cls in (Failure, ContinuableFailure, Error, FatalError, SkipExecution):
+        setattr(exceptions, cls.__name__, cls)
+    api.keyword, api.not_keyword, api.library, api.logger = keyword, not_keyword, library, logger
+    for cls in (Failure, ContinuableFailure, Error, FatalError, SkipExecution):
+        setattr(api, cls.__name__, cls)
+    api.deco, api.exceptions = deco, exceptions
+    robot.api = api
+    libraries = types.ModuleType("robot.libraries")
+    builtin = types.ModuleType("robot.libraries.BuiltIn")
+    builtin.BuiltIn = _BuiltInShim
+    builtin.RobotNotRunningError = type("RobotNotRunningError", (AttributeError,), {})
+    libraries.BuiltIn = builtin
+    robot.libraries = libraries
+    sys.modules.update({"robot": robot, "robot.api": api, "robot.api.deco": deco,
+                        "robot.api.logger": logger, "robot.api.exceptions": exceptions,
+                        "robot.libraries": libraries, "robot.libraries.BuiltIn": builtin})
+
+
+def encode(value):
+    if value is None or isinstance(value, (bool, int, float, str)):
+        if isinstance(value, float) and value != value:
+            return {"__float__": "nan"}
+        if isinstance(value, float) and value in (float("inf"), float("-inf")):
+            return {"__float__": "inf" if value > 0 else "-inf"}
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        return {"__bytes__": base64.b64encode(bytes(value)).decode("ascii")}
+    if isinstance(value, tuple):
+        return {"__tuple__": [encode(v) for v in value]}
+    if isinstance(value, (list, set, frozenset)):
+        return [encode(v) for v in value]
+    if isinstance(value, dict):
+        return {"__dict__": [[encode(k), encode(v)] for k, v in value.items()]}
+    ref = str(id(value))
+    _REFS[ref] = value
+    return {"__ref__": ref, "repr": str(value), "type": type(value).__name__}
+
+
+def decode(value):
+    if isinstance(value, list):
+        return [decode(v) for v in value]
+    if isinstance(value, dict):
+        if "__ref__" in value:
+            return _REFS[value["__ref__"]]
+        if "__bytes__" in value:
+            return base64.b64decode(value["__bytes__"])
+        if "__tuple__" in value:
+            return tuple(decode(v) for v in value["__tuple__"])
+        if "__float__" in value:
+            return float(value["__float__"])
+        if "__dict__" in value:
+            return {decode(k): decode(v) for k, v in value["__dict__"]}
+    return value
+
+
+def _import(name, args, base_dirs):
+    for d in base_dirs:
+        if d and d not in sys.path:
+            sys.path.insert(0, d)
+    if name.endswith(".py") or os.sep in name or "/" in name:
+        path = os.path.abspath(name)
+        module_name = os.path.splitext(os.path.basename(path))[0]
+        if os.path.isdir(path):
+            sys.path.insert(0, os.path.dirname(path))
+            module = importlib.import_module(module_name)
+        else:
+            spec = importlib.util.spec_from_file_location(module_name, path)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[module_name] = module
+            spec.loader.exec_module(module)
+        class_name = module_name
+    else:
+        module_name, _, class_name = name.rpartition(".")
+        try:
+            module = importlib.import_module(name)
+            module_name, class_name = name, name.split(".")[-1]
+        except ImportError:
+            if not module_name:
+                raise
+            module = importlib.import_module(module_name)
+            module = getattr(module, class_name)
+    target = module
+    if inspect.ismodule(module):
+        candidate = getattr(module, class_name, None)
+        if inspect.isclass(candidate):
+            target = candidate
+    if inspect.isclass(target):
+        pos = [decode(a) for a in args if not (isinstance(a, list) and len(a) == 2 and a[0] == "__named__")]
+        named = {a[1][0]: decode(a[1][1]) for a in args if isinstance(a, list) and len(a) == 2 and a[0] == "__named__"}
+        return target(*pos, **named)
+    return target
+
+
+def _is_keyword(owner, name, attr):
+    if getattr(attr, "robot_not_keyword", False):
+        return False
+    auto = getattr(owner if inspect.ismodule(owner) else type(owner), "ROBOT_AUTO_KEYWORDS", True)
+    if hasattr(attr, "robot_name"):
+        return True
+    if not auto or name.startswith("_") or not callable(attr) or inspect.isclass(attr):
+        return False
+    if inspect.ismodule(owner):
+        mod = getattr(attr, "__module__", None)
+        allowed = getattr(owner, "__all__", None)
+        if allowed is not None:
+            return name in allowed
+        return mod == owner.__name__
+    return True
+
+
+def _spec(func):
+    try:
+        sig = inspect.signature(func)
+    except (TypeError, ValueError):
+        return {"positional": [], "defaults": [], "varargs": "args", "kwargs": "", "named_only": [], "types": {}}
+    spec = {"positional": [], "defaults": [], "varargs": "", "kwargs": "", "named_only": [], "types": {}}
+    for p in sig.parameters.values():
+        if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD):
+            spec["positional"].append(p.name)
+        elif p.kind == p.VAR_POSITIONAL:
+            spec["varargs"] = p.name
+        elif p.kind == p.KEYWORD_ONLY:
+            spec["named_only"].append(p.name)
+        elif p.kind == p.VAR_KEYWORD:
+            spec["kwargs"] = p.name
+        if p.default is not p.empty:
+            spec["defaults"].append([p.name, encode(p.default) if isinstance(p.default, (str, int, float, bool, type(None))) else str(p.default)])
+        if p.annotation is not p.empty:
+            ann = p.annotation
+            spec["types"][p.name] = ann if isinstance(ann, str) else getattr(ann, "__name__", str(ann))
+    return spec
+
+
+def _keywords(lib):
+    getter = getattr(lib, "get_keyword_names", None)
+    runner = getattr(lib, "run_keyword", None)
+    result = []
+    if callable(getter) and callable(runner):
+        for name in getter():
+            spec = {"positional": [], "defaults": [], "varargs": "args", "kwargs": "", "named_only": [], "types": {}}
+            arg_getter = getattr(lib, "get_keyword_arguments", None)
+            if callable(arg_getter):
+                spec = _dynamic_spec(arg_getter(name))
+            doc_getter = getattr(lib, "get_keyword_documentation", None)
+            doc = doc_getter(name) if callable(doc_getter) else ""
+            result.append({"name": name, "method": "__dynamic__:" + name, "spec": spec, "doc": doc or "", "tags": []})
+        return result
+    for name in dir(lib):
+        try:
+            attr = getattr(lib, name)
+        except Exception:
+            continue
+        if not _is_keyword(lib, name, attr):
+            continue
+        kw_name = getattr(attr, "robot_name", None) or name.replace("_", " ").title()
+        doc = inspect.getdoc(attr) or ""
+        result.append({"name": kw_name, "method": name, "spec": _spec(attr), "doc": doc,
+                       "tags": list(getattr(attr, "robot_tags", ()) or ())})
+    return result
+
+
+def _dynamic_spec(args):
+    spec = {"positional": [], "defaults": [], "varargs": "", "kwargs": "", "named_only": [], "types": {}}
+    star = False
+    for a in args or []:
+        if isinstance(a, tuple):
+            name, default = a[0], a[1]
+            spec["positional" if not star else "named_only"].append(name)
+            spec["defaults"].append([name, encode(default)])
+            continue
+        if a.startswith("**"):
+            spec["kwargs"] = a[2:]
+        elif a.startswith("*"):
+            star = True
+            if a[1:]:
+                spec["varargs"] = a[1:]
+        elif "=" in a:
+            name, default = a.split("=", 1)
+            spec["positional" if not star else "named_only"].append(name)
+            spec["defaults"].append([name, default])
+        else:
+            spec["positional" if not star else "named_only"].append(a)
+    return spec
+
+
+_CONVERTERS = {
+    "int": lambda v: int(v.replace("_", ""), 0) if v.strip().lower().startswith(("0x", "0o", "0b")) else int(v.replace("_", "")),
+    "float": float,
+    "bool": lambda v: {"true": True, "yes": True, "on": True, "1": True, "false": False, "no": False, "off": False,
+                       "0": False, "": False, "none": False}[v.strip().lower()],
+    "str": str,
+    "list": lambda v: list(__import__("ast").literal_eval(v)),
+    "tuple": lambda v: tuple(__import__("ast").literal_eval(v)),
+    "dict": lambda v: dict(__import__("ast").literal_eval(v)),
+    "bytes": lambda v: v.encode("latin-1"),
+}
+_NAMES = {"int": "integer", "float": "float", "bool": "boolean", "str": "string", "list": "list",
+          "tuple": "tuple", "dict": "dictionary", "bytes": "bytes"}
+
+
+def _convert(func, args, kwargs):
+    try:
+        sig = inspect.signature(func)
+        bound = sig.bind_partial(*args, **kwargs)
+    except (TypeError, ValueError):
+        return args, kwargs
+    for name, value in list(bound.arguments.items()):
+        param = sig.parameters[name]
+        ann = param.annotation
+        tname = ann if isinstance(ann, str) else getattr(ann, "__name__", None)
+        if tname not in _CONVERTERS or not isinstance(value, str) or (tname == "str"):
+            continue
+        try:
+            bound.arguments[name] = _CONVERTERS[tname](value)
+        except Exception:
+            raise ValueError("Argument '%s' got value '%s' that cannot be converted to %s." % (name, value, _NAMES[tname]))
+    return bound.args, bound.kwargs
+
+
+def _error(exc):
+    name = type(exc).__name__
+    message = str(exc)
+    if getattr(exc, "ROBOT_SUPPRESS_NAME", False) or name in ("AssertionError", "AssertionFailedError", "Exception", "Error", "RuntimeError", "RuntimeException"):
+        text = message or name
+    else:
+        text = "%s: %s" % (name, message) if message else name
+    return {"message": text, "continuable": bool(getattr(exc, "ROBOT_CONTINUE_ON_FAILURE", False)),
+            "fatal": bool(getattr(exc, "ROBOT_EXIT_ON_FAILURE", False)), "skip": bool(getattr(exc, "ROBOT_SKIP_EXECUTION", False)),
+            "traceback": traceback.format_exc()}
+
+
+def _capture_stdout():
+    text = sys.stdout.getvalue()
+    sys.stdout.seek(0)
+    sys.stdout.truncate()
+    level = "INFO"
+    for line in text.splitlines():
+        if line.startswith("*") and "*" in line[1:]:
+            marker, _, rest = line[1:].partition("*")
+            if marker.upper() in ("TRACE", "DEBUG", "INFO", "WARN", "ERROR", "HTML"):
+                level = marker.upper()
+                line = rest.lstrip(" ")
+        if level == "HTML":
+            _log(line, "INFO", True)
+        else:
+            _log(line, level)
+
+
+def main():
+    _install_shim()
+    libraries = {}
+    for raw in sys.stdin:
+        request = json.loads(raw)
+        response = {"id": request.get("id")}
+        del _LOGS[:]
+        try:
+            method = request["method"]
+            if method == "import":
+                lib = _import(request["name"], (request.get("args") or []), request.get("paths", []))
+                handle = str(len(libraries) + 1)
+                libraries[handle] = lib
+                response["result"] = {"handle": handle, "keywords": _keywords(lib),
+                                      "doc": inspect.getdoc(lib) or ""}
+            elif method == "call":
+                lib = libraries[request["handle"]]
+                args = [decode(a) for a in (request.get("args") or [])]
+                kwargs = {k: decode(v) for k, v in (request.get("kwargs") or [])}
+                method_name = request["method_name"]
+                if method_name.startswith("__dynamic__:"):
+                    value = lib.run_keyword(method_name[len("__dynamic__:"):], args, kwargs) if kwargs else lib.run_keyword(method_name[len("__dynamic__:"):], args)
+                else:
+                    func = getattr(lib, method_name)
+                    args, kwargs = _convert(func, args, kwargs)
+                    value = func(*args, **kwargs)
+                response["result"] = encode(value)
+            elif method == "getattr":
+                response["result"] = encode(getattr(_REFS[request["ref"]], request["name"]))
+            elif method == "call_ref":
+                target = _REFS[request["ref"]]
+                args = [decode(a) for a in (request.get("args") or [])]
+                kwargs = {k: decode(v) for k, v in (request.get("kwargs") or [])}
+                response["result"] = encode(target(*args, **kwargs))
+            elif method == "close":
+                PROTOCOL_OUT.write(json.dumps({"id": request.get("id"), "result": None}) + "\n")
+                PROTOCOL_OUT.flush()
+                return
+            else:
+                raise ValueError("Unknown method %r" % method)
+        except BaseException as exc:  # noqa: BLE001 - every failure is reported to the engine
+            response["error"] = _error(exc)
+        _capture_stdout()
+        response["logs"] = list(_LOGS)
+        PROTOCOL_OUT.write(json.dumps(response) + "\n")
+        PROTOCOL_OUT.flush()
+
+
+if __name__ == "__main__":
+    main()
