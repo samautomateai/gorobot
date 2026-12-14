@@ -26,6 +26,8 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Resolve candidate metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           go run ./cmd/gorobot-resolve > runtime-candidates.json
           go run ./cmd/gorobot-runtime -manifest runtime-candidates.json -release
