@@ -8,7 +8,7 @@ Closure requires evidence tied to the exact reviewed commit. A green workflow al
 - [x] Generated report consistency (CI 35).
 - [ ] Complete repository foundation: licence, OpenSpec, Docker, Taskfile, dependency update policy and remaining source import verified.
 - [x] Formatting, static analysis, vulnerability, secret and licence checks enforced (Task validation 49, repository-security passed).
-- [ ] Go overall coverage >=90%, core >=95%, with measured evidence.
+- [x] Go overall coverage >=90%, core >=95%, with measured evidence (commit 3ace1048, CI 49360189974 reference job: overall 90.43%, core syntax 97.24%; Linux Task 49360189951 independently confirmed both).
 - [ ] Exact toolchain and CI action pins verified; unresolved runtime metadata remains a release blocker.
 - [x] CI workflow validation and documented reproducible local commands (Task validation 49 repository-security passed, including actionlint and strict OpenSpec).
 - [ ] Final acceptance review and green CI.
@@ -46,3 +46,10 @@ Runtime distribution provenance and packaging are also required for M8 and relea
 - [Task run 49358274665](https://github.com/samautomateai/gorobot/actions/runs/49358274665): Docker, repository-security and Linux Task succeeded; Windows Task in progress, macOS Task queued when inspected.
 - Reference coverage output reported `internal/syntax` 97.2% statement coverage; this alone does not establish overall >=90%. The reference job now runs the existing Go quality gate directly against its collected coverage profile to provide an explicit result at the same commit.
 - M0/M1 remain open until all required matrix jobs complete and the coverage and provenance evidence is reviewed.
+
+## Acceptance verification at commit 3ace1048 (iteration 56 review)
+
+- [CI 49360189974](https://github.com/samautomateai/gorobot/actions/runs/49360189974): reference, generated report, Linux Go and Windows Go jobs passed. Reference job enforced coverage and reported **overall 90.43%** (minimum 90%) and **core syntax 97.24%** (minimum 95%). macOS Go was still queued at review.
+- [Task validation 49360189951](https://github.com/samautomateai/gorobot/actions/runs/49360189951): Docker and Linux Task passed; Linux Task independently reported the same coverage figures. Windows Task and repository-security were running, macOS Task queued at review.
+- Generated HTML ledger consistency passed on Linux and Windows CI after the iteration 56 regeneration fix.
+- No cross-platform closure or release approval is claimed while outstanding jobs, runtime provenance and source-import acceptance remain unresolved.
