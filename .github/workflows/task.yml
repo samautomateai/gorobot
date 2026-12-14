@@ -82,3 +82,30 @@ jobs:
           go-version-file: go.mod
       - run: go install github.com/go-task/task/v3/cmd/task@v3.45.4
       - run: task docker
+  repository-security:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact SHA-256 commit with history
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          git init --object-format=sha256 .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+          test "$(git rev-parse --is-shallow-repository)" = false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install pinned repository scanners
+        run: |
+          go install github.com/go-task/task/v3/cmd/task@v3.45.4
+          go install github.com/gitleaks/gitleaks/v8@v8.30.1
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+      - run: task secrets
+      - run: task secrets:history
+        if: success() || failure()
+      - run: task ci:validate
+        if: success() || failure()

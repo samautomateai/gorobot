@@ -55,3 +55,12 @@ tasks:
   security:
     cmds:
       - govulncheck ./...
+  secrets:
+    cmds:
+      - gitleaks dir --redact --no-banner .
+  secrets:history:
+    cmds:
+      - gitleaks git --redact --no-banner --log-opts="--all HEAD" .
+  ci:validate:
+    cmds:
+      - actionlint
