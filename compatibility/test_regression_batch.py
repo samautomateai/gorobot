@@ -1,0 +1,71 @@
+"""Batch runner safety, classification, reporting and resume tests."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import regression_batch
+
+
+class BatchTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / "testdata").mkdir()
+        (self.root / "robot").mkdir()
+        (self.root / "testdata" / "valid.robot").write_text("*** Test Cases ***\nExample\n    No Operation\n")
+        (self.root / "testdata" / "vars.resource").write_text("*** Variables ***\n${X}    1\n")
+        (self.root / "robot" / "runner.robot").write_text("*** Test Cases ***\nRunner\n")
+        self.manifest = {"schema": 1, "revision": "a" * 40, "files": [
+            {"path": "robot/runner.robot", "classification": "reference-runner", "kind": "robot"},
+            {"path": "testdata/valid.robot", "classification": "fixture-dependency", "kind": "robot"},
+            {"path": "testdata/vars.resource", "classification": "fixture-dependency", "kind": "resource"},
+        ]}
+
+    def test_selects_only_fixture_dependencies(self):
+        names = [name for name, _ in regression_batch.candidates(self.manifest, self.root)]
+        self.assertEqual(names, ["testdata/valid.robot", "testdata/vars.resource"])
+
+    def test_rejects_parent_traversal(self):
+        self.manifest["files"].append({"path": "../outside.robot", "kind": "robot",
+                                       "classification": "fixture-dependency"})
+        with self.assertRaises(ValueError):
+            regression_batch.candidates(self.manifest, self.root)
+
+    def test_rejects_duplicate_entries(self):
+        self.manifest["files"].append(self.manifest["files"][1].copy())
+        with self.assertRaises(ValueError):
+            regression_batch.candidates(self.manifest, self.root)
+
+    def test_reports_mismatch_without_certifying_parity(self):
+        with patch.object(regression_batch, "compare", side_effect=[
+                {"diagnosticParity": True}, {"diagnosticParity": False}]):
+            result = regression_batch.run_batch(self.manifest, self.root, Path("gorobot"))
+        self.assertEqual((result["matched"], result["mismatched"]), (1, 1))
+        self.assertFalse(result["astParityCertified"])
+        self.assertFalse(result["nativeExecutionCertified"])
+
+    def test_resume_does_not_reexecute_completed_cases(self):
+        with patch.object(regression_batch, "compare", return_value={"diagnosticParity": True}) as call:
+            first = regression_batch.run_batch(self.manifest, self.root, Path("gorobot"), limit=1)
+            second = regression_batch.run_batch(self.manifest, self.root, Path("gorobot"), previous=first)
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(second["selected"], 2)
+
+    def test_resume_rejects_other_revision(self):
+        with self.assertRaises(ValueError):
+            regression_batch.run_batch(self.manifest, self.root, Path("gorobot"),
+                                       previous={"schema": 1, "revision": "wrong",
+                                                 "root": str(self.root), "results": []})
+
+    def test_atomic_report_roundtrip(self):
+        path = self.root / "reports" / "result.json"
+        regression_batch.atomic_json(path, {"schema": 1, "results": []})
+        self.assertEqual(json.loads(path.read_text())["schema"], 1)
+        self.assertFalse(list(path.parent.glob("*.tmp")))
+
+
+if __name__ == "__main__":
+    unittest.main()

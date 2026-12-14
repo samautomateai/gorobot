@@ -29,3 +29,17 @@ Build `go build -o build/gorobot ./cmd/gorobot` and install `compatibility/requi
 The differential probe now traverses nested Robot Framework AST nodes, collecting node-level and token-level errors, with unit tests for nested syntax errors. The checker still compares error presence only: exact diagnostics, source spans, AST shape and execution semantics are outside its present scope. It remains an exploratory tool rather than a required compatibility gate.
 
 The differential probe now fails closed if GoRobot returns an unexpected exit code (for example, CLI usage error 2), rather than treating any non-zero process result as a valid syntax rejection. Inputs and executable existence are checked before comparison. This is necessary but not sufficient for a formal AST parity gate.
+
+## Batch differential execution (M2)
+
+A new batch runner consumes the deterministic upstream inventory and evaluates `.robot` and `.resource` fixture dependencies only. It deliberately excludes upstream acceptance runner files, README files and other resources, which require different execution semantics. The runner checks paths against traversal and symlink escape, records every mismatch, writes JSON atomically, and supports resuming the same pinned revision.
+
+```bash
+python3 engineering/regression_inventory.py /src/robotframework/atest --output build/upstream-inventory.json
+go build -o build/gorobot ./cmd/gorobot
+python3 compatibility/regression_batch.py --inventory build/upstream-inventory.json --root /src/robotframework/atest --gorobot build/gorobot --output build/upstream-differential.json --limit 100
+# Continue or broaden the same revision, retaining completed results:
+python3 compatibility/regression_batch.py --inventory build/upstream-inventory.json --root /src/robotframework/atest --gorobot build/gorobot --output build/upstream-differential.json --resume
+```
+
+Exit 1 means at least one diagnostic mismatch; zero means only error-presence agreement for the selected files, **not** AST or runtime parity. The batch report records mismatches and explicitly sets both certification flags false. The `--limit` switch is useful for incremental investigation; a partial report is not complete upstream coverage.
