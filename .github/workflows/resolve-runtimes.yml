@@ -1,6 +1,12 @@
 name: Resolve runtime candidates
 on:
   workflow_dispatch:
+  push:
+    branches: [feature/m0-m1-foundation]
+    paths:
+      - '.github/workflows/resolve-runtimes.yml'
+      - 'cmd/gorobot-resolve/**'
+      - 'internal/runtimeintegrity/**'
 permissions:
   contents: read
 jobs:

@@ -138,6 +138,7 @@
     "Iteration 9: add strict runtime manifest validation, six-target completeness checks, release metadata preflight and regression tests. Build 11 queued. Artifact provenance and packaging integration remain outstanding.",
     "Iteration 10: build 13 completed successfully. Add content-addressed runtime cache, bounded HTTPS downloads, atomic publication after SHA-256 verification, offline reuse and regression tests. Upstream resolution, resume and extraction remain outstanding.",
     "Iteration 11: add verified ZIP and TAR.GZ extraction into private staging directories with path, entry type, count and expanded size checks. Build 15 running. Link-aware extraction, installation locking and upstream runtime resolution remain outstanding.",
-    "Iteration 12: build 15 passed; build 17 running. Select Astral python-build-standalone release 20261211, CPython 3.15.3 GIL-enabled install_only candidates. Add explicit upstream metadata resolver and manual evidence workflow. Actual asset resolution, attestation and licence review pending."
+    "Iteration 12: build 15 passed; build 17 running. Select Astral python-build-standalone release 20261211, CPython 3.15.3 GIL-enabled install_only candidates. Add explicit upstream metadata resolver and manual evidence workflow. Actual asset resolution, attestation and licence review pending.",
+    "Iteration 13: build 17 passed; build 19 running. Enable candidate resolver on feature-branch pushes and add TAR.GZ regression tests. Upstream API inaccessible from assistant web environment; no candidate lock promoted."
   ]
 }
