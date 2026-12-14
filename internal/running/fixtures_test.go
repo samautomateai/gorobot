@@ -120,7 +120,7 @@ func TestMessagesForKnownFailures(t *testing.T) {
 func TestSelectionOptions(t *testing.T) {
 	dir := fixturesDir()
 	res, _ := runPath(t, Options{Include: []string{"own OR default-tag"}}, filepath.Join(dir, "tree"))
-	if res.Stats().Total() != 3 {
+	if res.Stats().Total() != 4 {
 		t.Fatalf("include selected %d tests", res.Stats().Total())
 	}
 	res, _ = runPath(t, Options{Exclude: []string{"own"}, Tests: []string{"*Resource*", "Own*"}}, filepath.Join(dir, "tree"))

@@ -61,6 +61,7 @@ func (r *Runner) runChildrenParallel(children []*Suite, parent *SuiteResult, fai
 		opts.Listener = rec
 		w := NewRunner(opts)
 		w.scopes.Global = r.scopes.Global.Copy()
+		w.scopes.SeedInherited(r.scopes.Inherited())
 		w.prevTest = r.prevTest
 		workers[i], recorders[i] = w, rec
 		wg.Add(1)

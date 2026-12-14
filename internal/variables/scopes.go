@@ -63,6 +63,8 @@ type Scopes struct {
 	frames []*Store
 	// suiteBases holds the first frame index of each active suite.
 	suiteBases []int
+	// inherited holds, per suite, variables propagated to child suites.
+	inherited []*Store
 	testBase   int
 }
 
@@ -91,7 +93,13 @@ func (s *Scopes) Current() *Store { return s.frames[len(s.frames)-1] }
 
 // StartSuite enters a suite scope.
 func (s *Scopes) StartSuite() {
-	s.suites = append(s.suites, NewStore())
+	suite, inherit := NewStore(), NewStore()
+	if n := len(s.inherited); n > 0 {
+		inherit = s.inherited[n-1].Copy()
+		suite = inherit.Copy()
+	}
+	s.inherited = append(s.inherited, inherit)
+	s.suites = append(s.suites, suite)
 	s.suiteBases = append(s.suiteBases, len(s.frames))
 	s.frames = append(s.frames, NewStore())
 }
@@ -99,6 +107,7 @@ func (s *Scopes) StartSuite() {
 // EndSuite leaves the current suite scope.
 func (s *Scopes) EndSuite() {
 	s.suites = s.suites[:len(s.suites)-1]
+	s.inherited = s.inherited[:len(s.inherited)-1]
 	s.frames = s.frames[:s.suiteBases[len(s.suiteBases)-1]]
 	s.suiteBases = s.suiteBases[:len(s.suiteBases)-1]
 }
@@ -185,6 +194,15 @@ func (s *Scopes) SetSuite(name string, v any) {
 	}
 	for _, f := range s.framesSince(base) {
 		f.Set(name, v)
+	}
+}
+
+// SetSuiteChildren assigns in the suite scope and makes the variable visible
+// in child suites started afterwards (Set Suite Variable children=True, VAR scope=SUITES).
+func (s *Scopes) SetSuiteChildren(name string, v any) {
+	s.SetSuite(name, v)
+	if n := len(s.inherited); n > 0 {
+		s.inherited[n-1].Set(name, v)
 	}
 }
 
@@ -451,3 +469,15 @@ func (r *Resolver) ReplaceList(items []string) ([]any, error) {
 	}
 	return out, nil
 }
+
+// Inherited returns a copy of the variables current child suites inherit.
+func (s *Scopes) Inherited() *Store {
+	if n := len(s.inherited); n > 0 {
+		return s.inherited[n-1].Copy()
+	}
+	return NewStore()
+}
+
+// SeedInherited makes st the inherited variables for the next started suite
+// (used by parallel workers that start from a parent suite's state).
+func (s *Scopes) SeedInherited(st *Store) { s.inherited = append(s.inherited, st) }

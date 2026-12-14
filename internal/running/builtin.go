@@ -498,9 +498,10 @@ func (r *Runner) setScopedVariable(raw []string, scope string) error {
 		}
 		r.scopes.SetTest(name, v)
 	case "Suite":
-		r.scopes.SetSuite(name, v)
 		if children {
-			r.scopes.Global.Set(name, v)
+			r.scopes.SetSuiteChildren(name, v)
+		} else {
+			r.scopes.SetSuite(name, v)
 		}
 	case "Global":
 		r.scopes.SetGlobal(name, v)

@@ -1567,8 +1567,7 @@ func (r *Runner) runVar(st Step) error {
 	case "SUITE":
 		r.scopes.SetSuite(base, value)
 	case "SUITES":
-		r.scopes.SetSuite(base, value)
-		r.scopes.Global.Set(base, value)
+		r.scopes.SetSuiteChildren(base, value)
 	case "GLOBAL":
 		r.scopes.SetGlobal(base, value)
 	default:

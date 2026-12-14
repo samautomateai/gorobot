@@ -245,3 +245,29 @@ func TestSyntaxHelpers(t *testing.T) {
 		t.Fatal("error")
 	}
 }
+
+func TestSuiteChildrenScope(t *testing.T) {
+	s := NewScopes()
+	s.StartSuite()
+	s.SetSuiteChildren("inherit", 1)
+	s.SetSuite("own", 2)
+	seed := s.Inherited()
+	s.StartSuite()
+	if _, ok := s.Get("inherit"); !ok {
+		t.Fatal("child must see inherited variable")
+	}
+	if _, ok := s.Get("own"); ok {
+		t.Fatal("child must not see parent suite variable")
+	}
+	s.EndSuite()
+	s.EndSuite()
+	w := NewScopes()
+	w.SeedInherited(seed)
+	w.StartSuite()
+	if _, ok := w.Get("inherit"); !ok {
+		t.Fatal("seeded inheritance lost")
+	}
+	if NewScopes().Inherited() == nil {
+		t.Fatal("empty inherited store")
+	}
+}
