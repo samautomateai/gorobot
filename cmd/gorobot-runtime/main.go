@@ -8,12 +8,14 @@ import (
 	"github.com/samautomateai/gorobot/internal/runtimeintegrity"
 )
 
-func run() error {
-	path := flag.String("file", "", "local runtime artifact")
-	digest := flag.String("sha256", "", "trusted expected SHA-256")
-	manifest := flag.String("manifest", "", "runtime manifest to validate")
-	release := flag.Bool("release", false, "require resolved manifest metadata")
-	flag.Parse()
+func run(args []string) error {
+	flags := flag.NewFlagSet("gorobot-runtime", flag.ContinueOnError)
+	path := flags.String("file", "", "local runtime artifact")
+	digest := flags.String("sha256", "", "trusted expected SHA-256")
+	manifest := flags.String("manifest", "", "runtime manifest to validate")
+	release := flags.Bool("release", false, "require resolved manifest metadata")
+	if err := flags.Parse(args); err != nil { return err }
+	if flags.NArg() != 0 { return fmt.Errorf("unexpected positional arguments") }
 	if *manifest != "" {
 		if *path != "" || *digest != "" {
 			return fmt.Errorf("manifest and artifact modes are exclusive")
@@ -41,7 +43,7 @@ func run() error {
 }
 
 func main() {
-	if err := run(); err != nil {
+	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

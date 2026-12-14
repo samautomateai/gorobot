@@ -7,11 +7,11 @@ import (
 	"github.com/samautomateai/gorobot/internal/quality"
 )
 
-func run() error {
-	if len(os.Args) != 2 {
+func run(args []string) error {
+	if len(args) != 1 {
 		return fmt.Errorf("usage: gorobot-quality COVERAGE_PROFILE")
 	}
-	f, err := os.Open(os.Args[1])
+	f, err := os.Open(args[0])
 	if err != nil {
 		return err
 	}
@@ -28,7 +28,7 @@ func run() error {
 }
 
 func main() {
-	if err := run(); err != nil {
+	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
