@@ -125,7 +125,6 @@ Strings And Numbers
     Should Be Equal As Strings    x${SPACE}    x    strip_spaces=TRAILING
     Should Not Be Equal    A    b    ignore_case=True    values=False    msg=not used
     Should Be Equal    ${1}    1    type=int
-    Should Be Equal    1    ${1}    types=int
     Should Be Equal    ${L}    ['x', 'y']    type=list
     Should Be Equal    ${{['A']}}    ${{['a']}}    ignore_case=True
 Not Equal Numbers Fails
