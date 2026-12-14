@@ -11,3 +11,7 @@ The complete acceptance pack spans parsing, execution, libraries, tooling and pl
 Acceptance requires an exact upstream revision and licence review, complete inventory, traceability for each applicable case, reproducible differential execution and green quality gates. Until then all imported cases are **not-converted** by default.
 
 The inventory command now records the upstream Git HEAD revision and rejects directories without a Git checkout. Keep the revision and file hashes alongside every subsequent conversion report. A pinned revision alone does not prove a clean working tree or that the checkout matches an official upstream tag; verify both before certification.
+
+## First upstream-derived native parser regression
+
+`internal/syntax/parser_test.go::TestUpstreamTestTagsStructure` adapts the short upstream Robot Framework **v7.5.1** fixture `atest/testdata/tags/test_tags.robot`. It checks native Go section and cell preservation for suite-level `Test Tags` and per-test `[Tags]`. This is **structural parsing only**: it does not yet validate semantic tag inheritance, execution or complete differential parity. The upstream acceptance runner `atest/robot/tags/test_tags.robot` exercises those behaviours and remains pending conversion.

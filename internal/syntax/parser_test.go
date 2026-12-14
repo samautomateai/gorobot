@@ -39,3 +39,23 @@ func TestParseRejectsInvalidUTF8(t *testing.T) {
         t.Fatal("invalid UTF-8 accepted")
     }
 }
+
+// M2 regression adapted from Robot Framework v7.5.1
+// atest/testdata/tags/test_tags.robot (upstream Apache-2.0).
+// Verifies that test-level [Tags] and suite-level Test Tags remain separate rows.
+func TestUpstreamTestTagsStructure(t *testing.T) {
+    source := "*** Settings ***\\nTest Tags       test    tags\\n\\n*** Test Cases ***\\nNo own tags\\n    No Operation\\n\\nOwn tags\\n    [Tags]    own    tags\\n    No Operation\\n"
+    doc, err := Parse(source)
+    if err != nil { t.Fatal(err) }
+    if len(doc.Sections) != 2 || doc.Sections[0].Kind != "settings" || doc.Sections[1].Kind != "tests" {
+        t.Fatalf("unexpected sections: %#v", doc.Sections)
+    }
+    settings := doc.Sections[0].Statements
+    if len(settings) != 1 || settings[0].Rows[0].Cells[0].Text != "Test Tags" {
+        t.Fatalf("lost suite-level tags: %#v", settings)
+    }
+    tests := doc.Sections[1].Statements
+    if len(tests) != 5 || tests[3].Rows[0].Cells[1].Text != "[Tags]" || tests[3].Rows[0].Cells[2].Text != "own" {
+        t.Fatalf("lost test-level tags: %#v", tests)
+    }
+}
