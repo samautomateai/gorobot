@@ -58,7 +58,7 @@ def run_reference(path: Path, out: Path) -> int:
 
 
 def run_native(binary: str, path: Path, out: Path) -> int:
-    cmd = [binary, "run", "--output", str(out), str(path)]
+    cmd = [binary, "run", "--output", str(out), "--log", "NONE", "--report", "NONE", str(path)]
     return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False).returncode
 
 

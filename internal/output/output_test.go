@@ -124,3 +124,45 @@ func TestWriteXMLErrorsAndRPA(t *testing.T) {
 		t.Fatalf("escapeAttr %q", escapeAttr("a\n\"\t\r"))
 	}
 }
+
+func TestHTMLLogAndReport(t *testing.T) {
+	for _, name := range []string{"control_flow.robot", "keywords.robot", "variables.robot", "tree"} {
+		res, errs, _ := execute(t, fixture(name))
+		errs = append(errs, running.Message{Time: time.Now(), Level: "ERROR", Text: "<e>"})
+		var logBuf, repBuf bytes.Buffer
+		if err := WriteLog(&logBuf, res, errs, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteReport(&repBuf, res, "log.html", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"<!DOCTYPE html>", "Test Statistics", "Test Execution Log", "&lt;e&gt;"} {
+			if !strings.Contains(logBuf.String(), want) {
+				t.Errorf("%s log missing %q", name, want)
+			}
+		}
+		if !strings.Contains(repBuf.String(), `href="log.html#s1`) || !strings.Contains(repBuf.String(), "Test Details") {
+			t.Errorf("%s report missing links", name)
+		}
+	}
+	empty := &running.SuiteResult{ID: "s1", Name: "E", Status: running.PASS, RPA: true, Doc: "d", Metadata: [][2]string{{"k", "v"}}, Message: "m"}
+	var buf bytes.Buffer
+	if err := WriteReport(&buf, empty, "", time.Now()); err != nil || !strings.Contains(buf.String(), "No Tags") || !strings.Contains(buf.String(), "All Tasks") {
+		t.Fatal("empty report")
+	}
+	if err := WriteLog(failingWriter{}, empty, nil, time.Now()); err == nil {
+		t.Fatal("write error not reported")
+	}
+	r := &running.Result{Type: "ERROR", Values: []string{"x"}, Status: running.FAIL, Message: "bad"}
+	if k, n, _ := resultLabel(r); k != "error" || n != "x" {
+		t.Fatal("label")
+	}
+	for _, typ := range []string{"GROUP", "VAR", "WHILE", "BRANCH", "ITERATION", "FOR", "TEARDOWN"} {
+		resultLabel(&running.Result{Type: typ, Patterns: []string{"p"}, IterVars: [][2]string{{"a", "b"}}, Owner: "o", Assign: []string{"${x}"}})
+	}
+	buf.Reset()
+	logResult(&buf, &running.Result{Type: "KEYWORD", Name: "K", Items: []running.Item{{Message: &running.Message{Level: "INFO", Text: "<b>x</b>", HTML: true}}}, Status: running.PASS})
+	if !strings.Contains(buf.String(), "<b>x</b>") {
+		t.Fatal("html message not raw")
+	}
+}

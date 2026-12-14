@@ -27,6 +27,8 @@ Run options:
   -v --variable name:value *  Set a global variable.
   -d --outputdir dir      Output directory (default: current directory).
   -o --output file        Output XML file, NONE to disable (default: output.xml).
+  -l --log file           HTML log file, NONE to disable (default: log.html).
+  -r --report file        HTML report file, NONE to disable (default: report.html).
   -L --loglevel level     Log level threshold (TRACE, DEBUG, INFO, WARN, NONE).
   -N --name name          Override the top-level suite name.
   -F --extension ext      Parse only files with this extension (default: robot).
@@ -79,6 +81,8 @@ type runConfig struct {
 	opts      running.Options
 	outputDir string
 	output    string
+	log       string
+	report    string
 	name      string
 	exts      []string
 	rpa       *bool
@@ -88,9 +92,9 @@ type runConfig struct {
 }
 
 func parseArgs(args []string) (*runConfig, error) {
-	c := &runConfig{output: "output.xml", width: 78}
+	c := &runConfig{output: "output.xml", log: "log.html", report: "report.html", width: 78}
 	takes := map[string]bool{"-t": true, "--test": true, "--task": true, "-s": true, "--suite": true, "-i": true, "--include": true,
-		"-e": true, "--exclude": true, "-v": true, "--variable": true, "-d": true, "--outputdir": true, "-o": true, "--output": true,
+		"-e": true, "--exclude": true, "-v": true, "--variable": true, "-d": true, "--outputdir": true, "-o": true, "--output": true, "-l": true, "--log": true, "-r": true, "--report": true,
 		"-L": true, "--loglevel": true, "-N": true, "--name": true, "-F": true, "--extension": true, "--skip": true,
 		"--skiponfailure": true, "-W": true, "--consolewidth": true, "-C": true, "--consolecolors": true}
 	for i := 0; i < len(args); i++ {
@@ -133,6 +137,10 @@ func parseArgs(args []string) (*runConfig, error) {
 			c.outputDir = value
 		case "-o", "--output":
 			c.output = value
+		case "-l", "--log":
+			c.log = value
+		case "-r", "--report":
+			c.report = value
 		case "-L", "--loglevel":
 			c.opts.LogLevel = value
 		case "-N", "--name":
@@ -193,27 +201,35 @@ func execute(args []string, out, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "[ ERROR ] Suite '%s' contains no tests matching the given criteria.\n\nTry --help for usage information.\n", suite.Name)
 		return 252
 	}
-	if !strings.EqualFold(c.output, "NONE") {
-		path := c.output
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(outDir, path)
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			fmt.Fprintf(stderr, "[ ERROR ] Opening output file '%s' failed: %v\n", path, err)
-			return 252
-		}
-		f, err := os.Create(path)
-		if err == nil {
-			err = output.WriteXML(f, result, r.Errors(), time.Now())
-			if cerr := f.Close(); err == nil {
-				err = cerr
+	now := time.Now()
+	logPath := resolveOut(c.log, outDir)
+	writers := []struct {
+		label, name string
+		write       func(io.Writer) error
+	}{
+		{"Output", c.output, func(w io.Writer) error { return output.WriteXML(w, result, r.Errors(), now) }},
+		{"Log", c.log, func(w io.Writer) error { return output.WriteLog(w, result, r.Errors(), now) }},
+		{"Report", c.report, func(w io.Writer) error {
+			link := ""
+			if logPath != "" {
+				reportPath := resolveOut(c.report, outDir)
+				if rel, err := filepath.Rel(filepath.Dir(reportPath), logPath); err == nil {
+					link = filepath.ToSlash(rel)
+				}
 			}
+			return output.WriteReport(w, result, link, now)
+		}},
+	}
+	for _, wr := range writers {
+		path := resolveOut(wr.name, outDir)
+		if path == "" {
+			continue
 		}
-		if err != nil {
-			fmt.Fprintf(stderr, "[ ERROR ] Writing output file '%s' failed: %v\n", path, err)
+		if err := writeFile(path, wr.write); err != nil {
+			fmt.Fprintf(stderr, "[ ERROR ] Writing %s file '%s' failed: %v\n", strings.ToLower(wr.label), path, err)
 			return 252
 		}
-		fmt.Fprintf(out, "Output:  %s\n", path)
+		fmt.Fprintf(out, "%-8s %s\n", wr.label+":", path)
 	}
 	failed := result.Stats().Fail + failedTeardowns(result)
 	if failed > 250 {
@@ -235,4 +251,29 @@ func failedTeardowns(s *running.SuiteResult) int {
 		n += failedTeardowns(c)
 	}
 	return n
+}
+
+func resolveOut(name, dir string) string {
+	if name == "" || strings.EqualFold(name, "NONE") {
+		return ""
+	}
+	if !filepath.IsAbs(name) {
+		return filepath.Join(dir, name)
+	}
+	return name
+}
+
+func writeFile(path string, write func(io.Writer) error) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	err = write(f)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
