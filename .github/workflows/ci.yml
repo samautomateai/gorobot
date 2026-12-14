@@ -18,3 +18,17 @@ jobs:
       - run: go test -race ./...
       - run: go build ./...
       - run: go run ./cmd/gorobot-report -check
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.15'
+      - run: python -m pip install --require-hashes -r compatibility/requirements.txt
+      - run: python compatibility/reference.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reference-results
+          path: compatibility/results/
