@@ -151,6 +151,12 @@ jobs:
             compatibility/execution/datetime.robot \
             compatibility/execution/process.robot \
             compatibility/execution/tree
+      - name: M5 dry-run differential gate
+        if: always()
+        run: |
+          python compatibility/execution_differential.py --gorobot "$RUNNER_TEMP/gorobot" --option=--dryrun \
+            --output compatibility/results/m5-dryrun-differential.json \
+            compatibility/execution/dryrun.robot
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

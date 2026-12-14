@@ -30,6 +30,14 @@ type Options struct {
 	OutputDir     string
 	Listener      Listener
 	DryRun        bool
+	// GlobalValues are typed global variables (for example from variable files).
+	GlobalValues []NamedValue
+}
+
+// NamedValue is a variable name and value pair.
+type NamedValue struct {
+	Name  string
+	Value any
 }
 
 // Listener receives execution events (used by the console reporter).
@@ -82,6 +90,9 @@ func NewRunner(opts Options) *Runner {
 	lvl, _, _ := strings.Cut(strings.ToUpper(opts.LogLevel), ":")
 	r.threshold = levels[lvl]
 	r.builtin = newBuiltIn()
+	for _, nv := range opts.GlobalValues {
+		r.scopes.Global.Set(nv.Name, nv.Value)
+	}
 	for _, v := range opts.Variables {
 		name, value, _ := strings.Cut(v, ":")
 		r.scopes.Global.Set(name, value)
@@ -585,6 +596,9 @@ func (r *Runner) checkTimeout() error {
 
 // runStep executes one step, recording a result in the current parent.
 func (r *Runner) runStep(st Step, cont bool) error {
+	if r.opts.DryRun {
+		return r.dryStep(st, cont)
+	}
 	if err := r.checkTimeout(); err != nil {
 		return err
 	}

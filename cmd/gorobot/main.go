@@ -18,6 +18,7 @@ import (
 const usage = `Usage: gorobot --version
        gorobot parse FILE
        gorobot run [options] PATH...
+       gorobot rebot [options] OUTPUT.xml...
 
 Run options:
   -t --test name *        Select tests by name or long name (glob).
@@ -33,6 +34,11 @@ Run options:
   -N --name name          Override the top-level suite name.
   -F --extension ext      Parse only files with this extension (default: robot).
   -X --exitonfailure      Stop execution after the first failed test.
+     --dryrun             Validate keywords and arguments without running library keywords.
+  -R --rerunfailed xml    Select tests that failed in an earlier output.xml.
+     --variablefile file  Read global variables from a JSON file.
+
+Rebot options: -d, -o (default NONE), -l, -r, -N as above.
      --skip tag *         Skip tests matching the tag pattern.
      --skiponfailure tag *  Mark failed tests matching the tag pattern skipped.
      --rpa / --norpa      Force task or test terminology.
@@ -50,6 +56,9 @@ func run(args []string, out, stderr io.Writer) int {
 	}
 	if len(args) >= 1 && args[0] == "run" {
 		return execute(args[1:], out, stderr)
+	}
+	if len(args) >= 1 && args[0] == "rebot" {
+		return rebot(args[1:], out, stderr)
 	}
 	fmt.Fprint(stderr, usage)
 	return 2
@@ -89,6 +98,8 @@ type runConfig struct {
 	width     int
 	colors    bool
 	paths     []string
+	rerun     string
+	varFiles  []string
 }
 
 func parseArgs(args []string) (*runConfig, error) {
@@ -96,7 +107,7 @@ func parseArgs(args []string) (*runConfig, error) {
 	takes := map[string]bool{"-t": true, "--test": true, "--task": true, "-s": true, "--suite": true, "-i": true, "--include": true,
 		"-e": true, "--exclude": true, "-v": true, "--variable": true, "-d": true, "--outputdir": true, "-o": true, "--output": true, "-l": true, "--log": true, "-r": true, "--report": true,
 		"-L": true, "--loglevel": true, "-N": true, "--name": true, "-F": true, "--extension": true, "--skip": true,
-		"--skiponfailure": true, "-W": true, "--consolewidth": true, "-C": true, "--consolecolors": true}
+		"--skiponfailure": true, "-R": true, "--rerunfailed": true, "--variablefile": true, "-W": true, "--consolewidth": true, "-C": true, "--consolecolors": true}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") || a == "-" {
@@ -151,6 +162,12 @@ func parseArgs(args []string) (*runConfig, error) {
 			}
 		case "-X", "--exitonfailure":
 			c.opts.ExitOnFailure = true
+		case "--dryrun":
+			c.opts.DryRun = true
+		case "-R", "--rerunfailed":
+			c.rerun = value
+		case "--variablefile":
+			c.varFiles = append(c.varFiles, value)
 		case "--skip":
 			c.opts.Skip = append(c.opts.Skip, value)
 		case "--skiponfailure":
@@ -185,6 +202,26 @@ func execute(args []string, out, stderr io.Writer) int {
 		outDir, _ = os.Getwd()
 	}
 	outDir, _ = filepath.Abs(outDir)
+	if c.rerun != "" && !strings.EqualFold(c.rerun, "NONE") {
+		failed, err := failedFrom(c.rerun)
+		if err != nil {
+			fmt.Fprintf(stderr, "[ ERROR ] Collecting failed tests from '%s' failed: %v\n\nTry --help for usage information.\n", c.rerun, err)
+			return 252
+		}
+		if len(failed) == 0 {
+			fmt.Fprintf(stderr, "[ ERROR ] Collecting failed tests from '%s' failed: All tests passed.\n\nTry --help for usage information.\n", c.rerun)
+			return 252
+		}
+		c.opts.Tests = append(c.opts.Tests, failed...)
+	}
+	for _, vf := range c.varFiles {
+		vars, err := running.ReadVariableFile(vf)
+		if err != nil {
+			fmt.Fprintf(stderr, "[ ERROR ] %v\n\nTry --help for usage information.\n", err)
+			return 252
+		}
+		c.opts.GlobalValues = append(c.opts.GlobalValues, vars...)
+	}
 	suite, err := running.Build(c.paths, running.BuildOptions{Extensions: c.exts, Name: c.name, RPA: c.rpa})
 	if err != nil {
 		fmt.Fprintf(stderr, "[ ERROR ] %v\n\nTry --help for usage information.\n", err)
@@ -276,4 +313,116 @@ func writeFile(path string, write func(io.Writer) error) error {
 		err = cerr
 	}
 	return err
+}
+
+func failedFrom(path string) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	res, _, err := output.ReadXML(f)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, name := range output.FailedTests(res) {
+		out = append(out, escapeGlob(name))
+	}
+	return out, nil
+}
+
+func escapeGlob(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '*', '?', '[', ']':
+			b.WriteString("[" + string(r) + "]")
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func rebot(args []string, out, stderr io.Writer) int {
+	c, err := parseArgs(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "[ ERROR ] %v\n\nTry --help for usage information.\n", err)
+		return 252
+	}
+	if !containsArg(args, "-o", "--output") {
+		c.output = "NONE"
+	}
+	outDir := c.outputDir
+	if outDir == "" {
+		outDir, _ = os.Getwd()
+	}
+	outDir, _ = filepath.Abs(outDir)
+	var suites []*running.SuiteResult
+	var errs running.Errors
+	for _, p := range c.paths {
+		f, err := os.Open(p)
+		if err != nil {
+			fmt.Fprintf(stderr, "[ ERROR ] Reading XML source '%s' failed: %v\n", p, err)
+			return 252
+		}
+		s, e, err := output.ReadXML(f)
+		f.Close()
+		if err != nil {
+			fmt.Fprintf(stderr, "[ ERROR ] Reading XML source '%s' failed: %v\n", p, err)
+			return 252
+		}
+		suites = append(suites, s)
+		errs = append(errs, e...)
+	}
+	result := suites[0]
+	if len(suites) > 1 {
+		result = output.Combine(c.name, suites)
+	} else if c.name != "" {
+		result.Name = c.name
+	}
+	now := time.Now()
+	logPath := resolveOut(c.log, outDir)
+	reportPath := resolveOut(c.report, outDir)
+	link := ""
+	if logPath != "" && reportPath != "" {
+		if rel, err := filepath.Rel(filepath.Dir(reportPath), logPath); err == nil {
+			link = filepath.ToSlash(rel)
+		}
+	}
+	writers := []struct {
+		label, path string
+		write       func(io.Writer) error
+	}{
+		{"Output", resolveOut(c.output, outDir), func(w io.Writer) error { return output.WriteXML(w, result, errs, now) }},
+		{"Log", logPath, func(w io.Writer) error { return output.WriteLog(w, result, errs, now) }},
+		{"Report", reportPath, func(w io.Writer) error { return output.WriteReport(w, result, link, now) }},
+	}
+	for _, wr := range writers {
+		if wr.path == "" {
+			continue
+		}
+		if err := writeFile(wr.path, wr.write); err != nil {
+			fmt.Fprintf(stderr, "[ ERROR ] Writing %s file '%s' failed: %v\n", strings.ToLower(wr.label), wr.path, err)
+			return 252
+		}
+		fmt.Fprintf(out, "%-8s %s\n", wr.label+":", wr.path)
+	}
+	failed := result.Stats().Fail
+	if failed > 250 {
+		failed = 250
+	}
+	return failed
+}
+
+func containsArg(args []string, names ...string) bool {
+	for _, a := range args {
+		for _, n := range names {
+			if a == n || strings.HasPrefix(a, n+"=") {
+				return true
+			}
+		}
+	}
+	return false
 }

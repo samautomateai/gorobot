@@ -158,3 +158,91 @@ func TestTagPatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestDryRun(t *testing.T) {
+	res, _ := runPath(t, Options{DryRun: true}, filepath.Join(fixturesDir(), "dryrun.robot"))
+	got := statuses(res)
+	want := map[string]string{"Valid": PASS, "Missing Keyword": FAIL, "Wrong Arg Count": FAIL, "Bad In Nested": FAIL,
+		"Bad In User Keyword": FAIL, "Too Many Args To User Keyword": FAIL, "Variables Not Resolved": PASS}
+	for name, st := range want {
+		if got[name] != st {
+			t.Errorf("%s: %s", name, got[name])
+		}
+	}
+	src := `*** Settings ***
+Library    NoSuchLibraryForDryRun
+
+*** Test Cases ***
+Structures
+    WHILE    True
+        TRY
+            Log    x
+        EXCEPT    y
+            BREAK
+        FINALLY
+            CONTINUE
+        END
+    END
+    GROUP    g
+        VAR    ${x}    1
+    END
+    ${v}=    Recursive
+    ${name}=    Set Variable    Log
+    Run Keyword    ${name}    x
+    Embedded 5 Thing
+    Log Many    @{list}
+    Run Keyword If    True    Log    x
+    Import Library    UnitTestLib
+    Echo    x
+Templated
+    [Template]    Log
+    a
+    b
+Empty Loop
+    FOR    ${i}    IN    1
+    END
+Bad Assign
+    ${a}    @{b}    @{c}=    Log    x
+Error Step
+    [Bogus]    x
+Empty Kw
+    Empty
+Bad Spec
+    Bad Spec Kw    1
+Defined Error
+    Error Kw
+Library Conflict Kw
+    Same
+
+*** Keywords ***
+Recursive
+    Recursive
+    RETURN    x
+Embedded ${n} Thing
+    Log    ${n}
+Empty
+    [Documentation]    d
+Bad Spec Kw
+    [Arguments]    bad
+    No Operation
+Error Kw
+    [Bogus]    x
+    No Operation
+Same
+    No Operation
+Same
+    No Operation
+`
+	got2 := runSource(t, src, Options{DryRun: true}, nil)
+	check(t, got2, map[string]outcome{
+		"Structures":          {PASS, ""},
+		"Templated":           {PASS, ""},
+		"Empty Loop":          {FAIL, "FOR loop cannot be empty."},
+		"Bad Assign":          {FAIL, "Assignment can contain only one list or dictionary variable."},
+		"Error Step":          {FAIL, "Non-existing setting 'Bogus'."},
+		"Empty Kw":            {FAIL, "User keyword cannot be empty."},
+		"Bad Spec":            {FAIL, "Invalid argument syntax 'bad'."},
+		"Defined Error":       {FAIL, "Non-existing setting 'Bogus'."},
+		"Library Conflict Kw": {FAIL, "Keyword with same name defined multiple times."},
+	})
+}

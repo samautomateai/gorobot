@@ -51,14 +51,14 @@ def collect(xml_path: Path) -> dict[str, dict[str, str]]:
     return results
 
 
-def run_reference(path: Path, out: Path) -> int:
+def run_reference(path: Path, out: Path, extra: list[str] | None = None) -> int:
     cmd = [sys.executable, "-m", "robot", "--output", str(out), "--log", "NONE", "--report", "NONE",
-           "--consolewidth", "78", str(path)]
+           "--consolewidth", "78", *(extra or []), str(path)]
     return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False).returncode
 
 
-def run_native(binary: str, path: Path, out: Path) -> int:
-    cmd = [binary, "run", "--output", str(out), "--log", "NONE", "--report", "NONE", str(path)]
+def run_native(binary: str, path: Path, out: Path, extra: list[str] | None = None) -> int:
+    cmd = [binary, "run", "--output", str(out), "--log", "NONE", "--report", "NONE", *(extra or []), str(path)]
     return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False).returncode
 
 
@@ -79,6 +79,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--gorobot", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--option", action="append", default=[],
+                        help="extra command line option passed to both engines (repeatable)")
     parser.add_argument("paths", nargs="+")
     args = parser.parse_args(argv)
     evidence = {"schema": 1, "fixtures": [], "passed": 0, "failed": 0}
@@ -86,9 +88,9 @@ def main(argv: list[str] | None = None) -> int:
         for i, p in enumerate(args.paths):
             path = Path(p)
             ref_xml, nat_xml = Path(tmp, f"ref{i}.xml"), Path(tmp, f"nat{i}.xml")
-            ref_rc = run_reference(path, ref_xml)
-            nat_rc = run_native(args.gorobot, path, nat_xml)
-            entry = {"fixture": path.as_posix(), "referenceRc": ref_rc, "nativeRc": nat_rc}
+            ref_rc = run_reference(path, ref_xml, args.option)
+            nat_rc = run_native(args.gorobot, path, nat_xml, args.option)
+            entry = {"fixture": path.as_posix(), "options": args.option, "referenceRc": ref_rc, "nativeRc": nat_rc}
             if not ref_xml.exists() or not nat_xml.exists():
                 entry["passed"] = False
                 entry["error"] = "output.xml missing"

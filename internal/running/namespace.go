@@ -195,32 +195,47 @@ func (r *Runner) importLibrary(ns *Namespace, name string, args []any, alias str
 }
 
 func (r *Runner) importVariableFile(path, name string) error {
+	vars, err := readVariableFile(path, name)
+	if err != nil {
+		return err
+	}
+	for _, nv := range vars {
+		if _, exists := r.scopes.Global.Get(nv.Name); exists {
+			continue
+		}
+		r.scopes.Suite().Set(nv.Name, nv.Value)
+	}
+	return nil
+}
+
+// ReadVariableFile reads a JSON variable file into name/value pairs.
+func ReadVariableFile(path string) ([]NamedValue, error) { return readVariableFile(path, path) }
+
+func readVariableFile(path, name string) ([]NamedValue, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("Variable file '%s' does not exist.", name)
+		return nil, fmt.Errorf("Variable file '%s' does not exist.", name)
 	}
 	ext := strings.ToLower(filepath.Ext(path))
 	if ext != ".json" {
-		return fmt.Errorf("Processing variable file '%s' failed: only JSON variable files are supported natively.", path)
+		return nil, fmt.Errorf("Processing variable file '%s' failed: only JSON variable files are supported natively.", path)
 	}
 	var data map[string]any
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.UseNumber()
 	if err := dec.Decode(&data); err != nil {
-		return fmt.Errorf("Processing variable file '%s' failed: %v", path, err)
+		return nil, fmt.Errorf("Processing variable file '%s' failed: %v", path, err)
 	}
 	keys := make([]string, 0, len(data))
 	for k := range data {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	var out []NamedValue
 	for _, k := range keys {
-		if _, exists := r.scopes.Global.Get(k); exists {
-			continue
-		}
-		r.scopes.Suite().Set(k, FromJSON(data[k]))
+		out = append(out, NamedValue{Name: k, Value: FromJSON(data[k])})
 	}
-	return nil
+	return out, nil
 }
 
 // FromJSON converts decoded JSON into Python-compatible values.

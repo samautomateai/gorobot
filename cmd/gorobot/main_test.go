@@ -88,3 +88,68 @@ func TestRunCommand(t *testing.T) {
 		t.Fatalf("suite teardown failure must count in rc, got %d", rc)
 	}
 }
+
+func TestRebotRerunAndVariableFile(t *testing.T) {
+	dir := t.TempDir()
+	suite := filepath.Join(dir, "s.robot")
+	os.WriteFile(suite, []byte("*** Test Cases ***\nPass [x]\n    Should Be Equal    ${FROM_FILE}    json\nFail\n    Fail    boom\n"), 0o600)
+	vf := filepath.Join(dir, "v.json")
+	os.WriteFile(vf, []byte(`{"FROM_FILE": "json"}`), 0o600)
+	var out, errOut bytes.Buffer
+	if rc := run([]string{"run", "-d", dir, "--variablefile", vf, suite}, &out, &errOut); rc != 1 {
+		t.Fatalf("run rc=%d %s", rc, errOut.String())
+	}
+	xmlPath := filepath.Join(dir, "output.xml")
+	out.Reset()
+	if rc := run([]string{"run", "-d", filepath.Join(dir, "r"), "--variablefile", vf, "-R", xmlPath, suite}, &out, &errOut); rc != 1 || !strings.Contains(out.String(), "1 test, 0 passed, 1 failed") {
+		t.Fatalf("rerun rc=%d %s", rc, out.String())
+	}
+	if rc := run([]string{"rebot", "-d", filepath.Join(dir, "rb"), "-N", "Renamed", xmlPath}, &out, &errOut); rc != 1 {
+		t.Fatalf("rebot rc=%d %s", rc, errOut.String())
+	}
+	if rc := run([]string{"rebot", "-d", filepath.Join(dir, "rb2"), "-o", "merged.xml", xmlPath, xmlPath}, &out, &errOut); rc != 2 {
+		t.Fatalf("rebot combine rc=%d", rc)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "rb2", "merged.xml")); err != nil {
+		t.Fatal("combined output missing")
+	}
+	if rc := run([]string{"rebot", filepath.Join(dir, "missing.xml")}, &out, &errOut); rc != 252 {
+		t.Fatal("missing rebot input accepted")
+	}
+	bad := filepath.Join(dir, "bad.xml")
+	os.WriteFile(bad, []byte("<x/>"), 0o600)
+	if rc := run([]string{"rebot", bad}, &out, &errOut); rc != 252 {
+		t.Fatal("bad rebot input accepted")
+	}
+	if rc := run([]string{"rebot", "--bogus"}, &out, &errOut); rc != 252 {
+		t.Fatal("bad rebot option accepted")
+	}
+	if rc := run([]string{"run", "-R", bad, suite}, &out, &errOut); rc != 252 {
+		t.Fatal("bad rerun source accepted")
+	}
+	if rc := run([]string{"run", "-R", filepath.Join(dir, "none.xml"), suite}, &out, &errOut); rc != 252 {
+		t.Fatal("missing rerun source accepted")
+	}
+	passing := filepath.Join(dir, "p.robot")
+	os.WriteFile(passing, []byte("*** Test Cases ***\nP\n    No Operation\n"), 0o600)
+	run([]string{"run", "-d", filepath.Join(dir, "p"), passing}, &out, &errOut)
+	if rc := run([]string{"run", "-R", filepath.Join(dir, "p", "output.xml"), passing}, &out, &errOut); rc != 252 {
+		t.Fatal("rerun with all passed accepted")
+	}
+	if rc := run([]string{"run", "--variablefile", filepath.Join(dir, "none.json"), suite}, &out, &errOut); rc != 252 {
+		t.Fatal("missing variable file accepted")
+	}
+	if rc := run([]string{"run", "--dryrun", "-o", "NONE", "-l", "NONE", "-r", "NONE", suite}, &out, &errOut); rc != 0 {
+		t.Fatalf("dryrun rc=%d", rc)
+	}
+	if rc := run([]string{"rebot", "-d", dir, "-l", "NONE", "-r", filepath.Join(dir, "blocker2", "x", "r.html"), xmlPath}, &out, &errOut); rc != 1 {
+		t.Fatalf("rebot no-log rc=%d", rc)
+	}
+	os.WriteFile(filepath.Join(dir, "blocker3"), []byte("x"), 0o600)
+	if rc := run([]string{"rebot", "-d", dir, "-r", filepath.Join(dir, "blocker3", "r.html"), xmlPath}, &out, &errOut); rc != 252 {
+		t.Fatalf("rebot unwritable rc=%d", rc)
+	}
+	if escapeGlob("a*b?[c]") != "a[*]b[?][[]c[]]" {
+		t.Fatal(escapeGlob("a*b?[c]"))
+	}
+}

@@ -166,3 +166,56 @@ func TestHTMLLogAndReport(t *testing.T) {
 		t.Fatal("html message not raw")
 	}
 }
+
+func TestReadXMLRoundTripAndCombine(t *testing.T) {
+	res, errs, _ := execute(t, fixture("control_flow.robot"))
+	errs = append(errs, running.Message{Time: time.Now(), Level: "WARN", Text: "w"})
+	var buf bytes.Buffer
+	if err := WriteXML(&buf, res, errs, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	first := buf.String()
+	back, backErrs, err := ReadXML(strings.NewReader(first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Stats() != res.Stats() || len(backErrs) != 1 || back.Name != res.Name {
+		t.Fatalf("round trip mismatch: %+v vs %+v", back.Stats(), res.Stats())
+	}
+	var again bytes.Buffer
+	if err := WriteXML(&again, back, backErrs, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	strip := func(s string) string { return s[strings.Index(s, "<suite"):] }
+	if strip(again.String()) != strip(first) {
+		a, b := strip(again.String()), strip(first)
+		for i := range a {
+			if i >= len(b) || a[i] != b[i] {
+				t.Fatalf("round trip differs at %d: %q vs %q", i, a[max(0, i-80):min(len(a), i+80)], b[max(0, i-80):min(len(b), i+80)])
+			}
+		}
+	}
+	other, _, _ := execute(t, fixture("tree"))
+	combined := Combine("", []*running.SuiteResult{back, other})
+	if combined.Name != "Control Flow & Tree" || combined.Status != running.FAIL || combined.Suites[1].ID != "s1-s2" {
+		t.Fatalf("combine: %s %s", combined.Name, combined.Status)
+	}
+	if len(FailedTests(combined)) == 0 {
+		t.Fatal("failed tests missing")
+	}
+	skipOnly := Combine("Named", []*running.SuiteResult{{Name: "A", Tests: []*running.TestResult{{Status: running.SKIP}}}})
+	if skipOnly.Status != running.SKIP || skipOnly.Name != "Named" {
+		t.Fatal("skip combine")
+	}
+	if _, _, err := ReadXML(strings.NewReader("<notrobot/>")); err == nil {
+		t.Fatal("non-robot xml accepted")
+	}
+	if _, _, err := ReadXML(strings.NewReader("<robot><suite")); err == nil {
+		t.Fatal("broken xml accepted")
+	}
+	legacy := `<robot><suite name="L"><test name="T"><kw name="K" library="Lib"><msg timestamp="20240101 10:00:00.000" level="INFO">m</msg><status status="PASS" starttime="20240101 10:00:00.000" endtime="20240101 10:00:01.000"/></kw><status status="PASS" starttime="20240101 10:00:00.000" endtime="20240101 10:00:01.000"/></test><status status="PASS"/></suite></robot>`
+	l, _, err := ReadXML(strings.NewReader(legacy))
+	if err != nil || l.Tests[0].Body[0].Owner != "Lib" || l.Tests[0].Elapsed != time.Second {
+		t.Fatalf("legacy parse: %v", err)
+	}
+}
