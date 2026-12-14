@@ -20,3 +20,14 @@ func TestInvalidCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestZeroStatementBlock(t *testing.T) {
+	p := "mode: atomic\ngithub.com/samautomateai/gorobot/internal/syntax/a.go:1.1,2.1 1 1\ngithub.com/samautomateai/gorobot/internal/syntax/a.go:3.1,3.1 0 75\n"
+	all, core, err := ReadCoverage(strings.NewReader(p))
+	if err != nil || all.Percent() != 100 || core.Total != 1 {
+		t.Fatalf("unexpected result: %v %v %v", all, core, err)
+	}
+	if (Coverage{}).Percent() != 0 {
+		t.Fatal("empty coverage must be zero")
+	}
+}

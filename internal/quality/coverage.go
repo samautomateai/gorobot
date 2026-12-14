@@ -34,7 +34,7 @@ func ReadCoverage(r io.Reader) (overall, core Coverage, err error) {
 		seen[fields[0]] = true
 		n, e := strconv.ParseInt(fields[1], 10, 64)
 		count, e2 := strconv.ParseInt(fields[2], 10, 64)
-		if e != nil || e2 != nil || n < 1 || count < 0 {
+		if e != nil || e2 != nil || n < 0 || count < 0 {
 			return overall, core, fmt.Errorf("invalid coverage counts: %q", s.Text())
 		}
 		overall.Total += n

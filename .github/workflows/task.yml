@@ -34,6 +34,12 @@ jobs:
       - run: task runtime-check
       - run: task coverage:check
       - run: task benchmark
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: task-coverage-${{ matrix.os }}
+          path: coverage.out
   docker:
     runs-on: ubuntu-latest
     steps:

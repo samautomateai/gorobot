@@ -151,6 +151,7 @@
     "Iteration 22: CI 37 failed before job creation because benchmark insertion corrupted workflow YAML through replacement-string expansion. Restore last valid workflow and insert coverage/benchmark steps literally. Add explicit milestone closure criteria; no milestone closed pending evidence.",
     "Iteration 23: CI 38 queued. Confirm missing foundation files by repository lookup. Add Dockerfile, Taskfile, OpenSpec configuration and native parser requirements, Renovate policy and local build documentation. Licence text, Docker digest and CI validation remain outstanding.",
     "Iteration 24: CI 40 queued. Add independent Task validation workflow on three OS targets and Linux Docker job; exercise aggregate check, generation, runtime, coverage and benchmark tasks. Provisional Task v3.45.4 pin and Docker build require CI verification.",
-    "Iteration 25: CI 42 and Task validation 1 queued. Add native statement coverage checker, regression tests and mandatory task coverage:check on three OS targets with 90% overall and 95% core syntax thresholds. Actual coverage and licence/security gates remain outstanding."
+    "Iteration 25: CI 42 and Task validation 1 queued. Add native statement coverage checker, regression tests and mandatory task coverage:check on three OS targets with 90% overall and 95% core syntax thresholds. Actual coverage and licence/security gates remain outstanding.",
+    "Iteration 26: CI 38 passed all jobs. Task validation 3 Linux check, generation, runtime and Docker passed; coverage gate rejected valid zero-statement Go block. Actual Linux coverage 64.8% overall, 85.7% syntax. Fix zero-statement handling, add parser edge tests and retain coverage artifacts and benchmark execution on failure. Thresholds unchanged."
   ]
 }
