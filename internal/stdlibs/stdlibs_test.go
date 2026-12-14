@@ -166,9 +166,9 @@ Errors And Extras
     Run Keyword And Expect Error    *does not exist*    Move Directory    ${CURDIR}${/}none    x
     Run Keyword And Expect Error    *does not exist*    Get File Size    ${CURDIR}${/}none
     Run Keyword And Expect Error    *does not exist*    Get Modified Time    ${CURDIR}${/}none
-    Run Keyword And Expect Error    *does not exist*    Get Binary File    ${CURDIR}${/}none
-    Run Keyword And Expect Error    *does not exist*    Grep File    ${CURDIR}${/}none    x
-    Run Keyword And Expect Error    *does not exist*    Log File    ${CURDIR}${/}none
+    Run Keyword And Expect Error    FileNotFoundError*    Get Binary File    ${CURDIR}${/}none
+    Run Keyword And Expect Error    FileNotFoundError*    Grep File    ${CURDIR}${/}none    x
+    Run Keyword And Expect Error    FileNotFoundError*    Log File    ${CURDIR}${/}none
     Run Keyword And Expect Error    *directory*    Touch    ${CURDIR}
     Run Keyword And Expect Error    *was not created*    Wait Until Created    ${CURDIR}${/}none    20ms
     Run Keyword And Expect Error    *was not removed*    Wait Until Removed    ${CURDIR}    20ms

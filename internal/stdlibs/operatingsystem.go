@@ -134,7 +134,7 @@ func runShell(command string) (int64, string) {
 			rc = 127
 		}
 	}
-	return rc, strings.TrimSuffix(string(out), "\n")
+	return rc, strings.TrimRight(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")
 }
 
 func osKeywords() []*running.LibKeyword {
@@ -168,7 +168,7 @@ func osKeywords() []*running.LibKeyword {
 			p := absPath(a.Str("path"))
 			data, err := os.ReadFile(p)
 			if err != nil {
-				return nil, fail("File '%s' does not exist.", p)
+				return nil, fail("FileNotFoundError: [Errno 2] No such file or directory: '%s'", p)
 			}
 			return strings.ReplaceAll(string(data), "\r\n", "\n"), nil
 		}),
@@ -176,7 +176,7 @@ func osKeywords() []*running.LibKeyword {
 			p := absPath(a.Str("path"))
 			data, err := os.ReadFile(p)
 			if err != nil {
-				return nil, fail("File '%s' does not exist.", p)
+				return nil, fail("FileNotFoundError: [Errno 2] No such file or directory: '%s'", p)
 			}
 			return data, nil
 		}),
@@ -184,7 +184,7 @@ func osKeywords() []*running.LibKeyword {
 			p := absPath(a.Str("path"))
 			f, err := os.Open(p)
 			if err != nil {
-				return nil, fail("File '%s' does not exist.", p)
+				return nil, fail("FileNotFoundError: [Errno 2] No such file or directory: '%s'", p)
 			}
 			defer f.Close()
 			pattern := a.Str("pattern")
@@ -218,7 +218,7 @@ func osKeywords() []*running.LibKeyword {
 			p := absPath(a.Str("path"))
 			data, err := os.ReadFile(p)
 			if err != nil {
-				return nil, fail("File '%s' does not exist.", p)
+				return nil, fail("FileNotFoundError: [Errno 2] No such file or directory: '%s'", p)
 			}
 			r.Log("INFO", string(data), false)
 			return string(data), nil
