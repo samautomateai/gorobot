@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
             with_args = raw.startswith("+")
             name = raw.lstrip("+")
             try:
-                ref = summary(load([sys.executable, "-m", "robot.libdoc", "--format", "JSON", name], Path(tmp, f"r{i}.json")), with_args)
+                ref = summary(load([sys.executable, "-m", "robot.libdoc", "--format", "JSON", "--specdocformat", "RAW", name], Path(tmp, f"r{i}.json")), with_args)
                 nat = summary(load([args.gorobot, "libdoc", "--format", "json", name], Path(tmp, f"n{i}.json")), with_args)
                 mismatches = []
                 for kw in sorted(set(ref) | set(nat)):
