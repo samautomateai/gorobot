@@ -308,9 +308,6 @@ func ToInteger(v any, base any) (int64, error) {
 	}
 	n, err := strconv.ParseInt(sign+strings.ReplaceAll(s, " ", ""), int(b), 64)
 	if err != nil {
-		if f, ferr := strconv.ParseFloat(sign+s, 64); ferr == nil && b == 10 {
-			return int64(f), nil
-		}
 		return 0, failf("ValueError: '%s' cannot be converted to an integer: invalid literal for int() with base %d: '%s'", pyexpr.Str(v), b, sign+s)
 	}
 	return n, nil

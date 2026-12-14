@@ -279,7 +279,7 @@ Conversions
     Should Be Equal    ${n2}    ${2.3}
     ${i2}=    Convert To Integer    -0x1F
     Should Be Equal    ${i2}    ${-31}
-    ${i3}=    Convert To Integer    2.9
+    ${i3}=    Convert To Integer    ${2.9}
     Should Be Equal    ${i3}    ${2}
     ${i4}=    Convert To Integer    ${True}
     ${i5}=    Convert To Integer    ${1.5}

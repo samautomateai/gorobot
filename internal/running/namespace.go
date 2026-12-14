@@ -450,12 +450,22 @@ func findInUser(kws []*UserKeyword, name, owner string) (*handler, error) {
 	}
 	if len(matches) > 1 {
 		// Prefer the match with the longest literal (most specific) text.
-		best, bestLen, tie := matches[0], -1, false
+		// Prefer more literal text, then more custom argument patterns.
+		score := func(k *UserKeyword) int {
+			custom := 0
+			for _, m := range embeddedRe.FindAllStringSubmatch(k.Name, -1) {
+				if m[2] != "" {
+					custom++
+				}
+			}
+			return len(embeddedRe.ReplaceAllString(k.Name, ""))*100 + custom
+		}
+		best, bestScore, tie := matches[0], -1, false
 		for _, m := range matches {
-			l := len(embeddedRe.ReplaceAllString(m.user.Name, ""))
-			if l > bestLen {
-				best, bestLen, tie = m, l, false
-			} else if l == bestLen {
+			l := score(m.user)
+			if l > bestScore {
+				best, bestScore, tie = m, l, false
+			} else if l == bestScore {
 				tie = true
 			}
 		}
