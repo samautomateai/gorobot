@@ -1,0 +1,413 @@
+// Package pyexpr implements the Python-compatible value model and the
+// expression subset Robot Framework evaluates natively (IF/WHILE conditions,
+// Evaluate and inline ${{ }} expressions). It never launches Python.
+package pyexpr
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// List is a mutable Python list, or an immutable tuple when Tuple is set.
+type List struct {
+	Items []any
+	Tuple bool
+}
+
+// Dict is an insertion-ordered Python dictionary.
+type Dict struct {
+	keys   []any
+	values map[string]any
+	index  map[string]int
+}
+
+// NewDict returns an empty ordered dictionary.
+func NewDict() *Dict {
+	return &Dict{values: map[string]any{}, index: map[string]int{}}
+}
+
+func hashKey(k any) string {
+	switch v := k.(type) {
+	case bool:
+		if v {
+			return "n:1"
+		}
+		return "n:0"
+	case int64:
+		return "n:" + strconv.FormatInt(v, 10)
+	case float64:
+		if v == math.Trunc(v) && math.Abs(v) < 1e18 {
+			return "n:" + strconv.FormatInt(int64(v), 10)
+		}
+		return "f:" + strconv.FormatFloat(v, 'g', -1, 64)
+	case string:
+		return "s:" + v
+	case nil:
+		return "none"
+	}
+	return "r:" + Repr(k)
+}
+
+// Set stores a value, keeping the original insertion position for updates.
+func (d *Dict) Set(k, v any) {
+	h := hashKey(k)
+	if _, ok := d.index[h]; !ok {
+		d.index[h] = len(d.keys)
+		d.keys = append(d.keys, k)
+	}
+	d.values[h] = v
+}
+
+// Get returns a value and whether it exists.
+func (d *Dict) Get(k any) (any, bool) {
+	v, ok := d.values[hashKey(k)]
+	return v, ok
+}
+
+// Delete removes a key if present.
+func (d *Dict) Delete(k any) bool {
+	h := hashKey(k)
+	i, ok := d.index[h]
+	if !ok {
+		return false
+	}
+	d.keys = append(d.keys[:i], d.keys[i+1:]...)
+	delete(d.values, h)
+	delete(d.index, h)
+	for j := i; j < len(d.keys); j++ {
+		d.index[hashKey(d.keys[j])] = j
+	}
+	return true
+}
+
+// Keys returns keys in insertion order.
+func (d *Dict) Keys() []any { return append([]any(nil), d.keys...) }
+
+// Len returns the number of items.
+func (d *Dict) Len() int { return len(d.keys) }
+
+// Copy returns a shallow copy.
+func (d *Dict) Copy() *Dict {
+	c := NewDict()
+	for _, k := range d.keys {
+		v, _ := d.Get(k)
+		c.Set(k, v)
+	}
+	return c
+}
+
+// NewList builds a list value.
+func NewList(items ...any) *List { return &List{Items: items} }
+
+// TypeName returns the Python type name of a value.
+func TypeName(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return "NoneType"
+	case bool:
+		return "bool"
+	case int64:
+		return "int"
+	case float64:
+		return "float"
+	case string:
+		return "str"
+	case *List:
+		if x.Tuple {
+			return "tuple"
+		}
+		return "list"
+	case *Dict:
+		return "dict"
+	case *Module:
+		return "module"
+	case Callable:
+		return "builtin_function_or_method"
+	}
+	return fmt.Sprintf("%T", v)
+}
+
+// Truthy implements Python truth testing.
+func Truthy(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case int64:
+		return x != 0
+	case float64:
+		return x != 0
+	case string:
+		return x != ""
+	case *List:
+		return len(x.Items) > 0
+	case *Dict:
+		return x.Len() > 0
+	}
+	return true
+}
+
+// FormatFloat mirrors Python's float repr.
+func FormatFloat(f float64) string {
+	switch {
+	case math.IsInf(f, 1):
+		return "inf"
+	case math.IsInf(f, -1):
+		return "-inf"
+	case math.IsNaN(f):
+		return "nan"
+	}
+	s := strconv.FormatFloat(f, 'e', -1, 64)
+	mant, expPart, _ := strings.Cut(s, "e")
+	exp, _ := strconv.Atoi(expPart)
+	if exp < -4 || exp >= 16 {
+		sign := "+"
+		if exp < 0 {
+			sign = "-"
+			exp = -exp
+		}
+		return fmt.Sprintf("%se%s%02d", mant, sign, exp)
+	}
+	s = strconv.FormatFloat(f, 'f', -1, 64)
+	if !strings.ContainsAny(s, ".") {
+		s += ".0"
+	}
+	return s
+}
+
+// Str mirrors Python str().
+func Str(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case []byte:
+		return Repr(x)
+	}
+	return Repr(v)
+}
+
+// Repr mirrors Python repr().
+func Repr(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return "None"
+	case bool:
+		if x {
+			return "True"
+		}
+		return "False"
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case int:
+		return strconv.Itoa(x)
+	case float64:
+		return FormatFloat(x)
+	case string:
+		return reprString(x)
+	case []byte:
+		return "b" + reprString(string(x))
+	case *List:
+		parts := make([]string, len(x.Items))
+		for i, it := range x.Items {
+			parts[i] = Repr(it)
+		}
+		if x.Tuple {
+			if len(parts) == 1 {
+				return "(" + parts[0] + ",)"
+			}
+			return "(" + strings.Join(parts, ", ") + ")"
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	case *Dict:
+		parts := make([]string, 0, x.Len())
+		for _, k := range x.keys {
+			val, _ := x.Get(k)
+			parts = append(parts, Repr(k)+": "+Repr(val))
+		}
+		return "{" + strings.Join(parts, ", ") + "}"
+	case *Module:
+		return "<module '" + x.Name + "'>"
+	case Callable:
+		return "<built-in function>"
+	}
+	return fmt.Sprint(v)
+}
+
+func reprString(s string) string {
+	quote := byte('\'')
+	if strings.Contains(s, "'") && !strings.Contains(s, "\"") {
+		quote = '"'
+	}
+	var b strings.Builder
+	b.WriteByte(quote)
+	for _, r := range s {
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == rune(quote):
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte(quote)
+	return b.String()
+}
+
+func numeric(v any) (float64, bool, bool) {
+	switch x := v.(type) {
+	case bool:
+		if x {
+			return 1, true, true
+		}
+		return 0, true, true
+	case int64:
+		return float64(x), true, true
+	case float64:
+		return x, false, true
+	}
+	return 0, false, false
+}
+
+// Equal mirrors Python ==.
+func Equal(a, b any) bool {
+	if fa, _, ok := numeric(a); ok {
+		if fb, _, ok2 := numeric(b); ok2 {
+			ia, aInt := asInt(a)
+			ib, bInt := asInt(b)
+			if aInt && bInt {
+				return ia == ib
+			}
+			return fa == fb
+		}
+		return false
+	}
+	switch x := a.(type) {
+	case nil:
+		return b == nil
+	case string:
+		y, ok := b.(string)
+		return ok && x == y
+	case *List:
+		y, ok := b.(*List)
+		if !ok || x.Tuple != y.Tuple || len(x.Items) != len(y.Items) {
+			return false
+		}
+		for i := range x.Items {
+			if !Equal(x.Items[i], y.Items[i]) {
+				return false
+			}
+		}
+		return true
+	case *Dict:
+		y, ok := b.(*Dict)
+		if !ok || x.Len() != y.Len() {
+			return false
+		}
+		for _, k := range x.keys {
+			va, _ := x.Get(k)
+			vb, ok := y.Get(k)
+			if !ok || !Equal(va, vb) {
+				return false
+			}
+		}
+		return true
+	}
+	return a == b
+}
+
+func asInt(v any) (int64, bool) {
+	switch x := v.(type) {
+	case bool:
+		if x {
+			return 1, true
+		}
+		return 0, true
+	case int64:
+		return x, true
+	}
+	return 0, false
+}
+
+// Compare returns -1, 0 or 1 for orderable values.
+func Compare(a, b any) (int, error) {
+	if fa, _, ok := numeric(a); ok {
+		if fb, _, ok2 := numeric(b); ok2 {
+			ia, aInt := asInt(a)
+			ib, bInt := asInt(b)
+			if aInt && bInt {
+				return cmp3(ia < ib, ia > ib), nil
+			}
+			return cmp3(fa < fb, fa > fb), nil
+		}
+	}
+	switch x := a.(type) {
+	case string:
+		if y, ok := b.(string); ok {
+			return strings.Compare(x, y), nil
+		}
+	case *List:
+		if y, ok := b.(*List); ok && x.Tuple == y.Tuple {
+			for i := 0; i < len(x.Items) && i < len(y.Items); i++ {
+				if !Equal(x.Items[i], y.Items[i]) {
+					return Compare(x.Items[i], y.Items[i])
+				}
+			}
+			return cmp3(len(x.Items) < len(y.Items), len(x.Items) > len(y.Items)), nil
+		}
+	}
+	return 0, &Error{Type: "TypeError", Message: fmt.Sprintf("'<' not supported between instances of '%s' and '%s'", TypeName(a), TypeName(b))}
+}
+
+func cmp3(less, greater bool) int {
+	if less {
+		return -1
+	}
+	if greater {
+		return 1
+	}
+	return 0
+}
+
+// SortValues sorts in place using Python ordering.
+func SortValues(items []any) error {
+	var err error
+	sort.SliceStable(items, func(i, j int) bool {
+		c, e := Compare(items[i], items[j])
+		if e != nil && err == nil {
+			err = e
+		}
+		return c < 0
+	})
+	return err
+}
+
+// Error is a Python-style exception raised during evaluation.
+type Error struct {
+	Type    string
+	Message string
+}
+
+func (e *Error) Error() string {
+	if e.Message == "" {
+		return e.Type
+	}
+	return e.Type + ": " + e.Message
+}
+
+func errorf(kind, format string, args ...any) error {
+	return &Error{Type: kind, Message: fmt.Sprintf(format, args...)}
+}

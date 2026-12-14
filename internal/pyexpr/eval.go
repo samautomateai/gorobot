@@ -1,0 +1,742 @@
+package pyexpr
+
+import (
+	"math"
+	"strings"
+)
+
+// Callable is a native function exposed to expressions.
+type Callable func(args []any, kwargs map[string]any) (any, error)
+
+// Module is a namespace of attributes (for example re, os, math).
+type Module struct {
+	Name  string
+	Attrs map[string]any
+}
+
+// Env supplies Robot Framework variables ($name syntax) and extra names.
+type Env struct {
+	// Variable resolves $name references to variable values.
+	Variable func(name string) (any, bool)
+	// Names are additional bare names (evaluated before modules and builtins).
+	Names map[string]any
+	// Modules are importable modules in addition to the standard set.
+	Modules map[string]*Module
+}
+
+// Program is a compiled expression.
+type Program struct {
+	root node
+	src  string
+}
+
+// Evaluate compiles and evaluates an expression.
+func Evaluate(src string, env *Env) (any, error) {
+	p, err := Parse(src)
+	if err != nil {
+		return nil, err
+	}
+	return p.Eval(env)
+}
+
+// Eval evaluates a compiled program.
+func (p *Program) Eval(env *Env) (any, error) {
+	if env == nil {
+		env = &Env{}
+	}
+	s := &scope{env: env, locals: map[string]any{}}
+	return s.eval(p.root)
+}
+
+type scope struct {
+	env    *Env
+	locals map[string]any
+	parent *scope
+}
+
+func (s *scope) lookup(name string) (any, error) {
+	for sc := s; sc != nil; sc = sc.parent {
+		if v, ok := sc.locals[name]; ok {
+			return v, nil
+		}
+	}
+	if v, ok := s.env.Names[name]; ok {
+		return v, nil
+	}
+	if m, ok := s.env.Modules[name]; ok {
+		return m, nil
+	}
+	if b, ok := builtins[name]; ok {
+		return b, nil
+	}
+	if m := stdModule(name); m != nil {
+		return m, nil
+	}
+	return nil, errorf("NameError", "name '%s' is not defined", name)
+}
+
+func (s *scope) eval(n node) (any, error) {
+	switch x := n.(type) {
+	case *litNode:
+		return x.v, nil
+	case *nameNode:
+		return s.lookup(x.name)
+	case *varNode:
+		if s.env.Variable != nil {
+			if v, ok := s.env.Variable(x.name); ok {
+				return v, nil
+			}
+		}
+		return nil, errorf("NameError", "name '$%s' is not defined", x.name)
+	case *fstrNode:
+		var b strings.Builder
+		for _, part := range x.parts {
+			v, err := s.eval(part)
+			if err != nil {
+				return nil, err
+			}
+			b.WriteString(Str(v))
+		}
+		return b.String(), nil
+	case *unaryNode:
+		v, err := s.eval(x.x)
+		if err != nil {
+			return nil, err
+		}
+		return unaryOp(x.op, v)
+	case *boolNode:
+		l, err := s.eval(x.l)
+		if err != nil {
+			return nil, err
+		}
+		if (x.op == "and") != Truthy(l) {
+			return l, nil
+		}
+		return s.eval(x.r)
+	case *binNode:
+		l, err := s.eval(x.l)
+		if err != nil {
+			return nil, err
+		}
+		r, err := s.eval(x.r)
+		if err != nil {
+			return nil, err
+		}
+		return BinaryOp(x.op, l, r)
+	case *cmpNode:
+		left, err := s.eval(x.terms[0])
+		if err != nil {
+			return nil, err
+		}
+		for i, op := range x.ops {
+			right, err := s.eval(x.terms[i+1])
+			if err != nil {
+				return nil, err
+			}
+			ok, err := compareOp(op, left, right)
+			if err != nil || !ok {
+				return false, err
+			}
+			left = right
+		}
+		return true, nil
+	case *condNode:
+		c, err := s.eval(x.cond)
+		if err != nil {
+			return nil, err
+		}
+		if Truthy(c) {
+			return s.eval(x.a)
+		}
+		return s.eval(x.b)
+	case *listNode:
+		items := make([]any, 0, len(x.items))
+		for _, it := range x.items {
+			v, err := s.eval(it)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, v)
+		}
+		return &List{Items: items, Tuple: x.tuple}, nil
+	case *setNode:
+		items := make([]any, 0, len(x.items))
+		for _, it := range x.items {
+			v, err := s.eval(it)
+			if err != nil {
+				return nil, err
+			}
+			items = appendUnique(items, v)
+		}
+		return &List{Items: items}, nil
+	case *dictNode:
+		d := NewDict()
+		for i := range x.keys {
+			k, err := s.eval(x.keys[i])
+			if err != nil {
+				return nil, err
+			}
+			v, err := s.eval(x.vals[i])
+			if err != nil {
+				return nil, err
+			}
+			d.Set(k, v)
+		}
+		return d, nil
+	case *compNode:
+		return s.comprehension(x)
+	case *lambdaNode:
+		parent := s
+		return Callable(func(args []any, _ map[string]any) (any, error) {
+			if len(args) != len(x.params) {
+				return nil, errorf("TypeError", "<lambda>() takes %d positional arguments but %d were given", len(x.params), len(args))
+			}
+			child := &scope{env: parent.env, locals: map[string]any{}, parent: parent}
+			for i, p := range x.params {
+				child.locals[p] = args[i]
+			}
+			return child.eval(x.body)
+		}), nil
+	case *attrNode:
+		v, err := s.eval(x.x)
+		if err != nil {
+			return nil, err
+		}
+		return GetAttr(v, x.name)
+	case *indexNode:
+		v, err := s.eval(x.x)
+		if err != nil {
+			return nil, err
+		}
+		if sl, ok := x.idx.(*sliceNode); ok {
+			var bounds [3]any
+			for i, part := range []node{sl.lo, sl.hi, sl.step} {
+				if part != nil {
+					if bounds[i], err = s.eval(part); err != nil {
+						return nil, err
+					}
+				}
+			}
+			return Slice(v, bounds[0], bounds[1], bounds[2])
+		}
+		idx, err := s.eval(x.idx)
+		if err != nil {
+			return nil, err
+		}
+		return Index(v, idx)
+	case *callNode:
+		fn, err := s.eval(x.fn)
+		if err != nil {
+			return nil, err
+		}
+		args := make([]any, 0, len(x.args))
+		for _, a := range x.args {
+			v, err := s.eval(a)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, v)
+		}
+		if x.star != nil {
+			v, err := s.eval(x.star)
+			if err != nil {
+				return nil, err
+			}
+			items, err := Iterate(v)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, items...)
+		}
+		var kwargs map[string]any
+		if len(x.kwargs) > 0 {
+			kwargs = map[string]any{}
+			for _, kw := range x.kwargs {
+				v, err := s.eval(kw.v)
+				if err != nil {
+					return nil, err
+				}
+				kwargs[kw.name] = v
+			}
+		}
+		return Call(fn, args, kwargs)
+	}
+	return nil, errorf("SyntaxError", "unsupported expression")
+}
+
+func (s *scope) comprehension(c *compNode) (any, error) {
+	iterable, err := s.eval(c.iter)
+	if err != nil {
+		return nil, err
+	}
+	items, err := Iterate(iterable)
+	if err != nil {
+		return nil, err
+	}
+	child := &scope{env: s.env, locals: map[string]any{}, parent: s}
+	var out []any
+	dict := NewDict()
+	for _, it := range items {
+		if len(c.targets) == 1 {
+			child.locals[c.targets[0]] = it
+		} else {
+			parts, err := Iterate(it)
+			if err != nil {
+				return nil, err
+			}
+			if len(parts) != len(c.targets) {
+				return nil, errorf("ValueError", "too many values to unpack (expected %d)", len(c.targets))
+			}
+			for i, t := range c.targets {
+				child.locals[t] = parts[i]
+			}
+		}
+		if c.cond != nil {
+			ok, err := child.eval(c.cond)
+			if err != nil {
+				return nil, err
+			}
+			if !Truthy(ok) {
+				continue
+			}
+		}
+		v, err := child.eval(c.elt)
+		if err != nil {
+			return nil, err
+		}
+		if c.kind == "dict" {
+			val, err := child.eval(c.val)
+			if err != nil {
+				return nil, err
+			}
+			dict.Set(v, val)
+			continue
+		}
+		if c.kind == "set" {
+			out = appendUnique(out, v)
+			continue
+		}
+		out = append(out, v)
+	}
+	if c.kind == "dict" {
+		return dict, nil
+	}
+	return &List{Items: out}, nil
+}
+
+func appendUnique(items []any, v any) []any {
+	for _, it := range items {
+		if Equal(it, v) {
+			return items
+		}
+	}
+	return append(items, v)
+}
+
+func unaryOp(op string, v any) (any, error) {
+	switch op {
+	case "not":
+		return !Truthy(v), nil
+	case "-":
+		switch x := v.(type) {
+		case bool:
+			if x {
+				return int64(-1), nil
+			}
+			return int64(0), nil
+		case int64:
+			return -x, nil
+		case float64:
+			return -x, nil
+		}
+	case "+":
+		switch x := v.(type) {
+		case int64, float64:
+			return x, nil
+		case bool:
+			return boolInt(x), nil
+		}
+	case "~":
+		if i, ok := asInt(v); ok {
+			return ^i, nil
+		}
+	}
+	return nil, errorf("TypeError", "bad operand type for unary %s: '%s'", op, TypeName(v))
+}
+
+func boolInt(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// BinaryOp applies a Python binary operator.
+func BinaryOp(op string, l, r any) (any, error) {
+	li, lInt := asInt(l)
+	ri, rInt := asInt(r)
+	if lInt && rInt {
+		switch op {
+		case "+":
+			return li + ri, nil
+		case "-":
+			return li - ri, nil
+		case "*":
+			return li * ri, nil
+		case "/":
+			if ri == 0 {
+				return nil, errorf("ZeroDivisionError", "division by zero")
+			}
+			return float64(li) / float64(ri), nil
+		case "//":
+			if ri == 0 {
+				return nil, errorf("ZeroDivisionError", "integer division or modulo by zero")
+			}
+			return floorDiv(li, ri), nil
+		case "%":
+			if ri == 0 {
+				return nil, errorf("ZeroDivisionError", "integer division or modulo by zero")
+			}
+			return li - floorDiv(li, ri)*ri, nil
+		case "**":
+			if ri < 0 {
+				return math.Pow(float64(li), float64(ri)), nil
+			}
+			res := int64(1)
+			for i := int64(0); i < ri; i++ {
+				res *= li
+			}
+			return res, nil
+		case "|":
+			return li | ri, nil
+		case "&":
+			return li & ri, nil
+		case "^":
+			return li ^ ri, nil
+		case "<<":
+			return li << uint(ri), nil
+		case ">>":
+			return li >> uint(ri), nil
+		}
+	}
+	lf, _, lNum := numeric(l)
+	rf, _, rNum := numeric(r)
+	if lNum && rNum {
+		switch op {
+		case "+":
+			return lf + rf, nil
+		case "-":
+			return lf - rf, nil
+		case "*":
+			return lf * rf, nil
+		case "/":
+			if rf == 0 {
+				return nil, errorf("ZeroDivisionError", "float division by zero")
+			}
+			return lf / rf, nil
+		case "//":
+			if rf == 0 {
+				return nil, errorf("ZeroDivisionError", "float floor division by zero")
+			}
+			return math.Floor(lf / rf), nil
+		case "%":
+			if rf == 0 {
+				return nil, errorf("ZeroDivisionError", "float modulo")
+			}
+			m := math.Mod(lf, rf)
+			if m != 0 && (m < 0) != (rf < 0) {
+				m += rf
+			}
+			return m, nil
+		case "**":
+			return math.Pow(lf, rf), nil
+		}
+	}
+	switch a := l.(type) {
+	case string:
+		switch op {
+		case "+":
+			if b, ok := r.(string); ok {
+				return a + b, nil
+			}
+		case "*":
+			if n, ok := asInt(r); ok {
+				if n < 0 {
+					n = 0
+				}
+				return strings.Repeat(a, int(n)), nil
+			}
+		case "%":
+			return percentFormat(a, r)
+		}
+	case *List:
+		switch op {
+		case "+":
+			if b, ok := r.(*List); ok && a.Tuple == b.Tuple {
+				items := append(append([]any{}, a.Items...), b.Items...)
+				return &List{Items: items, Tuple: a.Tuple}, nil
+			}
+		case "*":
+			if n, ok := asInt(r); ok {
+				var items []any
+				for i := int64(0); i < n; i++ {
+					items = append(items, a.Items...)
+				}
+				return &List{Items: items, Tuple: a.Tuple}, nil
+			}
+		}
+	case *Dict:
+		if b, ok := r.(*Dict); ok && op == "|" {
+			c := a.Copy()
+			for _, k := range b.keys {
+				v, _ := b.Get(k)
+				c.Set(k, v)
+			}
+			return c, nil
+		}
+	}
+	if op == "*" {
+		if _, ok := asInt(l); ok {
+			switch r.(type) {
+			case string, *List:
+				return BinaryOp(op, r, l)
+			}
+		}
+	}
+	return nil, errorf("TypeError", "unsupported operand type(s) for %s: '%s' and '%s'", op, TypeName(l), TypeName(r))
+}
+
+func floorDiv(a, b int64) int64 {
+	q := a / b
+	if (a%b != 0) && ((a < 0) != (b < 0)) {
+		q--
+	}
+	return q
+}
+
+func compareOp(op string, l, r any) (bool, error) {
+	switch op {
+	case "==":
+		return Equal(l, r), nil
+	case "!=":
+		return !Equal(l, r), nil
+	case "is":
+		return identical(l, r), nil
+	case "is not":
+		return !identical(l, r), nil
+	case "in", "not in":
+		ok, err := Contains(r, l)
+		if op == "not in" {
+			ok = !ok
+		}
+		return ok, err
+	}
+	c, err := Compare(l, r)
+	if err != nil {
+		return false, &Error{Type: "TypeError", Message: strings.Replace(err.(*Error).Message, "'<'", "'"+op+"'", 1)}
+	}
+	switch op {
+	case "<":
+		return c < 0, nil
+	case ">":
+		return c > 0, nil
+	case "<=":
+		return c <= 0, nil
+	}
+	return c >= 0, nil
+}
+
+func identical(a, b any) bool {
+	switch a.(type) {
+	case nil, bool:
+		return a == b
+	case *List, *Dict, *Module:
+		return a == b
+	}
+	return Equal(a, b) && TypeName(a) == TypeName(b)
+}
+
+// Contains implements the Python "in" operator (needle in container).
+func Contains(container, needle any) (bool, error) {
+	switch c := container.(type) {
+	case string:
+		n, ok := needle.(string)
+		if !ok {
+			return false, errorf("TypeError", "'in <string>' requires string as left operand, not %s", TypeName(needle))
+		}
+		return strings.Contains(c, n), nil
+	case *List:
+		for _, it := range c.Items {
+			if Equal(it, needle) {
+				return true, nil
+			}
+		}
+		return false, nil
+	case *Dict:
+		_, ok := c.Get(needle)
+		return ok, nil
+	}
+	return false, errorf("TypeError", "argument of type '%s' is not iterable", TypeName(container))
+}
+
+// Iterate returns the items produced by iterating a value.
+func Iterate(v any) ([]any, error) {
+	switch x := v.(type) {
+	case *List:
+		return x.Items, nil
+	case *Dict:
+		return x.Keys(), nil
+	case string:
+		var out []any
+		for _, r := range x {
+			out = append(out, string(r))
+		}
+		return out, nil
+	}
+	return nil, errorf("TypeError", "'%s' object is not iterable", TypeName(v))
+}
+
+func normIndex(i int64, n int) (int, bool) {
+	if i < 0 {
+		i += int64(n)
+	}
+	return int(i), i >= 0 && i < int64(n)
+}
+
+// Index implements value[idx].
+func Index(v, idx any) (any, error) {
+	switch x := v.(type) {
+	case *List:
+		i, ok := asInt(idx)
+		if !ok {
+			return nil, errorf("TypeError", "%s indices must be integers or slices, not %s", TypeName(v), TypeName(idx))
+		}
+		j, ok := normIndex(i, len(x.Items))
+		if !ok {
+			return nil, errorf("IndexError", "%s index out of range", TypeName(v))
+		}
+		return x.Items[j], nil
+	case string:
+		i, ok := asInt(idx)
+		if !ok {
+			return nil, errorf("TypeError", "string indices must be integers, not '%s'", TypeName(idx))
+		}
+		rs := []rune(x)
+		j, ok := normIndex(i, len(rs))
+		if !ok {
+			return nil, errorf("IndexError", "string index out of range")
+		}
+		return string(rs[j]), nil
+	case *Dict:
+		val, ok := x.Get(idx)
+		if !ok {
+			return nil, errorf("KeyError", "%s", Repr(idx))
+		}
+		return val, nil
+	}
+	return nil, errorf("TypeError", "'%s' object is not subscriptable", TypeName(v))
+}
+
+func sliceBounds(n int, lo, hi, step any) (int, int, int, error) {
+	st := int64(1)
+	if step != nil {
+		var ok bool
+		if st, ok = asInt(step); !ok || st == 0 {
+			return 0, 0, 0, errorf("ValueError", "slice step cannot be zero")
+		}
+	}
+	conv := func(v any, def int64) (int64, error) {
+		if v == nil {
+			return def, nil
+		}
+		i, ok := asInt(v)
+		if !ok {
+			return 0, errorf("TypeError", "slice indices must be integers or None")
+		}
+		if i < 0 {
+			i += int64(n)
+			if i < 0 {
+				if st < 0 {
+					i = -1
+				} else {
+					i = 0
+				}
+			}
+		}
+		if i > int64(n) {
+			if st < 0 {
+				i = int64(n) - 1
+			} else {
+				i = int64(n)
+			}
+		}
+		return i, nil
+	}
+	var a, b int64
+	var err error
+	if st > 0 {
+		a, err = conv(lo, 0)
+		if err == nil {
+			b, err = conv(hi, int64(n))
+		}
+	} else {
+		a, err = conv(lo, int64(n)-1)
+		if err == nil {
+			b, err = conv(hi, -1)
+			if hi == nil {
+				b = -1
+			}
+		}
+	}
+	return int(a), int(b), int(st), err
+}
+
+// Slice implements value[lo:hi:step].
+func Slice(v, lo, hi, step any) (any, error) {
+	pick := func(n int) ([]int, error) {
+		a, b, st, err := sliceBounds(n, lo, hi, step)
+		if err != nil {
+			return nil, err
+		}
+		var idx []int
+		for i := a; (st > 0 && i < b) || (st < 0 && i > b); i += st {
+			if i >= 0 && i < n {
+				idx = append(idx, i)
+			}
+		}
+		return idx, nil
+	}
+	switch x := v.(type) {
+	case *List:
+		idx, err := pick(len(x.Items))
+		if err != nil {
+			return nil, err
+		}
+		out := make([]any, 0, len(idx))
+		for _, i := range idx {
+			out = append(out, x.Items[i])
+		}
+		return &List{Items: out, Tuple: x.Tuple}, nil
+	case string:
+		rs := []rune(x)
+		idx, err := pick(len(rs))
+		if err != nil {
+			return nil, err
+		}
+		var b strings.Builder
+		for _, i := range idx {
+			b.WriteRune(rs[i])
+		}
+		return b.String(), nil
+	}
+	return nil, errorf("TypeError", "'%s' object is not subscriptable", TypeName(v))
+}
+
+// Call invokes a callable value.
+func Call(fn any, args []any, kwargs map[string]any) (any, error) {
+	c, ok := fn.(Callable)
+	if !ok {
+		return nil, errorf("TypeError", "'%s' object is not callable", TypeName(fn))
+	}
+	return c(args, kwargs)
+}
