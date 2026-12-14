@@ -60,3 +60,13 @@ Runtime distribution provenance and packaging are also required for M8 and relea
 - [Task validation 49364644977](https://github.com/samautomateai/gorobot/actions/runs/49364644977): repository-security, Docker, Linux Task and Windows Task passed (4/4).
 - Routine push matrix correctly excludes macOS. macOS is retained on pull request review checkpoints, version tags and manual workflow dispatch.
 - This is evidence of a green **routine-push** policy, not three-platform milestone acceptance. A completed macOS validation on the reviewed commit or an accepted release candidate is still required. Existing queued jobs do not constitute a pass.
+
+## Deferred platform and runtime gates (iteration 62)
+
+**macOS is parked by project decision**, not passed or waived. Continue M0/M1 development and Linux/Windows checks. Before declaring three-platform acceptance or publishing a release, run both macOS workflows against the exact reviewed SHA-256 commit and record the results. Existing queued jobs are not evidence of success.
+
+**Runtime provenance scope:** `toolchains/runtimes.lock.json` currently lists six CPython 3.15 targets (Linux, Windows and Darwin; amd64 and arm64), all explicitly unresolved. These are future embedded-runtime distribution requirements for M8 and release packaging, **not prerequisites for the M1 reference harness**, which uses a pinned Python installation and Robot Framework reference dependency. Keep the runtime lock fail-closed, and do not invent sources, hashes or attestations. The M0 review must still verify that unresolved runtime metadata cannot be mistaken for an approved distributable.
+
+**Outstanding M0 foundation review:** verify that all intended source files are imported; confirm exact Go and GitHub Actions pins, licence, dependency-update policy, OpenSpec and Docker evidence; and attach the relevant CI run IDs. Do not mark these complete based on the green reduced matrix alone.
+
+**M1 acceptance scope:** passing parser differential fixtures and the candidate adapter's test doubles does not certify native Robot Framework execution. The machine-readable report must retain `nativeExecutionCertified: false`. Final M1 acceptance requires the exact-commit reference job, fixture inventory and evidence contract to pass, with any deferred platform validation recorded separately.
