@@ -61,11 +61,36 @@ class _BuiltInShim:
                          kwargs=[[k, encode(v)] for k, v in kwargs.items()])
 
 
+def _patch_real_robot():
+    """Use an installed Robot Framework for its utilities, but route logging
+    and BuiltIn access to the native GoRobot engine."""
+    import robot.libraries.BuiltIn as builtin_module
+    from robot.output import librarylogger
+
+    builtin_module.BuiltIn = _BuiltInShim
+
+    def write(msg, level="INFO", html=False):
+        _log(msg, "INFO" if level.upper() == "HTML" else level, html or level.upper() == "HTML")
+
+    librarylogger.write = write
+    for lvl in ("trace", "debug", "info", "warn", "error"):
+        setattr(librarylogger, lvl, (lambda L: lambda msg, html=False, also_console=False: _log(msg, L.upper(), html))(lvl))
+    librarylogger.console = lambda msg, newline=True, stream="stdout": sys.stderr.write(str(msg) + ("\n" if newline else ""))
+    import robot.api.logger as api_logger
+    for name in ("write", "trace", "debug", "info", "warn", "error", "console"):
+        setattr(api_logger, name, getattr(librarylogger, name))
+
+
 def _install_shim():
     if "robot" in sys.modules:
         return
-    if os.environ.get("GOROBOT_USE_REAL_ROBOT") and importlib.util.find_spec("robot") is not None:
-        return
+    if not os.environ.get("GOROBOT_ROBOT_SHIM") and importlib.util.find_spec("robot") is not None:
+        try:
+            _patch_real_robot()
+            return
+        except Exception:  # fall back to the minimal shim if the installed RF is unusable
+            for name in [m for m in sys.modules if m == "robot" or m.startswith("robot.")]:
+                del sys.modules[name]
     robot = types.ModuleType("robot")
     api = types.ModuleType("robot.api")
     deco = types.ModuleType("robot.api.deco")
@@ -432,7 +457,7 @@ def _dispatch(request):
     try:
         method = request["method"]
         if method == "import":
-            lib = _import(request["name"], (request.get("args") or []), request.get("paths", []))
+            lib = _import(request["name"], (request.get("args") or []), (request.get("paths") or []))
             handle = str(len(libraries) + 1)
             libraries[handle] = lib
             response["result"] = {"handle": handle, "keywords": _keywords(lib),

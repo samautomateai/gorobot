@@ -189,3 +189,39 @@ func TestVariables(t *testing.T) {
 		t.Log("yaml list accepted or PyYAML missing")
 	}
 }
+
+func TestRealRobotIsPatched(t *testing.T) {
+	if Executable() == "" {
+		t.Skip("no Python interpreter")
+	}
+	fake := t.TempDir()
+	files := map[string]string{
+		"robot/__init__.py":             "",
+		"robot/libraries/__init__.py":   "",
+		"robot/libraries/BuiltIn.py":    "class BuiltIn:\n    pass\n",
+		"robot/output/__init__.py":      "",
+		"robot/output/librarylogger.py": "def write(msg, level='INFO', html=False):\n    raise RuntimeError('not running')\n",
+		"robot/api/__init__.py":         "from robot.api import logger\n",
+		"robot/api/logger.py":           "def info(msg, html=False, also_console=False):\n    raise RuntimeError('not running')\n",
+	}
+	for name, content := range files {
+		p := filepath.Join(fake, name)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(content), 0o600)
+	}
+	t.Setenv("PYTHONPATH", fake)
+	p := provider(t)
+	lib := filepath.Join(t.TempDir(), "UsesReal.py")
+	os.WriteFile(lib, []byte("from robot.api import logger\nfrom robot.libraries.BuiltIn import BuiltIn\ndef go():\n    logger.info('patched')\n    return BuiltIn().run_keyword('X')\n"), 0o600)
+	handle, _, err := p.Import(lib, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, logs, err := p.Call(handle, "go", nil, nil, func(name string, args []any, kwargs [][2]any) (any, error) { return "cb:" + name, nil })
+	if err != nil || v != "cb:X" || len(logs) != 1 || logs[0].Message != "patched" {
+		if f, ok := err.(*Failure); ok {
+			t.Log(f.Traceback)
+		}
+		t.Fatalf("real robot not patched: %v %v %v", v, logs, err)
+	}
+}
