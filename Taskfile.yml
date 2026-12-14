@@ -39,3 +39,6 @@ tasks:
     cmds:
       - task: coverage
       - go run ./cmd/gorobot-quality coverage.out
+  license:
+    cmds:
+      - go run ./cmd/gorobot-license

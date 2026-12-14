@@ -30,6 +30,7 @@ jobs:
       - run: task --version
       - run: task --list-all
       - run: task check
+      - run: task license
       - run: task generate-check
       - run: task runtime-check
       - run: task coverage:check

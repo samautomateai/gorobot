@@ -6,6 +6,7 @@ COPY . .
 RUN go vet ./... && go test ./...
 RUN CGO_ENABLED=0 go build -trimpath -o /out/gorobot ./cmd/gorobot
 FROM scratch
+COPY LICENSE /LICENSE
 COPY --from=build /out/gorobot /gorobot
 USER 65532:65532
 ENTRYPOINT ["/gorobot"]
