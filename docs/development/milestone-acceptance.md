@@ -53,3 +53,10 @@ Runtime distribution provenance and packaging are also required for M8 and relea
 - [Task validation 49360189951](https://github.com/samautomateai/gorobot/actions/runs/49360189951): Docker and Linux Task passed; Linux Task independently reported the same coverage figures. Windows Task and repository-security were running, macOS Task queued at review.
 - Generated HTML ledger consistency passed on Linux and Windows CI after the iteration 56 regeneration fix.
 - No cross-platform closure or release approval is claimed while outstanding jobs, runtime provenance and source-import acceptance remain unresolved.
+
+## CI scheduling verification at commit e753d7c3 (iteration 61)
+
+- [CI run 49364645119](https://github.com/samautomateai/gorobot/actions/runs/49364645119): reference, generated, Linux Go and Windows Go passed (4/4).
+- [Task validation 49364644977](https://github.com/samautomateai/gorobot/actions/runs/49364644977): repository-security, Docker, Linux Task and Windows Task passed (4/4).
+- Routine push matrix correctly excludes macOS. macOS is retained on pull request review checkpoints, version tags and manual workflow dispatch.
+- This is evidence of a green **routine-push** policy, not three-platform milestone acceptance. A completed macOS validation on the reviewed commit or an accepted release candidate is still required. Existing queued jobs do not constitute a pass.
