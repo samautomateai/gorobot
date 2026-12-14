@@ -152,17 +152,19 @@ func (s ArgSpec) accepts(name string) bool {
 	if s.KwArgs != "" {
 		return true
 	}
-	for _, p := range s.Positional {
-		if p == name {
-			return true
+	return s.argName(name) != ""
+}
+
+// argName maps a call-site argument name to the declared (possibly typed) name.
+func (s ArgSpec) argName(name string) string {
+	for _, list := range [][]string{s.Positional, s.NamedOnly} {
+		for _, p := range list {
+			if base, _ := splitTyped(p); base == name || p == name {
+				return p
+			}
 		}
 	}
-	for _, p := range s.NamedOnly {
-		if p == name {
-			return true
-		}
-	}
-	return false
+	return ""
 }
 
 // splitNamed detects name=value in a string argument.
@@ -239,6 +241,9 @@ func bind(name string, s ArgSpec, items []argItem) (*Bound, error) {
 	var namedOrder []string
 	for _, it := range items {
 		if it.named {
+			if declared := s.argName(it.name); declared != "" {
+				it.name = declared
+			}
 			if _, dup := named[it.name]; dup {
 				return nil, &ExecError{Message: fmt.Sprintf("Keyword '%s' got multiple values for argument '%s'.", name, it.name)}
 			}

@@ -907,6 +907,18 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 	for i, name := range k.embedVars {
 		r.scopes.SetLocal(name, embedVals[i])
 	}
+	setArg := func(p string, v any) error {
+		name, typ := splitTyped(p)
+		if typ != "" {
+			converted, err := convertTyped(v, typ)
+			if err != nil {
+				return failf("ValueError: Argument '%s' got value '%s' that cannot be converted to %s.", name, pyexpr.Str(v), typeDisplay(typ))
+			}
+			v = converted
+		}
+		r.scopes.SetLocal(name, v)
+		return nil
+	}
 	for _, p := range spec.Positional {
 		v, ok := b.Values[p]
 		if !ok {
@@ -916,7 +928,9 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 			}
 			v = dv
 		}
-		r.scopes.SetLocal(p, v)
+		if err := setArg(p, v); err != nil {
+			return nil, err
+		}
 	}
 	if spec.VarArgs != "" {
 		r.scopes.SetLocal(spec.VarArgs, pyexpr.NewList(b.VarArgs...))
@@ -930,7 +944,9 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 			}
 			v = dv
 		}
-		r.scopes.SetLocal(p, v)
+		if err := setArg(p, v); err != nil {
+			return nil, err
+		}
 	}
 	if spec.KwArgs != "" {
 		r.scopes.SetLocal(spec.KwArgs, b.KwArgs)
@@ -1167,6 +1183,13 @@ func (r *Runner) assignOne(target string, value any) error {
 	name, err := r.res.ReplaceString(m.Base)
 	if err != nil {
 		return err
+	}
+	if base, typ := splitTyped(name); typ != "" {
+		converted, cerr := convertTyped(value, typ)
+		if cerr != nil {
+			return failf("Setting variable '%s' failed: %s", target, cerr.Error())
+		}
+		name, value = base, converted
 	}
 	switch m.Identifier {
 	case '@':
@@ -1405,6 +1428,13 @@ func (r *Runner) runVar(st Step) error {
 	base, err := r.res.ReplaceString(name[2 : len(name)-1])
 	if err != nil {
 		return r.finish(res, err)
+	}
+	if b, typ := splitTyped(base); typ != "" {
+		converted, cerr := convertTyped(value, typ)
+		if cerr != nil {
+			return r.finish(res, failf("Setting variable '%s' failed: %s", name, cerr.Error()))
+		}
+		base, value = b, converted
 	}
 	switch scope {
 	case "LOCAL":

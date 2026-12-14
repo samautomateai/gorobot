@@ -26,11 +26,25 @@ type Instruction struct {
 	Arguments   []string `json:"arguments"`
 	Assignments []string `json:"assignments,omitempty"`
 	Line        int      `json:"line"`
+	// RowBreaks lists argument indexes that start a new physical row
+	// (continuation lines); documentation joins such rows with newlines.
+	RowBreaks []int `json:"-"`
 }
 
 func statementCells(st Statement) []string {
+	values, _ := statementCellsRows(st)
+	return values
+}
+
+// statementCellsRows returns cell values and the value indexes where each
+// continuation row starts.
+func statementCellsRows(st Statement) ([]string, []int) {
 	var values []string
+	var breaks []int
 	for i, row := range st.Rows {
+		if i > 0 {
+			breaks = append(breaks, len(values))
+		}
 		cells := row.Cells
 		if i > 0 {
 			for len(cells) > 0 && cells[0].Text == "" {
@@ -47,7 +61,7 @@ func statementCells(st Statement) []string {
 			values = append(values, c.Text)
 		}
 	}
-	return values
+	return values, breaks
 }
 
 func assignment(s string) bool {
@@ -94,7 +108,8 @@ func BuildModel(doc Document) (Model, error) {
 	for _, section := range doc.Sections {
 		var current *Definition
 		for _, st := range section.Statements {
-			cells := statementCells(st)
+			cells, breaks := statementCellsRows(st)
+			total := len(cells)
 			if len(cells) == 0 {
 				continue
 			}
@@ -109,6 +124,7 @@ func BuildModel(doc Document) (Model, error) {
 				if err != nil {
 					return m, err
 				}
+				item.RowBreaks = shiftBreaks(breaks, 1)
 				if kind == "setting" {
 					m.Settings = append(m.Settings, item)
 				} else {
@@ -142,10 +158,12 @@ func BuildModel(doc Document) (Model, error) {
 				if current == nil {
 					return m, fmt.Errorf("line %d: body without declaration", line)
 				}
+				dropped := total - len(cells)
 				item, err := instruction(cells, line, "call")
 				if err != nil {
 					return m, err
 				}
+				item.RowBreaks = shiftBreaks(breaks, dropped+len(item.Assignments)+1)
 				current.Body = append(current.Body, item)
 			}
 		}
@@ -160,4 +178,14 @@ func BuildModel(doc Document) (Model, error) {
 		}
 	}
 	return m, nil
+}
+
+func shiftBreaks(breaks []int, by int) []int {
+	var out []int
+	for _, b := range breaks {
+		if b-by > 0 {
+			out = append(out, b-by)
+		}
+	}
+	return out
 }

@@ -427,7 +427,7 @@ func applySettings(s *Suite, settings []syntax.Instruction, kind string) {
 		args := in.Arguments
 		switch normSetting(in.Name) {
 		case "documentation":
-			s.Doc = strings.Join(args, " ")
+			s.Doc = joinDoc(args, in.RowBreaks)
 			s.Resource.Doc = s.Doc
 		case "metadata":
 			if len(args) > 0 {
@@ -495,7 +495,7 @@ func buildTest(def syntax.Definition) *Test {
 		}
 		switch settingName(in) {
 		case "documentation":
-			t.Doc = strings.Join(in.Arguments, " ")
+			t.Doc = joinDoc(in.Arguments, in.RowBreaks)
 		case "tags":
 			t.Tags = append(t.Tags, in.Arguments...)
 			if t.Tags == nil {
@@ -535,7 +535,7 @@ func buildKeyword(def syntax.Definition, source, owner string) *UserKeyword {
 		}
 		switch settingName(in) {
 		case "documentation":
-			k.Doc = strings.Join(in.Arguments, " ")
+			k.Doc = joinDoc(in.Arguments, in.RowBreaks)
 		case "arguments":
 			k.Args = append(k.Args, in.Arguments...)
 		case "tags":
@@ -696,3 +696,27 @@ func inlineIf(in syntax.Instruction) Step {
 
 // IsAssignTarget reports whether s is an assignment target.
 func IsAssignTarget(s string) bool { return variables.IsAssign(s, true) }
+
+// joinDoc joins documentation cells with spaces and rows with newlines.
+func joinDoc(args []string, breaks []int) string {
+	var b strings.Builder
+	next := 0
+	for i, a := range args {
+		if i > 0 {
+			if next < len(breaks) && breaks[next] == i {
+				prev := args[i-1]
+				if !strings.HasSuffix(prev, "\\n") {
+					b.WriteString("\n")
+				}
+				next++
+			} else {
+				b.WriteString(" ")
+			}
+		}
+		for next < len(breaks) && breaks[next] < i {
+			next++
+		}
+		b.WriteString(a)
+	}
+	return b.String()
+}
