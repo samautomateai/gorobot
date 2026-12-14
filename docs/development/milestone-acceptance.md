@@ -77,3 +77,14 @@ Runtime distribution provenance and packaging are also required for M8 and relea
 - [Task run 49370420017](https://github.com/samautomateai/gorobot/actions/runs/49370420017): Docker and Linux Task passed when reviewed; Windows Task and repository-security were still in progress. Do not infer their final status from this record.
 - Repository pin inventory reviewed: `go.mod` declares Go 1.27.5; `compatibility/requirements.txt` pins Robot Framework 7.5.1 with SHA-256; `renovate.json` disables automerge and requests digest pinning for GitHub Actions and Docker. The Dockerfile pins its Go builder image by digest. These are **configuration observations**, not proof of upstream artefact provenance.
 - M1 provisional Linux/Windows validation is supported by this exact-commit CI run. **Formal M0/M1 closure remains blocked** by remaining foundation/source-import and provenance review, completion of outstanding Task jobs, and the parked macOS acceptance gate.
+
+## Iteration 66: fully green routine-matrix checkpoint
+
+Exact commit: `81634f01fe6ed79bb660f205a3f7bb39503024cf06ff66edebd956ef4250aaf7`.
+
+- [CI 49370887449](https://github.com/samautomateai/gorobot/actions/runs/49370887449): **4/4 success** — reference, generated, Linux Go, Windows Go.
+- [Task validation 49370887288](https://github.com/samautomateai/gorobot/actions/runs/49370887288): **4/4 success** — repository-security, Docker, Linux Task, Windows Task.
+- This supersedes the *in-progress* observation for the previous checkpoint; it does not retrospectively assert those earlier jobs succeeded.
+- **Provisional acceptance recommendation:** M1 compatibility harness passes its declared fixture/reference scope on Linux and Windows at this exact commit. Do not mark M1 formally complete while macOS is parked or describe the adapter's test doubles as native Robot execution.
+- **M0 not yet accepted:** verify source-import completeness and upstream toolchain/action provenance before sign-off. Runtime lock entries for future CPython distribution remain unresolved and must remain visibly blocked for packaging.
+- A later commit requires its own CI evidence; this checkpoint is not automatically transferable to newer code.
