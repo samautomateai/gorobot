@@ -133,6 +133,7 @@
     "Iteration 4: HTML reporting migration; generator and consistency gate added. CI verification pending. Full archive import remains outstanding.",
     "Iteration 5: add report generator regression tests, RF reference smoke, control and variable fixtures, reference runner and CI job. Build 4 started on Linux, Windows and macOS; outcomes pending. Native compatibility remains uncertified.",
     "Iteration 6: add generation manifest, native generation command, read-only CI consistency gate and manual regeneration patch workflow. Runtime and Python/TypeScript locks remain unresolved. CI verification pending.",
-    "Iteration 7: CI build 7 failed during checkout with remote ref not found (exit 128). User confirmed SHA-256 repository. Replace default checkout with explicit SHA-256 initialisation and exact event commit verification. Public Git transport compatibility remains unverified."
+    "Iteration 7: CI build 7 failed during checkout with remote ref not found (exit 128). User confirmed SHA-256 repository. Replace default checkout with explicit SHA-256 initialisation and exact event commit verification. Public Git transport compatibility remains unverified.",
+    "Iteration 8: build 9 passed all five jobs. SHA-256 checkout, Go build, vet, race tests, reference fixtures and generation consistency verified. Add runtime manifest and local artifact digest verification. Runtime resolution and release integration remain outstanding."
   ]
 }
