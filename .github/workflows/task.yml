@@ -95,7 +95,8 @@ jobs:
         run: |
           set -euo pipefail
           task docker:resolve | tee "$RUNNER_TEMP/docker-base.txt"
-          grep -E '^Digest:[[:space:]]+sha256:[a-f0-9]{64}
+          grep -E '^Digest:[[:space:]]+sha256:[a-f0-9]{64}$' "$RUNNER_TEMP/docker-base.txt"
+          python3 engineering/check_docker_digest.py Dockerfile "$RUNNER_TEMP/docker-base.txt"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
