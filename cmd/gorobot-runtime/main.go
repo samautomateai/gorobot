@@ -14,8 +14,12 @@ func run(args []string) error {
 	digest := flags.String("sha256", "", "trusted expected SHA-256")
 	manifest := flags.String("manifest", "", "runtime manifest to validate")
 	release := flags.Bool("release", false, "require resolved manifest metadata")
-	if err := flags.Parse(args); err != nil { return err }
-	if flags.NArg() != 0 { return fmt.Errorf("unexpected positional arguments") }
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected positional arguments")
+	}
 	if *manifest != "" {
 		if *path != "" || *digest != "" {
 			return fmt.Errorf("manifest and artifact modes are exclusive")

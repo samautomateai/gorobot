@@ -15,18 +15,20 @@ type task struct {
 }
 
 func run(check bool) error {
- return generate("engineering/data/generation.json", check, execute, gitStatus)
+	return generate("engineering/data/generation.json", check, execute, gitStatus)
 }
 
 func execute(args []string) error {
- cmd := exec.Command(args[0], args[1:]...)
- cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
- return cmd.Run()
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd.Run()
 }
 
-func gitStatus() ([]byte,error) { return exec.Command("git", "status", "--porcelain", "--untracked-files=all").Output() }
+func gitStatus() ([]byte, error) {
+	return exec.Command("git", "status", "--porcelain", "--untracked-files=all").Output()
+}
 
-func generate(path string, check bool, execute func([]string) error, status func() ([]byte,error)) error {
+func generate(path string, check bool, execute func([]string) error, status func() ([]byte, error)) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err
