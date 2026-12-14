@@ -32,6 +32,9 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
+      - name: Add Go-installed tools to PATH
+        shell: bash
+        run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Install pinned Task
         run: go install github.com/go-task/task/v3/cmd/task@v3.45.4
       - run: task --version

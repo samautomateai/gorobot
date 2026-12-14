@@ -71,7 +71,7 @@ class FoundationInventoryTests(unittest.TestCase):
             root = Path(directory)
             (root / "engineering/data").mkdir(parents=True)
             (root / SOURCE_MANIFEST).write_text(json.dumps({"schema": 1, "files": {"internal/example.go": "not-a-hash"}}), encoding="utf-8")
-            self.assertIn("invalid entry", verify_import_manifest(root, {SOURCE_MANIFEST})[0])
+            self.assertTrue(any("invalid entry" in problem for problem in verify_import_manifest(root, {SOURCE_MANIFEST})))
 
     def test_manifest_requires_completeness_and_provenance(self):
         import json
