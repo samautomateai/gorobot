@@ -36,13 +36,31 @@ def check(root: Path, tracked: set[str]) -> list[str]:
     for name in REQUIRED:
         if name not in tracked:
             problems.append(f"not tracked: {name}")
+        elif (root / name).is_symlink():
+            problems.append(f"symlink required file: {name}")
         elif not (root / name).is_file():
             problems.append(f"missing working-tree file: {name}")
         elif (root / name).stat().st_size == 0:
             problems.append(f"empty required file: {name}")
     for prefix in SOURCE_PREFIXES:
-        if not any(name.startswith(prefix) and name.endswith((".go", ".py")) for name in tracked):
+        sources = sorted(name for name in tracked
+                         if name.startswith(prefix) and name.endswith((".go", ".py")))
+        if not sources:
             problems.append(f"no tracked Go/Python source: {prefix}")
+        for name in sources:
+            path = root / name
+            if path.is_symlink():
+                problems.append(f"symlink source file: {name}")
+            elif not path.is_file():
+                problems.append(f"missing tracked source file: {name}")
+            elif path.stat().st_size == 0:
+                problems.append(f"empty tracked source file: {name}")
+    folded = {}
+    for name in sorted(tracked):
+        key = name.casefold()
+        if key in folded and folded[key] != name:
+            problems.append(f"case-insensitive path collision: {folded[key]} / {name}")
+        folded[key] = name
     return problems
 
 
