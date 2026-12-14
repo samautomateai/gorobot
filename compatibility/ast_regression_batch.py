@@ -6,11 +6,12 @@ an unsupported or failed native parse as an AST match.
 """
 import argparse
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 from parser_reference import compare
-from regression_batch import atomic_json, candidates, inventory_fingerprint
+from regression_batch import atomic_json, binary_fingerprint, candidates, inventory_fingerprint
 
 
 def run(manifest: dict, root: Path, binary: Path, limit: int = 0,
@@ -21,13 +22,16 @@ def run(manifest: dict, root: Path, binary: Path, limit: int = 0,
     if limit:
         fixtures = fixtures[:limit]
     fingerprint = inventory_fingerprint(manifest)
+    executable_fingerprint = binary_fingerprint(binary)
     prior = {}
     if previous is not None:
         if (previous.get("schema") != 1 or previous.get("revision") != manifest["revision"]
                 or previous.get("root") != str(root.resolve())
-                or previous.get("inventoryFingerprint") != fingerprint):
+                or previous.get("inventoryFingerprint") != fingerprint
+                or previous.get("binaryFingerprint") != executable_fingerprint):
             raise ValueError("resume report does not match pinned inventory")
-        prior = {item["path"]: item for item in previous["results"]}
+        prior = {item["path"]: item for item in previous["results"]
+                 if item.get("matched") is True}
     results = []
     for name, path in fixtures:
         if name in prior:
@@ -36,14 +40,15 @@ def run(manifest: dict, root: Path, binary: Path, limit: int = 0,
         try:
             result = compare(path, binary)
             result["path"] = name
-        except (OSError, ValueError, TypeError, KeyError) as exc:
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
             result = {"path": name, "matched": False, "error": str(exc)}
         results.append(result)
     matched = sum(item["matched"] is True for item in results)
     return {"schema": 1, "referenceVersion": "7.5.1",
             "projection": "declarations-calls-blocks-v3",
             "revision": manifest["revision"], "root": str(root.resolve()),
-            "inventoryFingerprint": fingerprint, "selected": len(fixtures),
+            "inventoryFingerprint": fingerprint,
+            "binaryFingerprint": executable_fingerprint, "selected": len(fixtures),
             "matched": matched, "mismatched": len(results) - matched,
             "astParityCertified": False, "nativeExecutionCertified": False,
             "results": results}

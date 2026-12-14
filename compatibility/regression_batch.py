@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from collections import Counter
@@ -49,6 +50,15 @@ def candidates(manifest: dict, root: Path) -> list[tuple[str, Path]]:
     return sorted(selected)
 
 
+def binary_fingerprint(executable: Path) -> str:
+    """Bind resumable evidence to the exact native executable bytes."""
+    digest = hashlib.sha256()
+    with executable.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def inventory_fingerprint(manifest: dict) -> str:
     """Bind resumed results to the full inventory, not only the Git revision."""
     data = json.dumps(manifest["files"], sort_keys=True, separators=(",", ":"))
@@ -58,6 +68,7 @@ def inventory_fingerprint(manifest: dict) -> str:
 def run_batch(manifest: dict, root: Path, executable: Path, limit: int = 0,
               previous: dict | None = None) -> dict:
     selected = candidates(manifest, root)
+    executable_fingerprint = binary_fingerprint(executable)
     if limit < 0:
         raise ValueError("limit must be non-negative")
     if limit:
@@ -67,9 +78,11 @@ def run_batch(manifest: dict, root: Path, executable: Path, limit: int = 0,
         if (previous.get("schema") != 1 or
                 previous.get("revision") != manifest["revision"] or
                 previous.get("root") != str(root.resolve()) or
-                previous.get("inventoryFingerprint") != inventory_fingerprint(manifest)):
+                previous.get("inventoryFingerprint") != inventory_fingerprint(manifest) or
+                previous.get("binaryFingerprint") != executable_fingerprint):
             raise ValueError("resume report does not match checkout and revision")
-        prior = {item["path"]: item for item in previous["results"]}
+        prior = {item["path"]: item for item in previous["results"]
+                 if item.get("diagnosticParity") is True}
     results = []
     for name, path in selected:
         if name in prior:
@@ -78,13 +91,14 @@ def run_batch(manifest: dict, root: Path, executable: Path, limit: int = 0,
         try:
             outcome = compare(path, executable)
             outcome["path"] = name
-        except (OSError, ValueError, TimeoutError) as exc:
+        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError) as exc:
             outcome = {"path": name, "diagnosticParity": False,
                        "infrastructureError": str(exc), "nativeExecutionCertified": False}
         results.append(outcome)
     counts = Counter("match" if item["diagnosticParity"] else "mismatch" for item in results)
     return {"schema": 1, "revision": manifest["revision"],
             "inventoryFingerprint": inventory_fingerprint(manifest),
+            "binaryFingerprint": executable_fingerprint,
             "root": str(root.resolve()), "selected": len(selected),
             "matched": counts["match"], "mismatched": counts["mismatch"],
             "nativeExecutionCertified": False, "astParityCertified": False,
