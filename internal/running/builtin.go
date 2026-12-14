@@ -577,9 +577,27 @@ func newBuiltIn() *Library {
 			}
 			return nil, nil
 		}),
-		kw("Log Many", "*messages", "Logs the given messages as separate entries using the INFO level.", func(r *Runner, a *Bound) (any, error) {
-			for _, m := range a.VarArgs {
-				r.Log("INFO", pyexpr.Str(m), false)
+		lazy("Log Many", "Logs the given messages as separate entries using the INFO level.", func(r *Runner, raw []string) (any, error) {
+			for _, m := range raw {
+				if vm, ok := variables.Search(m, 0); ok && vm.Start == 0 && vm.End == len(m) && vm.Identifier == '&' && len(vm.Items) == 0 {
+					v, err := r.res.Resolve(vm)
+					if err != nil {
+						return nil, err
+					}
+					d := v.(*pyexpr.Dict)
+					for _, k := range d.Keys() {
+						val, _ := d.Get(k)
+						r.Log("INFO", pyexpr.Str(k)+"="+pyexpr.Str(val), false)
+					}
+					continue
+				}
+				vals, err := r.res.ReplaceList([]string{m})
+				if err != nil {
+					return nil, err
+				}
+				for _, v := range vals {
+					r.Log("INFO", pyexpr.Str(v), false)
+				}
 			}
 			return nil, nil
 		}),
@@ -1303,7 +1321,7 @@ func newBuiltIn() *Library {
 			r.Log("INFO", "Removed tag"+plural1(len(a.VarArgs))+" "+seq2str(a.VarArgs)+".", false)
 			return nil, nil
 		}),
-		kw("Set Test Message", "message, append=False, separator= ", "Sets message for the current test case.", func(r *Runner, a *Bound) (any, error) {
+		kw("Set Test Message", "message, append=False, separator=' '", "Sets message for the current test case.", func(r *Runner, a *Bound) (any, error) {
 			if r.testMessage == nil || r.test == nil {
 				return nil, failf("'Set Test Message' keyword cannot be used in suite setup or teardown.")
 			}
@@ -1315,7 +1333,7 @@ func newBuiltIn() *Library {
 			r.Log("INFO", "Set test message to:\n"+msg, false)
 			return nil, nil
 		}),
-		kw("Set Test Documentation", "doc, append=False, separator= ", "Sets documentation for the current test case.", func(r *Runner, a *Bound) (any, error) {
+		kw("Set Test Documentation", "doc, append=False, separator=' '", "Sets documentation for the current test case.", func(r *Runner, a *Bound) (any, error) {
 			if r.test == nil {
 				return nil, failf("'Set Test Documentation' keyword cannot be used in suite setup or teardown.")
 			}
@@ -1327,7 +1345,7 @@ func newBuiltIn() *Library {
 			r.scopes.SetTest("TEST DOCUMENTATION", doc)
 			return nil, nil
 		}),
-		kw("Set Suite Documentation", "doc, append=False, top=False, separator= ", "Sets documentation for the current test suite.", func(r *Runner, a *Bound) (any, error) {
+		kw("Set Suite Documentation", "doc, append=False, top=False, separator=' '", "Sets documentation for the current test suite.", func(r *Runner, a *Bound) (any, error) {
 			s := r.suite
 			if a.Bool("top") {
 				for s.Parent != nil {
@@ -1342,7 +1360,7 @@ func newBuiltIn() *Library {
 			r.scopes.SetSuite("SUITE DOCUMENTATION", doc)
 			return nil, nil
 		}),
-		kw("Set Suite Metadata", "name, value, append=False, top=False, separator= ", "Sets metadata for the current test suite.", func(r *Runner, a *Bound) (any, error) {
+		kw("Set Suite Metadata", "name, value, append=False, top=False, separator=' '", "Sets metadata for the current test suite.", func(r *Runner, a *Bound) (any, error) {
 			s := r.suite
 			if a.Bool("top") {
 				for s.Parent != nil {

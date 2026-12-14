@@ -58,8 +58,9 @@ func libDefault(def string) any {
 		return true
 	case "False":
 		return false
-	case "''", `""`:
-		return ""
+	}
+	if len(def) >= 2 && (def[0] == '\'' && def[len(def)-1] == '\'' || def[0] == '"' && def[len(def)-1] == '"') {
+		return def[1 : len(def)-1]
 	}
 	if n, err := strconv.ParseInt(def, 10, 64); err == nil {
 		return n

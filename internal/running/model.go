@@ -224,7 +224,25 @@ func Build(paths []string, opts BuildOptions) (*Suite, error) {
 		setRPA(root, *opts.RPA)
 	}
 	assignIDs(root, "s1")
+	inherit(root)
 	return root, nil
+}
+
+// inherit propagates initialization-file test defaults to child suites.
+func inherit(s *Suite) {
+	for _, c := range s.Suites {
+		c.TestTags = append(append([]string{}, s.TestTags...), c.TestTags...)
+		if c.TestSetup == nil {
+			c.TestSetup = s.TestSetup
+		}
+		if c.TestTeardown == nil {
+			c.TestTeardown = s.TestTeardown
+		}
+		if c.TestTimeout == "" {
+			c.TestTimeout = s.TestTimeout
+		}
+		inherit(c)
+	}
 }
 
 func setRPA(s *Suite, rpa bool) {
@@ -269,16 +287,19 @@ func buildPath(path string, opts BuildOptions, top bool) (*Suite, error) {
 	sort.Slice(entries, func(i, j int) bool { return strings.ToLower(entries[i].Name()) < strings.ToLower(entries[j].Name()) })
 	for _, e := range entries {
 		name := e.Name()
+		if !e.IsDir() && strings.HasPrefix(strings.ToLower(name), "__init__.") && (hasExt(name, opts.Extensions) || strings.EqualFold(filepath.Ext(name), ".robot")) {
+			if err := applyInit(suite, filepath.Join(abs, name)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, e := range entries {
+		name := e.Name()
 		full := filepath.Join(abs, name)
 		if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") && !strings.HasPrefix(strings.ToLower(name), "__init__.") {
 			continue
 		}
 		if !e.IsDir() && strings.HasPrefix(strings.ToLower(name), "__init__.") {
-			if hasExt(name, opts.Extensions) || strings.EqualFold(filepath.Ext(name), ".robot") {
-				if err := applyInit(suite, full); err != nil {
-					return nil, err
-				}
-			}
 			continue
 		}
 		if e.IsDir() {

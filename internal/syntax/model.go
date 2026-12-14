@@ -52,6 +52,14 @@ func statementCells(st Statement) []string {
 
 func assignment(s string) bool {
 	s = strings.TrimSpace(strings.TrimSuffix(s, "="))
+	// Item assignment (${dict}[key] =) is allowed for scalar targets.
+	for s[0:min(len(s), 1)] == "$" && strings.HasSuffix(s, "]") {
+		i := strings.LastIndex(s, "[")
+		if i < 0 {
+			return false
+		}
+		s = s[:i]
+	}
 	return len(s) >= 3 && strings.Contains("$@&", s[:1]) && s[1] == '{' && strings.HasSuffix(s, "}")
 }
 
