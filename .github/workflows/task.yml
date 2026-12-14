@@ -112,3 +112,11 @@ jobs:
         if: success() || failure()
       - run: task ci:validate
         if: success() || failure()
+      - name: Install pinned workflow security auditor
+        if: success() || failure()
+        run: python3 -m pip install --user zizmor==1.16.3
+      - name: Audit workflow security
+        if: success() || failure()
+        run: |
+          export PATH="$(python3 -m site --user-base)/bin:$PATH"
+          task ci:audit

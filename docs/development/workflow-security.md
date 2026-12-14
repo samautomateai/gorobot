@@ -1,0 +1,3 @@
+# Workflow security audit
+
+Run `task ci:audit` with zizmor 1.16.3. The Linux repository-security job installs the exact provisional version and audits all workflow files offline, blocking medium or higher severity and confidence findings. No findings are suppressed. Offline mode does not verify remote action provenance or mutable tags against upstream metadata; immutable action references and Docker digest pinning remain separate mandatory acceptance requirements. Python package hashes and current stable version verification remain outstanding. The first run is expected to identify remediation work, not establish compliance automatically.

@@ -64,3 +64,6 @@ tasks:
   ci:validate:
     cmds:
       - actionlint
+  ci:audit:
+    cmds:
+      - zizmor --offline --min-severity medium --min-confidence medium .github/workflows
