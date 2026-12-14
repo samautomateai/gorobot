@@ -6,110 +6,150 @@ import (
 )
 
 type Model struct {
-	Settings []Instruction `json:"settings"`
+	Settings  []Instruction `json:"settings"`
 	Variables []Instruction `json:"variables"`
-	Tests []Definition `json:"tests"`
-	Keywords []Definition `json:"keywords"`
+	Tests     []Definition  `json:"tests"`
+	Keywords  []Definition  `json:"keywords"`
 }
 
 type Definition struct {
-	Name string `json:"name"`
-	Kind string `json:"kind"`
-	Line int `json:"line"`
+	Name string        `json:"name"`
+	Kind string        `json:"kind"`
+	Line int           `json:"line"`
 	Body []Instruction `json:"body"`
-	Tree []Node `json:"tree"`
+	Tree []Node        `json:"tree"`
 }
 
 type Instruction struct {
-	Kind string `json:"kind"`
-	Name string `json:"name"`
-	Arguments []string `json:"arguments"`
+	Kind        string   `json:"kind"`
+	Name        string   `json:"name"`
+	Arguments   []string `json:"arguments"`
 	Assignments []string `json:"assignments,omitempty"`
-	Line int `json:"line"`
+	Line        int      `json:"line"`
 }
 
 func statementCells(st Statement) []string {
 	var values []string
-	for i,row:=range st.Rows {
-		cells:=row.Cells
-		if i>0 {
-			for len(cells)>0 && cells[0].Text=="" {cells=cells[1:]}
-			if len(cells)>0 && cells[0].Text=="..." {cells=cells[1:]}
+	for i, row := range st.Rows {
+		cells := row.Cells
+		if i > 0 {
+			for len(cells) > 0 && cells[0].Text == "" {
+				cells = cells[1:]
+			}
+			if len(cells) > 0 && cells[0].Text == "..." {
+				cells = cells[1:]
+			}
 		}
-		for _,c:=range cells {
-			if strings.HasPrefix(c.Text,"#"){break}
-			values=append(values,c.Text)
+		for _, c := range cells {
+			if strings.HasPrefix(c.Text, "#") {
+				break
+			}
+			values = append(values, c.Text)
 		}
 	}
 	return values
 }
 
 func assignment(s string) bool {
-	s=strings.TrimSpace(strings.TrimSuffix(s,"="))
-	return len(s)>=3 && strings.Contains("$@&",s[:1]) && s[1]=='{' && strings.HasSuffix(s,"}")
+	s = strings.TrimSpace(strings.TrimSuffix(s, "="))
+	return len(s) >= 3 && strings.Contains("$@&", s[:1]) && s[1] == '{' && strings.HasSuffix(s, "}")
 }
 
-func instruction(cells []string,line int,kind string)(Instruction,error){
-	out:=Instruction{Kind:kind,Line:line}
-	if kind=="call"{
-		for len(cells)>0 && assignment(cells[0]) {
-			out.Assignments=append(out.Assignments,cells[0])
-			cells=cells[1:]
+func instruction(cells []string, line int, kind string) (Instruction, error) {
+	out := Instruction{Kind: kind, Line: line}
+	if kind == "call" {
+		for len(cells) > 0 && assignment(cells[0]) {
+			out.Assignments = append(out.Assignments, cells[0])
+			cells = cells[1:]
 		}
 	}
-	if len(cells)==0||cells[0]==""{return out,fmt.Errorf("line %d: missing instruction name",line)}
-	out.Name=cells[0]
-	out.Arguments=cells[1:]
-	if kind=="call" {
-		if strings.HasPrefix(out.Name,"[")&&strings.HasSuffix(out.Name,"]"){out.Kind="setting"}
+	if len(cells) == 0 || cells[0] == "" {
+		return out, fmt.Errorf("line %d: missing instruction name", line)
+	}
+	out.Name = cells[0]
+	out.Arguments = cells[1:]
+	if kind == "call" {
+		if strings.HasPrefix(out.Name, "[") && strings.HasSuffix(out.Name, "]") {
+			out.Kind = "setting"
+		}
 		switch out.Name {
-		case "IF","ELSE IF","ELSE","END","FOR","WHILE","TRY","EXCEPT","FINALLY","RETURN","BREAK","CONTINUE","VAR","GROUP":
-			out.Kind="control"
+		case "IF", "ELSE IF", "ELSE", "END", "FOR", "WHILE", "TRY", "EXCEPT", "FINALLY", "RETURN", "BREAK", "CONTINUE", "VAR", "GROUP":
+			out.Kind = "control"
 		}
 	}
-	return out,nil
+	return out, nil
 }
 
 // BuildModel classifies declarations and body rows without evaluating them.
-func BuildModel(doc Document)(Model,error){
+func BuildModel(doc Document) (Model, error) {
 	var m Model
-	for _,section:=range doc.Sections{
+	for _, section := range doc.Sections {
 		var current *Definition
-		for _,st:=range section.Statements{
-			cells:=statementCells(st)
-			if len(cells)==0{continue}
-			line:=st.Rows[0].Line
-			switch section.Kind{
-			case "settings","variables":
-				kind:="setting"
-				if section.Kind=="variables"{kind="variable"}
-				item,err:=instruction(cells,line,kind)
-				if err!=nil{return m,err}
-				if kind=="setting"{m.Settings=append(m.Settings,item)}else{m.Variables=append(m.Variables,item)}
-			case "tests","tasks","keywords":
-				if cells[0]!=""{
-					kind:="test"
-					if section.Kind=="tasks"{kind="task"}
-					if section.Kind=="keywords"{kind="keyword"}
-					def:=Definition{Name:cells[0],Kind:kind,Line:line}
-					if kind=="keyword"{m.Keywords=append(m.Keywords,def);current=&m.Keywords[len(m.Keywords)-1]}else{m.Tests=append(m.Tests,def);current=&m.Tests[len(m.Tests)-1]}
-					cells=cells[1:]
+		for _, st := range section.Statements {
+			cells := statementCells(st)
+			if len(cells) == 0 {
+				continue
+			}
+			line := st.Rows[0].Line
+			switch section.Kind {
+			case "settings", "variables":
+				kind := "setting"
+				if section.Kind == "variables" {
+					kind = "variable"
 				}
-				for len(cells)>0&&cells[0]==""{cells=cells[1:]}
-				if len(cells)==0{continue}
-				if current==nil{return m,fmt.Errorf("line %d: body without declaration",line)}
-				item,err:=instruction(cells,line,"call")
-				if err!=nil{return m,err}
-				current.Body=append(current.Body,item)
+				item, err := instruction(cells, line, kind)
+				if err != nil {
+					return m, err
+				}
+				if kind == "setting" {
+					m.Settings = append(m.Settings, item)
+				} else {
+					m.Variables = append(m.Variables, item)
+				}
+			case "tests", "tasks", "keywords":
+				if cells[0] != "" {
+					kind := "test"
+					if section.Kind == "tasks" {
+						kind = "task"
+					}
+					if section.Kind == "keywords" {
+						kind = "keyword"
+					}
+					def := Definition{Name: cells[0], Kind: kind, Line: line}
+					if kind == "keyword" {
+						m.Keywords = append(m.Keywords, def)
+						current = &m.Keywords[len(m.Keywords)-1]
+					} else {
+						m.Tests = append(m.Tests, def)
+						current = &m.Tests[len(m.Tests)-1]
+					}
+					cells = cells[1:]
+				}
+				for len(cells) > 0 && cells[0] == "" {
+					cells = cells[1:]
+				}
+				if len(cells) == 0 {
+					continue
+				}
+				if current == nil {
+					return m, fmt.Errorf("line %d: body without declaration", line)
+				}
+				item, err := instruction(cells, line, "call")
+				if err != nil {
+					return m, err
+				}
+				current.Body = append(current.Body, item)
 			}
 		}
 	}
-	for _,defs:=range [][]Definition{m.Tests,m.Keywords}{
-		for i:=range defs{
-			tree,err:=BuildTree(defs[i].Body)
-			if err!=nil{return m,err}
-			defs[i].Tree=tree
+	for _, defs := range [][]Definition{m.Tests, m.Keywords} {
+		for i := range defs {
+			tree, err := BuildTree(defs[i].Body)
+			if err != nil {
+				return m, err
+			}
+			defs[i].Tree = tree
 		}
 	}
-	return m,nil
+	return m, nil
 }

@@ -50,21 +50,34 @@ func TestDecode(t *testing.T) {
 }
 
 func TestManifestInvalidFields(t *testing.T) {
-	for _, tc := range []struct{name string; change func(*Manifest)}{
-		{"schema",func(m *Manifest){m.SchemaVersion=2}},
-		{"count",func(m *Manifest){m.Runtimes=m.Runtimes[:5]}},
-		{"name",func(m *Manifest){m.Runtimes[0].Name="other"}},
-		{"platform",func(m *Manifest){m.Runtimes[0].Platform="other"}},
-		{"architecture",func(m *Manifest){m.Runtimes[0].Arch="other"}},
-		{"status",func(m *Manifest){m.Runtimes[0].Status="other"}},
-		{"unresolved source",func(m *Manifest){m.Runtimes[0].Source="https://example.invalid"}},
-		{"digest",func(m *Manifest){r:= &m.Runtimes[0];r.Status="resolved";r.Version="3.15.3";r.Source="https://example.invalid";r.SHA256="bad"}},
+	for _, tc := range []struct {
+		name   string
+		change func(*Manifest)
+	}{
+		{"schema", func(m *Manifest) { m.SchemaVersion = 2 }},
+		{"count", func(m *Manifest) { m.Runtimes = m.Runtimes[:5] }},
+		{"name", func(m *Manifest) { m.Runtimes[0].Name = "other" }},
+		{"platform", func(m *Manifest) { m.Runtimes[0].Platform = "other" }},
+		{"architecture", func(m *Manifest) { m.Runtimes[0].Arch = "other" }},
+		{"status", func(m *Manifest) { m.Runtimes[0].Status = "other" }},
+		{"unresolved source", func(m *Manifest) { m.Runtimes[0].Source = "https://example.invalid" }},
+		{"digest", func(m *Manifest) {
+			r := &m.Runtimes[0]
+			r.Status = "resolved"
+			r.Version = "3.15.3"
+			r.Source = "https://example.invalid"
+			r.SHA256 = "bad"
+		}},
 	} {
-		t.Run(tc.name,func(t *testing.T){
-			m:=fixture()
+		t.Run(tc.name, func(t *testing.T) {
+			m := fixture()
 			tc.change(&m)
-			if err:=m.Validate(false);err==nil {t.Fatal("invalid manifest accepted")}
+			if err := m.Validate(false); err == nil {
+				t.Fatal("invalid manifest accepted")
+			}
 		})
 	}
-	if _,err:=Decode(strings.NewReader("{}"));err!=nil {t.Fatal(err)}
+	if _, err := Decode(strings.NewReader("{}")); err != nil {
+		t.Fatal(err)
+	}
 }

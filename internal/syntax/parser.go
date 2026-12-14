@@ -10,8 +10,8 @@ type Statement struct {
 }
 
 type Section struct {
-	Kind string
-	Header Row
+	Kind       string
+	Header     Row
 	Statements []Statement
 }
 
@@ -21,46 +21,72 @@ type Document struct {
 }
 
 func sectionKind(s string) string {
-	s=strings.TrimSpace(s)
-	if !strings.HasPrefix(s,"***") || !strings.HasSuffix(s,"***"){return ""}
-	switch strings.ToLower(strings.TrimSpace(strings.Trim(s,"*"))) {
-	case "settings","setting":return "settings"
-	case "variables","variable":return "variables"
-	case "test cases","test case":return "tests"
-	case "tasks","task":return "tasks"
-	case "keywords","keyword":return "keywords"
-	case "comments","comment":return "comments"
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "***") || !strings.HasSuffix(s, "***") {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(strings.Trim(s, "*"))) {
+	case "settings", "setting":
+		return "settings"
+	case "variables", "variable":
+		return "variables"
+	case "test cases", "test case":
+		return "tests"
+	case "tasks", "task":
+		return "tasks"
+	case "keywords", "keyword":
+		return "keywords"
+	case "comments", "comment":
+		return "comments"
 	}
 	return ""
 }
 
 // Parse builds a structural AST without executing or resolving keywords.
-func Parse(source string)(Document,error){
+func Parse(source string) (Document, error) {
 	var doc Document
-	rows,err:=Lex(source)
-	if err!=nil{return doc,err}
-	for _,row:=range rows{
-		cells:=row.Cells
-		if len(cells)==0{continue}
-		first:=strings.TrimSpace(cells[0].Text)
-		if kind:=sectionKind(first);kind!=""{
-			doc.Sections=append(doc.Sections,Section{Kind:kind,Header:row})
-			continue
-		}
-		if strings.HasPrefix(first,"***"){return doc,fmt.Errorf("line %d: unknown section",row.Line)}
-		if len(doc.Sections)==0{doc.Preamble=append(doc.Preamble,row);continue}
-		s:=&doc.Sections[len(doc.Sections)-1]
-		if s.Kind=="comments"{s.Statements=append(s.Statements,Statement{Rows:[]Row{row}});continue}
-		i:=0
-		for i<len(cells)&&strings.TrimSpace(cells[i].Text)==""{i++}
-		if i==len(cells)||strings.HasPrefix(cells[i].Text,"#"){continue}
-		if cells[i].Text=="..."{
-			if len(s.Statements)==0{return doc,fmt.Errorf("line %d: orphan continuation",row.Line)}
-			st:=&s.Statements[len(s.Statements)-1]
-			st.Rows=append(st.Rows,row)
-			continue
-		}
-		s.Statements=append(s.Statements,Statement{Rows:[]Row{row}})
+	rows, err := Lex(source)
+	if err != nil {
+		return doc, err
 	}
-	return doc,nil
+	for _, row := range rows {
+		cells := row.Cells
+		if len(cells) == 0 {
+			continue
+		}
+		first := strings.TrimSpace(cells[0].Text)
+		if kind := sectionKind(first); kind != "" {
+			doc.Sections = append(doc.Sections, Section{Kind: kind, Header: row})
+			continue
+		}
+		if strings.HasPrefix(first, "***") {
+			return doc, fmt.Errorf("line %d: unknown section", row.Line)
+		}
+		if len(doc.Sections) == 0 {
+			doc.Preamble = append(doc.Preamble, row)
+			continue
+		}
+		s := &doc.Sections[len(doc.Sections)-1]
+		if s.Kind == "comments" {
+			s.Statements = append(s.Statements, Statement{Rows: []Row{row}})
+			continue
+		}
+		i := 0
+		for i < len(cells) && strings.TrimSpace(cells[i].Text) == "" {
+			i++
+		}
+		if i == len(cells) || strings.HasPrefix(cells[i].Text, "#") {
+			continue
+		}
+		if cells[i].Text == "..." {
+			if len(s.Statements) == 0 {
+				return doc, fmt.Errorf("line %d: orphan continuation", row.Line)
+			}
+			st := &s.Statements[len(s.Statements)-1]
+			st.Rows = append(st.Rows, row)
+			continue
+		}
+		s.Statements = append(s.Statements, Statement{Rows: []Row{row}})
+	}
+	return doc, nil
 }

@@ -12,7 +12,11 @@ func BenchmarkParseModel(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		doc, err := Parse(source)
-		if err != nil { b.Fatal(err) }
-		if _, err := BuildModel(doc); err != nil { b.Fatal(err) }
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := BuildModel(doc); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
