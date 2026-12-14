@@ -27,3 +27,13 @@ func TestInvalidTree(t *testing.T) {
 		}
 	}
 }
+
+func TestInlineIfIsLeaf(t *testing.T) {
+	tree, err := BuildTree([]Instruction{
+		{Kind: "control", Name: "IF", Arguments: []string{"$x", "Log", "yes", "ELSE", "Log", "no"}, Line: 1},
+		{Kind: "control", Name: "IF", Arguments: []string{"$x", "Get"}, Assignments: []string{"${v}"}, Line: 2},
+	})
+	if err != nil || len(tree) != 2 || len(tree[0].Body) != 0 {
+		t.Fatalf("inline IF must be a leaf: %v %+v", err, tree)
+	}
+}

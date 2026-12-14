@@ -26,6 +26,11 @@ func BuildTree(instructions []Instruction) ([]Node, error) {
 		}
 		switch in.Name {
 		case "IF", "FOR", "WHILE", "TRY", "GROUP":
+			if in.Name == "IF" && (len(in.Arguments) > 1 || len(in.Assignments) > 0) {
+				// Inline IF: the whole construct lives on one logical row.
+				*top.body = append(*top.body, Node{Instruction: in})
+				continue
+			}
 			*top.body = append(*top.body, Node{Instruction: in})
 			n := &(*top.body)[len(*top.body)-1]
 			stack = append(stack, frame{node: n, body: &n.Body, last: in.Name})
