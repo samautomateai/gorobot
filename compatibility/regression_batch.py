@@ -4,6 +4,7 @@ Consumes the inventory manifest, executes fixture dependencies only, and writes
 an atomic, resumable report. This does not certify execution or AST parity.
 """
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -39,8 +40,19 @@ def candidates(manifest: dict, root: Path) -> list[tuple[str, Path]]:
         target = (base / relative).resolve(strict=True)
         if not target.is_relative_to(base) or not target.is_file():
             raise ValueError(f"fixture escapes checkout: {name}")
+        digest = entry.get("sha256")
+        if not isinstance(digest, str) or len(digest) != 64:
+            raise ValueError(f"missing SHA-256 fixture digest: {name}")
+        if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"fixture differs from inventory: {name}")
         selected.append((name, target))
     return sorted(selected)
+
+
+def inventory_fingerprint(manifest: dict) -> str:
+    """Bind resumed results to the full inventory, not only the Git revision."""
+    data = json.dumps(manifest["files"], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
 def run_batch(manifest: dict, root: Path, executable: Path, limit: int = 0,
@@ -54,7 +66,8 @@ def run_batch(manifest: dict, root: Path, executable: Path, limit: int = 0,
     if previous is not None:
         if (previous.get("schema") != 1 or
                 previous.get("revision") != manifest["revision"] or
-                previous.get("root") != str(root.resolve())):
+                previous.get("root") != str(root.resolve()) or
+                previous.get("inventoryFingerprint") != inventory_fingerprint(manifest)):
             raise ValueError("resume report does not match checkout and revision")
         prior = {item["path"]: item for item in previous["results"]}
     results = []
@@ -71,6 +84,7 @@ def run_batch(manifest: dict, root: Path, executable: Path, limit: int = 0,
         results.append(outcome)
     counts = Counter("match" if item["diagnosticParity"] else "mismatch" for item in results)
     return {"schema": 1, "revision": manifest["revision"],
+            "inventoryFingerprint": inventory_fingerprint(manifest),
             "root": str(root.resolve()), "selected": len(selected),
             "matched": counts["match"], "mismatched": counts["mismatch"],
             "nativeExecutionCertified": False, "astParityCertified": False,

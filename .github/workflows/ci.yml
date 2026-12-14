@@ -62,6 +62,12 @@ jobs:
           go-version-file: go.mod
       - run: go build -o "$RUNNER_TEMP/gorobot" ./cmd/gorobot
       - run: python compatibility/parser_reference.py --binary "$RUNNER_TEMP/gorobot"
+      - name: M2 differential diagnostic smoke gate
+        run: |
+          python compatibility/parser_differential.py \\
+            --gorobot "$RUNNER_TEMP/gorobot" \\
+            --output compatibility/results/m2-diagnostic-smoke.json \\
+            compatibility/fixtures/smoke.robot
       - name: Generate compatibility evidence report
         run: python compatibility/report.py
       - name: Verify machine-readable M1 evidence provenance

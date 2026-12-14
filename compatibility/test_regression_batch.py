@@ -1,4 +1,5 @@
 """Batch runner safety, classification, reporting and resume tests."""
+import hashlib
 import json
 import tempfile
 import unittest
@@ -23,6 +24,8 @@ class BatchTests(unittest.TestCase):
             {"path": "testdata/valid.robot", "classification": "fixture-dependency", "kind": "robot"},
             {"path": "testdata/vars.resource", "classification": "fixture-dependency", "kind": "resource"},
         ]}
+        for item in self.manifest["files"]:
+            item["sha256"] = hashlib.sha256((self.root / item["path"]).read_bytes()).hexdigest()
 
     def test_selects_only_fixture_dependencies(self):
         names = [name for name, _ in regression_batch.candidates(self.manifest, self.root)]
@@ -32,6 +35,16 @@ class BatchTests(unittest.TestCase):
         self.manifest["files"].append({"path": "../outside.robot", "kind": "robot",
                                        "classification": "fixture-dependency"})
         with self.assertRaises(ValueError):
+            regression_batch.candidates(self.manifest, self.root)
+
+    def test_rejects_modified_fixture(self):
+        (self.root / "testdata" / "valid.robot").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "differs from inventory"):
+            regression_batch.candidates(self.manifest, self.root)
+
+    def test_rejects_missing_hash(self):
+        del self.manifest["files"][1]["sha256"]
+        with self.assertRaisesRegex(ValueError, "missing SHA-256"):
             regression_batch.candidates(self.manifest, self.root)
 
     def test_rejects_duplicate_entries(self):
@@ -53,6 +66,13 @@ class BatchTests(unittest.TestCase):
             second = regression_batch.run_batch(self.manifest, self.root, Path("gorobot"), previous=first)
         self.assertEqual(call.call_count, 2)
         self.assertEqual(second["selected"], 2)
+
+    def test_resume_rejects_changed_inventory_same_revision(self):
+        with patch.object(regression_batch, "compare", return_value={"diagnosticParity": True}):
+            first = regression_batch.run_batch(self.manifest, self.root, Path("gorobot"), limit=1)
+        self.manifest["files"][1]["status"] = "changed"
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            regression_batch.run_batch(self.manifest, self.root, Path("gorobot"), previous=first)
 
     def test_resume_rejects_other_revision(self):
         with self.assertRaises(ValueError):

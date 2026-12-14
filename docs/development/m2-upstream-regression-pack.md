@@ -43,3 +43,9 @@ python3 compatibility/regression_batch.py --inventory build/upstream-inventory.j
 ```
 
 Exit 1 means at least one diagnostic mismatch; zero means only error-presence agreement for the selected files, **not** AST or runtime parity. The batch report records mismatches and explicitly sets both certification flags false. The `--limit` switch is useful for incremental investigation; a partial report is not complete upstream coverage.
+
+## Integrity and CI gate
+
+The batch runner now checks every selected fixture's SHA-256 against the inventory before comparison and binds resume reports to a fingerprint of the complete inventory. Modifying a fixture after inventory creation, or resuming against a changed manifest even at the same revision, fails closed. This prevents misleading reuse of earlier comparison results.
+
+The CI reference job now runs the M2 diagnostic probe against the repository's existing smoke fixture and uploads its JSON evidence. This is a narrow error-presence gate, not full upstream regression coverage or AST equivalence. Full upstream batch execution remains operator-driven until the official checkout and case expectations are integrated.
