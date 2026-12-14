@@ -88,3 +88,11 @@ Exact commit: `81634f01fe6ed79bb660f205a3f7bb39503024cf06ff66edebd956ef4250aaf7`
 - **Provisional acceptance recommendation:** M1 compatibility harness passes its declared fixture/reference scope on Linux and Windows at this exact commit. Do not mark M1 formally complete while macOS is parked or describe the adapter's test doubles as native Robot execution.
 - **M0 not yet accepted:** verify source-import completeness and upstream toolchain/action provenance before sign-off. Runtime lock entries for future CPython distribution remain unresolved and must remain visibly blocked for packaging.
 - A later commit requires its own CI evidence; this checkpoint is not automatically transferable to newer code.
+
+## Iteration 80: complete routine CI checkpoint
+
+- Exact SHA-256 commit: `1687594f268147b753bbe46f63f018eeda7870e31fc127402421f1d85b3fefd6`.
+- [CI run 49381396166](https://github.com/samautomateai/gorobot/actions/runs/49381396166): reference, generated, Linux Go and Windows Go **passed (4/4)**.
+- [Task validation 49381396335](https://github.com/samautomateai/gorobot/actions/runs/49381396335): repository-security, Linux Task, Windows Task and Docker **passed (4/4)**.
+- The Docker job now checks the registry-resolved Go builder manifest digest against the Dockerfile pin. Repository-security includes tracked-file integrity, optional source-baseline validation, workflow structure regression tests and existing security gates.
+- **Not milestone sign-off:** no authoritative original-source manifest is supplied; upstream compiler and action provenance is not independently attested; the six future embedded-runtime distributions remain unresolved; macOS is deliberately deferred until a review checkpoint. The compatibility harness does not certify native Robot suite execution.
