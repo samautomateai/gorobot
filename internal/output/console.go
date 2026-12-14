@@ -15,7 +15,10 @@ type Console struct {
 	Err    io.Writer
 	Width  int
 	Colors bool
-	depth  int
+	// Mode is verbose (default), dotted, quiet or none.
+	Mode  string
+	depth int
+	dots  int
 }
 
 // NewConsole creates a verbose console reporter.
@@ -67,6 +70,10 @@ func (c *Console) color(s, status string) string {
 
 // StartSuite prints a suite header.
 func (c *Console) StartSuite(s *running.Suite, r *running.SuiteResult) {
+	if c.Mode != "" && c.Mode != "verbose" {
+		c.depth++
+		return
+	}
 	if c.depth == 0 {
 		c.sep("=")
 	}
@@ -78,6 +85,14 @@ func (c *Console) StartSuite(s *running.Suite, r *running.SuiteResult) {
 // EndSuite prints suite status and statistics.
 func (c *Console) EndSuite(s *running.Suite, r *running.SuiteResult) {
 	c.depth--
+	if c.Mode != "" && c.Mode != "verbose" {
+		if c.depth == 0 && c.Mode == "dotted" {
+			st := r.Stats()
+			fmt.Fprintf(c.Out, "\nRun suite '%s' with %d test%s in %s.\n\n%s\n%d test%s, %d passed, %d failed, %d skipped\n\n",
+				r.Name, st.Total(), plural(st.Total()), fmtElapsed(r.Elapsed), r.Status, st.Total(), plural(st.Total()), st.Pass, st.Fail, st.Skip)
+		}
+		return
+	}
 	fmt.Fprintln(c.Out, c.line(r.LongName(), r.Doc, r.Status))
 	st := r.Stats()
 	what := "test"
@@ -103,6 +118,18 @@ func (c *Console) StartTest(t *running.Test, r *running.TestResult) {}
 
 // EndTest prints the test status line and failure message.
 func (c *Console) EndTest(t *running.Test, r *running.TestResult) {
+	if c.Mode == "dotted" {
+		mark := map[string]string{running.PASS: ".", running.FAIL: "F", running.SKIP: "s"}[r.Status]
+		fmt.Fprint(c.Out, mark)
+		c.dots++
+		if c.dots%c.Width == 0 {
+			fmt.Fprintln(c.Out)
+		}
+		return
+	}
+	if c.Mode != "" && c.Mode != "verbose" {
+		return
+	}
 	fmt.Fprintln(c.Out, c.line(r.Name, r.Doc, r.Status))
 	if r.Message != "" {
 		fmt.Fprintln(c.Out, r.Message)
@@ -112,5 +139,8 @@ func (c *Console) EndTest(t *running.Test, r *running.TestResult) {
 
 // Message prints warnings and errors to stderr.
 func (c *Console) Message(m running.Message) {
+	if c.Mode == "none" {
+		return
+	}
 	fmt.Fprintf(c.Err, "[ %s ] %s\n", m.Level, m.Text)
 }

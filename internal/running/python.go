@@ -22,7 +22,7 @@ func (r *Runner) pythonLibrary(name string, args []any) (*Library, error) {
 		}
 		r.python = p
 	}
-	var paths []string
+	paths := append([]string{}, r.opts.PythonPath...)
 	if r.suiteModel != nil && r.suiteModel.Source != "" {
 		dir := r.suiteModel.Source
 		if st, err := os.Stat(dir); err == nil && !st.IsDir() {

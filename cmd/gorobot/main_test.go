@@ -153,3 +153,39 @@ func TestRebotRerunAndVariableFile(t *testing.T) {
 		t.Fatal(escapeGlob("a*b?[c]"))
 	}
 }
+
+func TestExtendedOptions(t *testing.T) {
+	dir := t.TempDir()
+	suite := filepath.Join(dir, "s.robot")
+	os.WriteFile(suite, []byte("*** Test Cases ***\nA\n    Should Be Equal    ${TEST TAGS}    ${{['extra']}}\nB\n    Fail    boom\nC\n    Skip    later\n"), 0o600)
+	argfile := filepath.Join(dir, "args.txt")
+	os.WriteFile(argfile, []byte("# comment\n--settag extra\n--doc Top doc\n--metadata Key:Value\n-o NONE\n--log=NONE\n"), 0o600)
+	var out, errOut bytes.Buffer
+	rc := run([]string{"run", "-A", argfile, "-d", dir, "-r", "NONE", "-x", "xunit.xml", "--randomize", "tests:42", "--console", "dotted", "-P", dir, suite}, &out, &errOut)
+	if rc != 1 {
+		t.Fatalf("rc=%d out=%s err=%s", rc, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "Run suite 'S' with 3 tests") {
+		t.Fatalf("dotted output: %q", out.String())
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "xunit.xml"))
+	if err != nil || !strings.Contains(string(data), `<failure message="boom"`) || !strings.Contains(string(data), "<skipped") || !strings.Contains(string(data), `name="Key"`) {
+		t.Fatalf("xunit: %v %s", err, data)
+	}
+	out.Reset()
+	if rc := run([]string{"run", "--quiet", "--nostatusrc", "-G", "extra", "-o", "NONE", "-l", "NONE", "-r", "NONE", suite}, &out, &errOut); rc != 0 {
+		t.Fatalf("nostatusrc rc=%d", rc)
+	}
+	if strings.Contains(out.String(), "| FAIL |") {
+		t.Fatal("quiet mode printed tests")
+	}
+	if rc := run([]string{"run", "--console", "none", "--argumentfile=" + filepath.Join(dir, "missing.txt"), suite}, &out, &errOut); rc != 252 {
+		t.Fatal("missing argument file accepted")
+	}
+	if rc := run([]string{"run", "--dotted", "--randomize", "all", "-G", "extra", "-o", "NONE", "-l", "NONE", "-r", "NONE", suite}, &out, &errOut); rc != 1 {
+		t.Fatalf("randomize all rc=%d", rc)
+	}
+	if rc := run([]string{"run", "--randomize", "none", "--console", "none", "-G", "extra", "-o", "NONE", "-l", "NONE", "-r", "NONE", suite}, &out, &errOut); rc != 1 {
+		t.Fatalf("randomize none rc=%d", rc)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,6 +34,12 @@ type Options struct {
 	DryRun        bool
 	// GlobalValues are typed global variables (for example from variable files).
 	GlobalValues []NamedValue
+	PythonPath   []string
+	SetTags      []string
+	Doc          string
+	Metadata     [][2]string
+	// Randomize is all, suites, tests or none, optionally followed by :seed.
+	Randomize string
 }
 
 // NamedValue is a variable name and value pair.
@@ -158,6 +165,14 @@ func (r *Runner) currentUserKeyword() *UserKeyword {
 // Run executes a suite tree and returns its result.
 func (r *Runner) Run(s *Suite) *SuiteResult {
 	r.filter(s)
+	if r.opts.Doc != "" {
+		s.Doc = r.opts.Doc
+	}
+	s.Metadata = append(s.Metadata, r.opts.Metadata...)
+	if len(r.opts.SetTags) > 0 {
+		applySetTags(s, r.opts.SetTags)
+	}
+	r.randomize(s)
 	defer r.Close()
 	return r.runSuite(s, nil, "")
 }
@@ -1475,3 +1490,37 @@ func (r *Runner) runVar(st Step) error {
 
 // ensure os is used for EXECDIR updates when needed.
 var _ = os.Getwd
+
+func applySetTags(s *Suite, tags []string) {
+	s.TestTags = append(s.TestTags, tags...)
+	for _, c := range s.Suites {
+		applySetTags(c, tags)
+	}
+}
+
+func (r *Runner) randomize(s *Suite) {
+	what, seedStr, _ := strings.Cut(strings.ToLower(r.opts.Randomize), ":")
+	if what == "" || what == "none" {
+		return
+	}
+	seed := time.Now().UnixNano()
+	if seedStr != "" {
+		fmt.Sscan(seedStr, &seed)
+	}
+	rng := rand.New(rand.NewSource(seed))
+	var walk func(*Suite)
+	walk = func(c *Suite) {
+		if what == "all" || what == "suites" {
+			rng.Shuffle(len(c.Suites), func(i, j int) { c.Suites[i], c.Suites[j] = c.Suites[j], c.Suites[i] })
+		}
+		if what == "all" || what == "tests" {
+			rng.Shuffle(len(c.Tests), func(i, j int) { c.Tests[i], c.Tests[j] = c.Tests[j], c.Tests[i] })
+		}
+		for _, child := range c.Suites {
+			walk(child)
+		}
+	}
+	walk(s)
+	assignIDs(s, s.ID)
+	s.Metadata = append(s.Metadata, [2]string{"Randomized", fmt.Sprintf("%s (seed %d)", what, seed)})
+}

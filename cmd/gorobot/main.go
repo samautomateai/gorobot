@@ -37,6 +37,16 @@ Run options:
      --dryrun             Validate keywords and arguments without running library keywords.
   -R --rerunfailed xml    Select tests that failed in an earlier output.xml.
      --variablefile file  Read global variables from a JSON file.
+  -A --argumentfile file  Read options and paths from a file (one per line).
+  -P --pythonpath path *  Additional locations for Python keyword libraries.
+  -x --xunit file         xUnit compatible result file.
+  -G --settag tag *       Add tag to all executed tests.
+  -D --doc text           Top-level suite documentation.
+  -M --metadata name:value *  Top-level suite metadata.
+     --randomize all|suites|tests|none[:seed]  Randomize execution order.
+     --console type       verbose (default), dotted, quiet or none.
+     --dotted / --quiet   Shortcuts for --console dotted / quiet.
+     --nostatusrc         Always return zero on test failures.
 
 Rebot options: -d, -o (default NONE), -l, -r, -N as above.
      --skip tag *         Skip tests matching the tag pattern.
@@ -100,14 +110,63 @@ type runConfig struct {
 	paths     []string
 	rerun     string
 	varFiles  []string
+	xunit     string
+	console   string
+	noRC      bool
+}
+
+// expandArgumentFiles replaces -A/--argumentfile options with file contents.
+func expandArgumentFiles(args []string) ([]string, error) {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, value, inline := strings.Cut(a, "=")
+		if (a == "-A" || a == "--argumentfile") && i+1 < len(args) {
+			i++
+			value, inline = args[i], true
+			name = "--argumentfile"
+		}
+		if !inline || name != "--argumentfile" {
+			out = append(out, a)
+			continue
+		}
+		data, err := os.ReadFile(value)
+		if err != nil {
+			return nil, fmt.Errorf("opening argument file '%s' failed: %v", value, err)
+		}
+		for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if strings.HasPrefix(line, "-") {
+				opt, rest, found := strings.Cut(line, " ")
+				if !found {
+					opt, rest, found = strings.Cut(line, "\t")
+				}
+				out = append(out, opt)
+				if found && strings.TrimSpace(rest) != "" {
+					out = append(out, strings.TrimSpace(rest))
+				}
+				continue
+			}
+			out = append(out, line)
+		}
+	}
+	return out, nil
 }
 
 func parseArgs(args []string) (*runConfig, error) {
-	c := &runConfig{output: "output.xml", log: "log.html", report: "report.html", width: 78}
+	args, err := expandArgumentFiles(args)
+	if err != nil {
+		return nil, err
+	}
+	c := &runConfig{output: "output.xml", log: "log.html", report: "report.html", width: 78, console: "verbose"}
 	takes := map[string]bool{"-t": true, "--test": true, "--task": true, "-s": true, "--suite": true, "-i": true, "--include": true,
 		"-e": true, "--exclude": true, "-v": true, "--variable": true, "-d": true, "--outputdir": true, "-o": true, "--output": true, "-l": true, "--log": true, "-r": true, "--report": true,
 		"-L": true, "--loglevel": true, "-N": true, "--name": true, "-F": true, "--extension": true, "--skip": true,
-		"--skiponfailure": true, "-R": true, "--rerunfailed": true, "--variablefile": true, "-W": true, "--consolewidth": true, "-C": true, "--consolecolors": true}
+		"--skiponfailure": true, "-P": true, "--pythonpath": true, "-x": true, "--xunit": true, "-G": true, "--settag": true,
+		"-D": true, "--doc": true, "-M": true, "--metadata": true, "--randomize": true, "--console": true, "-R": true, "--rerunfailed": true, "--variablefile": true, "-W": true, "--consolewidth": true, "-C": true, "--consolecolors": true}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") || a == "-" {
@@ -168,6 +227,25 @@ func parseArgs(args []string) (*runConfig, error) {
 			c.rerun = value
 		case "--variablefile":
 			c.varFiles = append(c.varFiles, value)
+		case "-P", "--pythonpath":
+			c.opts.PythonPath = append(c.opts.PythonPath, value)
+		case "-x", "--xunit":
+			c.xunit = value
+		case "-G", "--settag":
+			c.opts.SetTags = append(c.opts.SetTags, value)
+		case "-D", "--doc":
+			c.opts.Doc = value
+		case "-M", "--metadata":
+			k, v, _ := strings.Cut(value, ":")
+			c.opts.Metadata = append(c.opts.Metadata, [2]string{k, v})
+		case "--randomize":
+			c.opts.Randomize = value
+		case "--console":
+			c.console = strings.ToLower(value)
+		case "--dotted", "--quiet":
+			c.console = name[2:]
+		case "--nostatusrc":
+			c.noRC = true
 		case "--skip":
 			c.opts.Skip = append(c.opts.Skip, value)
 		case "--skiponfailure":
@@ -229,6 +307,7 @@ func execute(args []string, out, stderr io.Writer) int {
 	}
 	console := output.NewConsole(out, stderr, c.width)
 	console.Colors = c.colors
+	console.Mode = c.console
 	c.opts.Console = out
 	c.opts.Listener = console
 	c.opts.OutputDir = outDir
@@ -257,6 +336,10 @@ func execute(args []string, out, stderr io.Writer) int {
 			return output.WriteReport(w, result, link, now)
 		}},
 	}
+	writers = append(writers, struct {
+		label, name string
+		write       func(io.Writer) error
+	}{"XUnit", c.xunit, func(w io.Writer) error { return output.WriteXUnit(w, result) }})
 	for _, wr := range writers {
 		path := resolveOut(wr.name, outDir)
 		if path == "" {
@@ -269,6 +352,9 @@ func execute(args []string, out, stderr io.Writer) int {
 		fmt.Fprintf(out, "%-8s %s\n", wr.label+":", path)
 	}
 	failed := result.Stats().Fail + failedTeardowns(result)
+	if c.noRC {
+		failed = 0
+	}
 	if failed > 250 {
 		failed = 250
 	}
