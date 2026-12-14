@@ -5,8 +5,8 @@ from pathlib import Path
 
 
 def verify(dockerfile: str, inspect: str) -> None:
-    pins = re.findall(r"^FROM\\s+docker\\.io/library/golang:1\\.27\\.5@(sha256:[0-9a-f]{64})\\s+AS\\s+build\\s*$", dockerfile, re.MULTILINE)
-    digests = re.findall(r"^Digest:\\s*(sha256:[0-9a-f]{64})\\s*$", inspect, re.MULTILINE)
+    pins = re.findall(r"^FROM\s+docker\.io/library/golang:1\.27\.5@(sha256:[0-9a-f]{64})\s+AS\s+build\s*$", dockerfile, re.MULTILINE)
+    digests = re.findall(r"^Digest:\s*(sha256:[0-9a-f]{64})\s*$", inspect, re.MULTILINE)
     if len(pins) != 1 or len(digests) != 1:
         raise ValueError("expected exactly one pinned Go builder and one registry manifest digest")
     if pins[0] != digests[0]:

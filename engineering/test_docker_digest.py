@@ -5,8 +5,8 @@ from check_docker_digest import verify
 class DockerDigestTests(unittest.TestCase):
     def setUp(self):
         self.digest = "sha256:" + "a" * 64
-        self.dockerfile = f"FROM docker.io/library/golang:1.27.5@{self.digest} AS build\\n"
-        self.inspect = f"Name: docker.io/library/golang:1.27.5\\nDigest: {self.digest}\\n"
+        self.dockerfile = f"FROM docker.io/library/golang:1.27.5@{self.digest} AS build\n"
+        self.inspect = f"Name: docker.io/library/golang:1.27.5\nDigest: {self.digest}\n"
 
     def test_match(self):
         verify(self.dockerfile, self.inspect)
@@ -21,7 +21,7 @@ class DockerDigestTests(unittest.TestCase):
 
     def test_unpinned_builder(self):
         with self.assertRaisesRegex(ValueError, "exactly one"):
-            verify("FROM golang:1.27.5 AS build\\n", self.inspect)
+            verify("FROM golang:1.27.5 AS build\n", self.inspect)
 
 
 if __name__ == "__main__":
