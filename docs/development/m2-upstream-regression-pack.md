@@ -86,3 +86,7 @@ The structural AST projection now compares keyword calls **inside** IF/FOR/WHILE
 ## Native control-flow correctness
 
 The Go AST builder now explicitly enforces TRY branch ordering: EXCEPT branches precede an optional ELSE, and FINALLY can only terminate the branch sequence. It rejects EXCEPT or ELSE after FINALLY, duplicate ELSE, and EXCEPT after ELSE. Native regression tests cover valid and invalid transitions and nested TRY/IF ownership. This fixes a native parser acceptance gap independently of the reference projection; it does not certify all RF control-flow syntax.
+
+## Shared native/reference fixture contracts
+
+Go parser tests now read the same two M2 declaration fixtures as the Python reference parity gate. They verify exact declaration names and source-position availability. This prevents the Go-only tests and Python-only tests from silently drifting onto different examples. The executable fingerprint also binds resumable reports to the precise binary bytes; mismatches are retried on resume.
