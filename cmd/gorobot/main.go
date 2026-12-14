@@ -5,9 +5,38 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
+	"time"
 
+	"github.com/samautomateai/gorobot/internal/output"
+	"github.com/samautomateai/gorobot/internal/running"
+	_ "github.com/samautomateai/gorobot/internal/stdlibs"
 	"github.com/samautomateai/gorobot/internal/syntax"
 )
+
+const usage = `Usage: gorobot --version
+       gorobot parse FILE
+       gorobot run [options] PATH...
+
+Run options:
+  -t --test name *        Select tests by name or long name (glob).
+  -s --suite name *       Select suites by name or long name (glob).
+  -i --include tag *      Select tests by tag pattern (AND/OR/NOT, wildcards).
+  -e --exclude tag *      Exclude tests by tag pattern.
+  -v --variable name:value *  Set a global variable.
+  -d --outputdir dir      Output directory (default: current directory).
+  -o --output file        Output XML file, NONE to disable (default: output.xml).
+  -L --loglevel level     Log level threshold (TRACE, DEBUG, INFO, WARN, NONE).
+  -N --name name          Override the top-level suite name.
+  -F --extension ext      Parse only files with this extension (default: robot).
+  -X --exitonfailure      Stop execution after the first failed test.
+     --skip tag *         Skip tests matching the tag pattern.
+     --skiponfailure tag *  Mark failed tests matching the tag pattern skipped.
+     --rpa / --norpa      Force task or test terminology.
+  -W --consolewidth n     Console width (default: 78).
+  -C --consolecolors on|off  Console colours (default: off).
+`
 
 func run(args []string, out, stderr io.Writer) int {
 	if len(args) == 1 && args[0] == "--version" {
@@ -15,28 +44,182 @@ func run(args []string, out, stderr io.Writer) int {
 		return 0
 	}
 	if len(args) == 2 && args[0] == "parse" {
-		raw, err := os.ReadFile(args[1])
+		return parse(args[1], out, stderr)
+	}
+	if len(args) >= 1 && args[0] == "run" {
+		return execute(args[1:], out, stderr)
+	}
+	fmt.Fprint(stderr, usage)
+	return 2
+}
+
+func parse(path string, out, stderr io.Writer) int {
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		var doc syntax.Document
+		doc, err = syntax.Parse(string(raw))
 		if err == nil {
-			var doc syntax.Document
-			doc, err = syntax.Parse(string(raw))
+			var model syntax.Model
+			model, err = syntax.BuildModel(doc)
 			if err == nil {
-				var model syntax.Model
-				model, err = syntax.BuildModel(doc)
-				if err == nil {
-					enc := json.NewEncoder(out)
-					enc.SetIndent("", "  ")
-					err = enc.Encode(model)
-				}
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				err = enc.Encode(model)
+			}
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
+}
+
+type runConfig struct {
+	opts      running.Options
+	outputDir string
+	output    string
+	name      string
+	exts      []string
+	rpa       *bool
+	width     int
+	colors    bool
+	paths     []string
+}
+
+func parseArgs(args []string) (*runConfig, error) {
+	c := &runConfig{output: "output.xml", width: 78}
+	takes := map[string]bool{"-t": true, "--test": true, "--task": true, "-s": true, "--suite": true, "-i": true, "--include": true,
+		"-e": true, "--exclude": true, "-v": true, "--variable": true, "-d": true, "--outputdir": true, "-o": true, "--output": true,
+		"-L": true, "--loglevel": true, "-N": true, "--name": true, "-F": true, "--extension": true, "--skip": true,
+		"--skiponfailure": true, "-W": true, "--consolewidth": true, "-C": true, "--consolecolors": true}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			c.paths = append(c.paths, args[i:]...)
+			break
+		}
+		if a == "--" {
+			c.paths = append(c.paths, args[i+1:]...)
+			break
+		}
+		name, value, inline := strings.Cut(a, "=")
+		if !strings.HasPrefix(name, "--") {
+			inline = false
+			name = a
+		}
+		if takes[name] && !inline {
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("option %s requires an argument", name)
+			}
+			i++
+			value = args[i]
+		}
+		switch name {
+		case "-t", "--test", "--task":
+			c.opts.Tests = append(c.opts.Tests, value)
+		case "-s", "--suite":
+			c.opts.Suites = append(c.opts.Suites, value)
+		case "-i", "--include":
+			c.opts.Include = append(c.opts.Include, value)
+		case "-e", "--exclude":
+			c.opts.Exclude = append(c.opts.Exclude, value)
+		case "-v", "--variable":
+			if !strings.Contains(value, ":") {
+				return nil, fmt.Errorf("invalid variable '%s': expected format 'name:value'", value)
+			}
+			c.opts.Variables = append(c.opts.Variables, value)
+		case "-d", "--outputdir":
+			c.outputDir = value
+		case "-o", "--output":
+			c.output = value
+		case "-L", "--loglevel":
+			c.opts.LogLevel = value
+		case "-N", "--name":
+			c.name = value
+		case "-F", "--extension":
+			for _, e := range strings.Split(value, ":") {
+				c.exts = append(c.exts, "."+strings.TrimPrefix(e, "."))
+			}
+		case "-X", "--exitonfailure":
+			c.opts.ExitOnFailure = true
+		case "--skip":
+			c.opts.Skip = append(c.opts.Skip, value)
+		case "--skiponfailure":
+			c.opts.SkipOnFailure = append(c.opts.SkipOnFailure, value)
+		case "--rpa", "--norpa":
+			v := name == "--rpa"
+			c.rpa = &v
+		case "-W", "--consolewidth":
+			if _, err := fmt.Sscan(value, &c.width); err != nil {
+				return nil, fmt.Errorf("invalid console width '%s'", value)
+			}
+		case "-C", "--consolecolors":
+			c.colors = strings.EqualFold(value, "on") || strings.EqualFold(value, "force") || strings.EqualFold(value, "ansi")
+		default:
+			return nil, fmt.Errorf("option '%s' not recognized", a)
+		}
+	}
+	if len(c.paths) == 0 {
+		return nil, fmt.Errorf("expected at least 1 argument, got 0")
+	}
+	return c, nil
+}
+
+func execute(args []string, out, stderr io.Writer) int {
+	c, err := parseArgs(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "[ ERROR ] %v\n\nTry --help for usage information.\n", err)
+		return 252
+	}
+	outDir := c.outputDir
+	if outDir == "" {
+		outDir, _ = os.Getwd()
+	}
+	outDir, _ = filepath.Abs(outDir)
+	suite, err := running.Build(c.paths, running.BuildOptions{Extensions: c.exts, Name: c.name, RPA: c.rpa})
+	if err != nil {
+		fmt.Fprintf(stderr, "[ ERROR ] %v\n\nTry --help for usage information.\n", err)
+		return 252
+	}
+	console := output.NewConsole(out, stderr, c.width)
+	console.Colors = c.colors
+	c.opts.Console = out
+	c.opts.Listener = console
+	c.opts.OutputDir = outDir
+	r := running.NewRunner(c.opts)
+	result := r.Run(suite)
+	if result.Stats().Total() == 0 && (len(c.opts.Include) > 0 || len(c.opts.Exclude) > 0 || len(c.opts.Tests) > 0 || len(c.opts.Suites) > 0) {
+		fmt.Fprintf(stderr, "[ ERROR ] Suite '%s' contains no tests matching the given criteria.\n\nTry --help for usage information.\n", suite.Name)
+		return 252
+	}
+	if !strings.EqualFold(c.output, "NONE") {
+		path := c.output
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(outDir, path)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			fmt.Fprintf(stderr, "[ ERROR ] Opening output file '%s' failed: %v\n", path, err)
+			return 252
+		}
+		f, err := os.Create(path)
+		if err == nil {
+			err = output.WriteXML(f, result, r.Errors(), time.Now())
+			if cerr := f.Close(); err == nil {
+				err = cerr
 			}
 		}
 		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
+			fmt.Fprintf(stderr, "[ ERROR ] Writing output file '%s' failed: %v\n", path, err)
+			return 252
 		}
-		return 0
+		fmt.Fprintf(out, "Output:  %s\n", path)
 	}
-	fmt.Fprintln(stderr, "Usage: gorobot --version | gorobot parse FILE (native execution not implemented)")
-	return 2
+	failed := result.Stats().Fail
+	if failed > 250 {
+		failed = 250
+	}
+	return failed
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }

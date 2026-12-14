@@ -1,0 +1,167 @@
+package running
+
+import "time"
+
+// Statuses.
+const (
+	PASS   = "PASS"
+	FAIL   = "FAIL"
+	SKIP   = "SKIP"
+	NOTRUN = "NOT RUN"
+)
+
+// Message is a log message.
+type Message struct {
+	Time  time.Time
+	Level string
+	Text  string
+	HTML  bool
+}
+
+// Item is either a nested result or a message, preserving log order.
+type Item struct {
+	Result  *Result
+	Message *Message
+}
+
+// Result is the outcome of a keyword or control structure.
+type Result struct {
+	Type       string // KEYWORD SETUP TEARDOWN FOR ITERATION IF BRANCH TRY WHILE RETURN BREAK CONTINUE VAR GROUP ERROR
+	BranchType string // IF, ELSE IF, ELSE, TRY, EXCEPT, FINALLY
+	Name       string
+	Owner      string
+	SourceName string
+	Args       []string
+	Assign     []string
+	Tags       []string
+	Doc        string
+	Timeout    string
+	Items      []Item
+	Status     string
+	Message    string
+	Start      time.Time
+	Elapsed    time.Duration
+	// Control structure details.
+	Flavor      string
+	Values      []string
+	Condition   string
+	Patterns    []string
+	PatternType string
+	AssignVar   string
+	Limit       string
+	OnLimit     string
+	OnLimitMsg  string
+	Scope       string
+	Separator   string
+	IterVars    [][2]string
+	Start2      string
+	Mode, Fill  string
+}
+
+// Add appends a nested result.
+func (r *Result) Add(c *Result) { r.Items = append(r.Items, Item{Result: c}) }
+
+// Children returns nested results only.
+func (r *Result) Children() []*Result {
+	var out []*Result
+	for _, it := range r.Items {
+		if it.Result != nil {
+			out = append(out, it.Result)
+		}
+	}
+	return out
+}
+
+// TestResult is the outcome of a test.
+type TestResult struct {
+	ID       string
+	Name     string
+	Doc      string
+	Tags     []string
+	Timeout  string
+	Line     int
+	Setup    *Result
+	Body     []*Result
+	Teardown *Result
+	Status   string
+	Message  string
+	Start    time.Time
+	Elapsed  time.Duration
+	Parent   *SuiteResult
+}
+
+// LongName returns the dotted full name.
+func (t *TestResult) LongName() string { return t.Parent.LongName() + "." + t.Name }
+
+// SuiteResult is the outcome of a suite.
+type SuiteResult struct {
+	ID       string
+	Name     string
+	Source   string
+	Doc      string
+	Metadata [][2]string
+	Setup    *Result
+	Teardown *Result
+	Suites   []*SuiteResult
+	Tests    []*TestResult
+	Status   string
+	Message  string
+	Start    time.Time
+	Elapsed  time.Duration
+	Parent   *SuiteResult
+	RPA      bool
+}
+
+// LongName returns the dotted full name.
+func (s *SuiteResult) LongName() string {
+	if s.Parent == nil {
+		return s.Name
+	}
+	return s.Parent.LongName() + "." + s.Name
+}
+
+// Stats counts test statuses.
+type Stats struct{ Pass, Fail, Skip int }
+
+// Total returns the total count.
+func (s Stats) Total() int { return s.Pass + s.Fail + s.Skip }
+
+// Add records a status.
+func (s *Stats) Add(status string) {
+	switch status {
+	case PASS:
+		s.Pass++
+	case FAIL:
+		s.Fail++
+	case SKIP:
+		s.Skip++
+	}
+}
+
+// Stats returns aggregated test statistics.
+func (s *SuiteResult) Stats() Stats {
+	var st Stats
+	for _, t := range s.Tests {
+		st.Add(t.Status)
+	}
+	for _, c := range s.Suites {
+		cs := c.Stats()
+		st.Pass += cs.Pass
+		st.Fail += cs.Fail
+		st.Skip += cs.Skip
+	}
+	return st
+}
+
+// AllTests returns every test in execution order.
+func (s *SuiteResult) AllTests() []*TestResult {
+	var out []*TestResult
+	out = append(out, s.Tests...)
+	for _, c := range s.Suites {
+		out = append(out, c.AllTests()...)
+	}
+	return out
+}
+
+// Errors are WARN/ERROR level execution messages.
+type Errors []Message

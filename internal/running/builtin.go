@@ -1,0 +1,2052 @@
+package running
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/samautomateai/gorobot/internal/pyexpr"
+	"github.com/samautomateai/gorobot/internal/variables"
+)
+
+func kw(name, spec, doc string, run func(r *Runner, a *Bound) (any, error)) *LibKeyword {
+	return &LibKeyword{Name: name, Spec: ParseLibSpec(spec), Doc: doc, Run: run}
+}
+
+func lazy(name, doc string, run func(r *Runner, raw []string) (any, error)) *LibKeyword {
+	return &LibKeyword{Name: name, Spec: ParseLibSpec("*args"), Doc: doc, Lazy: true, Run: func(r *Runner, a *Bound) (any, error) {
+		raw := make([]string, len(a.VarArgs))
+		for i, v := range a.VarArgs {
+			raw[i] = v.(string)
+		}
+		return run(r, raw)
+	}}
+}
+
+// typeName mirrors robot.utils.type_name for assertion messages.
+func typeName(v any) string {
+	switch v.(type) {
+	case string:
+		return "string"
+	case int64:
+		return "integer"
+	case float64:
+		return "float"
+	case bool:
+		return "boolean"
+	case nil:
+		return "None"
+	case *pyexpr.Dict:
+		return "dictionary"
+	case []byte:
+		return "bytes"
+	}
+	return pyexpr.TypeName(v)
+}
+
+func formatter(name string) (func(any) string, error) {
+	switch strings.ToLower(name) {
+	case "", "str":
+		return pyexpr.Str, nil
+	case "repr", "ascii":
+		return pyexpr.Repr, nil
+	case "len":
+		return func(v any) string { n, _ := pyexpr.Len(v); return strconv.Itoa(n) }, nil
+	case "type":
+		return func(v any) string { return pyexpr.TypeName(v) }, nil
+	}
+	return nil, failf("Invalid formatter '%s'. Available 'str', 'repr', 'ascii', 'len', and 'type'.", name)
+}
+
+func includeValues(v any) bool {
+	if s, ok := v.(string); ok && strings.EqualFold(s, "NO VALUES") {
+		return false
+	}
+	return IsTruthy(v)
+}
+
+func reportInequality(a, b any, delim string, msg any, values any, f func(any) string) error {
+	s1, s2 := f(a), f(b)
+	base := s1 + " " + delim + " " + s2
+	if delim == "!=" && s1 == s2 {
+		base = fmt.Sprintf("%s (%s) != %s (%s)", s1, typeName(a), s2, typeName(b))
+	}
+	m, hasMsg := optString(msg)
+	if !hasMsg || m == "" {
+		return &ExecError{Message: base}
+	}
+	if includeValues(values) {
+		return &ExecError{Message: m + ": " + base}
+	}
+	return &ExecError{Message: m}
+}
+
+func optString(v any) (string, bool) {
+	if v == nil {
+		return "", false
+	}
+	return pyexpr.Str(v), true
+}
+
+func (r *Runner) shouldBeEqual(a, b any, msg, values any, fname string) error {
+	if pyexpr.Equal(a, b) {
+		return nil
+	}
+	f, err := formatter(fname)
+	if err != nil {
+		return err
+	}
+	s1, ok1 := a.(string)
+	s2, ok2 := b.(string)
+	if ok1 && ok2 && includeValues(values) {
+		if err := r.multiDiff(s1, s2, msg, f); err != nil {
+			return err
+		}
+	}
+	return reportInequality(a, b, "!=", msg, values, f)
+}
+
+func (r *Runner) multiDiff(a, b string, msg any, f func(any) string) error {
+	l1, l2 := splitLinesKeep(a), splitLinesKeep(b)
+	if len(l1) < 3 || len(l2) < 3 {
+		return nil
+	}
+	r.Log("INFO", a+"\n\n!=\n\n"+b, false)
+	diff := unifiedDiff(l1, l2)
+	for i := 3; i < len(diff); i++ {
+		if diff[i] != "" {
+			diff[i] = diff[i][:1] + strings.TrimRight(f(diff[i][1:]), " \t")
+		}
+	}
+	prefix := "Multiline strings are different:"
+	if m, ok := optString(msg); ok && m != "" {
+		prefix = m + ": " + prefix
+	}
+	return &ExecError{Message: strings.Join(append([]string{prefix}, diff...), "\n")}
+}
+
+func splitLinesKeep(s string) []string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	if s == "" {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+}
+
+// unifiedDiff produces a difflib.unified_diff compatible single-hunk diff.
+func unifiedDiff(a, b []string) []string {
+	// LCS table.
+	n, m := len(a), len(b)
+	dp := make([][]int, n+1)
+	for i := range dp {
+		dp[i] = make([]int, m+1)
+	}
+	for i := n - 1; i >= 0; i-- {
+		for j := m - 1; j >= 0; j-- {
+			if a[i] == b[j] {
+				dp[i][j] = dp[i+1][j+1] + 1
+			} else if dp[i+1][j] >= dp[i][j+1] {
+				dp[i][j] = dp[i+1][j]
+			} else {
+				dp[i][j] = dp[i][j+1]
+			}
+		}
+	}
+	var lines []string
+	i, j := 0, 0
+	for i < n || j < m {
+		switch {
+		case i < n && j < m && a[i] == b[j]:
+			lines = append(lines, " "+a[i])
+			i++
+			j++
+		case j < m && (i == n || dp[i][j+1] > dp[i+1][j]):
+			lines = append(lines, "+"+b[j])
+			j++
+		default:
+			lines = append(lines, "-"+a[i])
+			i++
+		}
+	}
+	header := []string{"--- first", "+++ second", fmt.Sprintf("@@ -%s +%s @@", rangeStr(n), rangeStr(m))}
+	return append(header, lines...)
+}
+
+func rangeStr(n int) string {
+	switch n {
+	case 0:
+		return "0,0"
+	case 1:
+		return "1"
+	}
+	return fmt.Sprintf("1,%d", n)
+}
+
+func stringMsg(a, b any, msg, values any, delim string, quoteA, quoteB bool) error {
+	sa, sb := pyexpr.Str(a), pyexpr.Str(b)
+	if quoteA {
+		sa = "'" + sa + "'"
+	}
+	if quoteB {
+		sb = "'" + sb + "'"
+	}
+	base := sa + " " + delim + " " + sb
+	m, ok := optString(msg)
+	if !ok || m == "" {
+		return &ExecError{Message: base}
+	}
+	if includeValues(values) {
+		return &ExecError{Message: m + ": " + base}
+	}
+	return &ExecError{Message: m}
+}
+
+func normalizeStr(s string, ignoreCase bool, strip any, collapse bool) string {
+	if ignoreCase {
+		s = strings.ToLower(s)
+	}
+	switch v := strip.(type) {
+	case string:
+		switch strings.ToUpper(v) {
+		case "LEADING":
+			s = strings.TrimLeft(s, " \t\n\r")
+		case "TRAILING":
+			s = strings.TrimRight(s, " \t\n\r")
+		case "", "FALSE", "NO", "NONE":
+		default:
+			s = strings.TrimSpace(s)
+		}
+	case bool:
+		if v {
+			s = strings.TrimSpace(s)
+		}
+	}
+	if collapse {
+		s = regexp.MustCompile(`\s+`).ReplaceAllString(s, " ")
+	}
+	return s
+}
+
+func normalizeValue(v any, ignoreCase bool, strip any, collapse bool) any {
+	switch x := v.(type) {
+	case string:
+		return normalizeStr(x, ignoreCase, strip, collapse)
+	case *pyexpr.List:
+		if !ignoreCase && strip == nil && !collapse {
+			return x
+		}
+		out := make([]any, len(x.Items))
+		for i, it := range x.Items {
+			out[i] = normalizeValue(it, ignoreCase, strip, collapse)
+		}
+		return &pyexpr.List{Items: out, Tuple: x.Tuple}
+	}
+	return v
+}
+
+func stripArg(a *Bound, name string) any {
+	v := a.Get(name)
+	if s, ok := v.(string); ok {
+		up := strings.ToUpper(s)
+		if up == "LEADING" || up == "TRAILING" {
+			return up
+		}
+		return IsTruthy(s)
+	}
+	return IsTruthy(v)
+}
+
+// ToInteger mirrors BuiltIn._convert_to_integer.
+func ToInteger(v any, base any) (int64, error) {
+	b := int64(10)
+	hasBase := false
+	if base != nil {
+		bv, err := pyexpr.ToInt(pyexpr.Str(base), 10)
+		if err != nil {
+			return 0, failf("'%s' cannot be converted to an integer: ValueError: invalid base", pyexpr.Str(base))
+		}
+		b, hasBase = bv.(int64), true
+	}
+	switch x := v.(type) {
+	case int64:
+		return x, nil
+	case bool:
+		if x {
+			return 1, nil
+		}
+		return 0, nil
+	case float64:
+		if !hasBase {
+			return int64(x), nil
+		}
+	}
+	s := strings.TrimSpace(pyexpr.Str(v))
+	sign := ""
+	if strings.HasPrefix(s, "-") || strings.HasPrefix(s, "+") {
+		sign, s = s[:1], s[1:]
+	}
+	low := strings.ToLower(s)
+	if !hasBase {
+		for prefix, pb := range map[string]int64{"0x": 16, "0o": 8, "0b": 2} {
+			if strings.HasPrefix(low, prefix) {
+				b, s = pb, s[2:]
+				break
+			}
+		}
+	}
+	if sign == "+" {
+		sign = ""
+	}
+	n, err := strconv.ParseInt(sign+strings.ReplaceAll(s, " ", ""), int(b), 64)
+	if err != nil {
+		if f, ferr := strconv.ParseFloat(sign+s, 64); ferr == nil && b == 10 {
+			return int64(f), nil
+		}
+		return 0, failf("'%s' cannot be converted to an integer: ValueError: invalid literal for int() with base %d: '%s'", pyexpr.Str(v), b, sign+s)
+	}
+	return n, nil
+}
+
+// ToNumber mirrors BuiltIn._convert_to_number.
+func ToNumber(v any, precision any) (float64, error) {
+	var f float64
+	switch x := v.(type) {
+	case int64:
+		f = float64(x)
+	case float64:
+		f = x
+	case bool:
+		if x {
+			f = 1
+		}
+	default:
+		fv, err := pyexpr.ToFloat(strings.TrimSpace(pyexpr.Str(v)))
+		if err != nil {
+			return 0, failf("'%s' cannot be converted to a floating point number: ValueError: could not convert string to float: '%s'", pyexpr.Str(v), pyexpr.Str(v))
+		}
+		f = fv.(float64)
+	}
+	if precision != nil {
+		p, err := ToInteger(precision, nil)
+		if err != nil {
+			return 0, err
+		}
+		pow := math.Pow(10, float64(p))
+		f = math.RoundToEven(f*pow) / pow
+		if s := strconv.FormatFloat(f, 'f', int(math.Max(float64(p), 0)), 64); s != "" {
+			f, _ = strconv.ParseFloat(s, 64)
+		}
+	}
+	return f, nil
+}
+
+func toBoolean(v any) any {
+	if s, ok := v.(string); ok {
+		switch strings.ToUpper(strings.TrimSpace(s)) {
+		case "TRUE":
+			return true
+		case "FALSE":
+			return false
+		}
+	}
+	return pyexpr.Truthy(v)
+}
+
+func getLength(v any) (int, error) {
+	n, err := pyexpr.Len(v)
+	if err != nil {
+		return 0, failf("Could not get length of '%s'.", pyexpr.Str(v))
+	}
+	return n, nil
+}
+
+func containsValue(container, item any) (bool, error) {
+	ok, err := pyexpr.Contains(container, item)
+	if err != nil {
+		return false, failf("Converting '%s' to list failed: %v", pyexpr.Str(container), err)
+	}
+	return ok, nil
+}
+
+func seq2str(items []any) string {
+	q := make([]string, len(items))
+	for i, it := range items {
+		q[i] = "'" + pyexpr.Str(it) + "'"
+	}
+	if len(q) <= 1 {
+		return strings.Join(q, "")
+	}
+	return strings.Join(q[:len(q)-1], ", ") + " and " + q[len(q)-1]
+}
+
+func seq2strComma(items []any) string {
+	q := make([]string, len(items))
+	for i, it := range items {
+		q[i] = "'" + pyexpr.Str(it) + "'"
+	}
+	return strings.Join(q, ", ")
+}
+
+// MatchGlob reports whether s matches a glob pattern (Should Match semantics).
+func MatchGlob(pattern, s string, ignoreCase bool) bool {
+	if ignoreCase {
+		pattern, s = strings.ToLower(pattern), strings.ToLower(s)
+	}
+	return globMatch(pattern, s, false)
+}
+
+func (r *Runner) resolveFirst(raw []string, n int) ([]any, []argItem, error) {
+	var resolved []any
+	var rest []argItem
+	for i, a := range raw {
+		if len(resolved) >= n {
+			for _, x := range raw[i:] {
+				rest = append(rest, argItem{raw: x, lazy: true})
+			}
+			break
+		}
+		vals, err := r.res.ReplaceList([]string{a})
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, v := range vals {
+			if len(resolved) < n {
+				resolved = append(resolved, v)
+			} else {
+				rest = append(rest, argItem{value: v})
+			}
+		}
+	}
+	return resolved, rest, nil
+}
+
+func (r *Runner) runNested(raw []string, skip int) (any, error) {
+	if len(raw) <= skip {
+		return nil, failf("Keyword name cannot be empty.")
+	}
+	vals, rest, err := r.resolveFirst(raw[skip:], 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(vals) == 0 {
+		return nil, failf("Keyword name cannot be empty.")
+	}
+	return r.RunKeywordItems(pyexpr.Str(vals[0]), rest)
+}
+
+func (r *Runner) variableName(raw string) (string, byte, error) {
+	name := strings.TrimSpace(raw)
+	if strings.HasPrefix(name, "\\") {
+		name = name[1:]
+	}
+	if len(name) < 3 || !strings.Contains("$@&", name[:1]) || name[1] != '{' || !strings.HasSuffix(name, "}") {
+		if strings.HasPrefix(name, "$") && !strings.HasPrefix(name, "${") && len(name) > 1 {
+			return name[1:], '$', nil
+		}
+		return "", 0, failf("Invalid variable name '%s'.", raw)
+	}
+	base, err := r.res.ReplaceString(name[2 : len(name)-1])
+	if err != nil {
+		return "", 0, err
+	}
+	return base, name[0], nil
+}
+
+func (r *Runner) varValue(name string, ident byte, values []string) (any, error) {
+	if len(values) == 0 {
+		v, ok := r.scopes.Get(name)
+		if !ok {
+			return nil, failf("Variable '%c{%s}' not found.", ident, name)
+		}
+		return v, nil
+	}
+	if ident == '$' {
+		if len(values) > 1 {
+			return nil, failf("Setting list value to scalar variable '${%s}' is not supported anymore. Create list variable '@{%s}' instead.", name, name)
+		}
+		return r.res.ReplaceScalar(values[0])
+	}
+	return r.variableValue(ident, values)
+}
+
+func (r *Runner) setScopedVariable(raw []string, scope string) error {
+	if len(raw) == 0 {
+		return failf("Keyword 'BuiltIn.Set %s Variable' expected at least 1 argument, got 0.", scope)
+	}
+	name, ident, err := r.variableName(raw[0])
+	if err != nil {
+		return err
+	}
+	values := raw[1:]
+	children := false
+	if scope == "Suite" && len(values) > 0 && strings.HasPrefix(values[len(values)-1], "children=") {
+		cv, _ := r.res.ReplaceScalar(strings.TrimPrefix(values[len(values)-1], "children="))
+		children = IsTruthy(cv)
+		values = values[:len(values)-1]
+	}
+	v, err := r.varValue(name, ident, values)
+	if err != nil {
+		return err
+	}
+	switch scope {
+	case "Test", "Task":
+		if !r.scopes.InTest() {
+			return failf("Cannot set %s variable when no %s is started.", strings.ToLower(scope), strings.ToLower(scope))
+		}
+		r.scopes.SetTest(name, v)
+	case "Suite":
+		r.scopes.SetSuite(name, v)
+		if children {
+			r.scopes.Global.Set(name, v)
+		}
+	case "Global":
+		r.scopes.SetGlobal(name, v)
+	case "Local":
+		r.scopes.SetLocal(name, v)
+	}
+	r.Log("INFO", fmt.Sprintf("%c{%s} = %s", ident, name, formatAssigned(ident, v)), false)
+	return nil
+}
+
+func splitAnd(raw []string) [][]string {
+	var out [][]string
+	var cur []string
+	hasAnd := false
+	for _, a := range raw {
+		if a == "AND" {
+			hasAnd = true
+			out = append(out, cur)
+			cur = nil
+			continue
+		}
+		cur = append(cur, a)
+	}
+	out = append(out, cur)
+	if !hasAnd {
+		out = nil
+		for _, a := range raw {
+			out = append(out, []string{a})
+		}
+	}
+	return out
+}
+
+func (r *Runner) expectError(expected, actual string) bool {
+	switch {
+	case strings.HasPrefix(expected, "EQUALS:"):
+		return actual == strings.TrimSpace(expected[7:])
+	case strings.HasPrefix(expected, "STARTS:"):
+		return strings.HasPrefix(actual, strings.TrimSpace(expected[7:]))
+	case strings.HasPrefix(expected, "REGEXP:"):
+		re, err := pyexpr.CompileRegexp(`\A(?:`+strings.TrimSpace(expected[7:])+`)\z`, 16)
+		return err == nil && re.MatchString(actual)
+	case strings.HasPrefix(expected, "GLOB:"):
+		return globMatch(strings.TrimSpace(expected[5:]), actual, false)
+	}
+	return globMatch(expected, actual, false)
+}
+
+func newBuiltIn() *Library {
+	k := []*LibKeyword{
+		kw("Log", "message, level=INFO, html=False, console=False, repr=DEPRECATED, formatter=str", "Logs the given message with the given level.", func(r *Runner, a *Bound) (any, error) {
+			f, err := formatter(a.Str("formatter"))
+			if err != nil {
+				return nil, err
+			}
+			msg := a.Get("message")
+			text := f(msg)
+			if a.Str("repr") != "DEPRECATED" && a.Bool("repr") {
+				text = pyexpr.Repr(msg)
+			}
+			level := strings.ToUpper(a.Str("level"))
+			if _, ok := levels[level]; !ok && level != "HTML" && level != "CONSOLE" {
+				return nil, failf("Invalid log level '%s'.", a.Str("level"))
+			}
+			if level == "CONSOLE" {
+				level = "INFO"
+				r.console(text, false)
+			}
+			r.Log(level, text, a.Bool("html"))
+			if a.Bool("console") {
+				r.console(text, false)
+			}
+			return nil, nil
+		}),
+		kw("Log Many", "*messages", "Logs the given messages as separate entries using the INFO level.", func(r *Runner, a *Bound) (any, error) {
+			for _, m := range a.VarArgs {
+				r.Log("INFO", pyexpr.Str(m), false)
+			}
+			return nil, nil
+		}),
+		kw("Log To Console", "message, stream=STDOUT, no_newline=False, format=", "Logs the given message to the console.", func(r *Runner, a *Bound) (any, error) {
+			text := a.Str("message")
+			if f := a.Str("format"); f != "" {
+				s, err := pyexpr.FormatSpec(text, f)
+				if err != nil {
+					return nil, err
+				}
+				text = s
+			}
+			r.console(text, a.Bool("no_newline"))
+			return nil, nil
+		}),
+		kw("Comment", "*messages", "Displays the given messages in the log file as keyword arguments.", func(r *Runner, a *Bound) (any, error) { return nil, nil }),
+		kw("No Operation", "", "Does absolutely nothing.", func(r *Runner, a *Bound) (any, error) { return nil, nil }),
+		kw("Set Log Level", "level", "Sets the log threshold to the specified level.", func(r *Runner, a *Bound) (any, error) {
+			lvl := strings.ToUpper(a.Str("level"))
+			n, ok := levels[lvl]
+			if !ok {
+				return nil, failf("Invalid log level '%s'.", a.Str("level"))
+			}
+			old := "INFO"
+			for name, v := range levels {
+				if v == r.threshold {
+					old = name
+				}
+			}
+			r.threshold = n
+			r.scopes.SetGlobal("LOG LEVEL", lvl)
+			return old, nil
+		}),
+		kw("Fail", "msg=None, *tags", "Fails the test with the given message and optionally alters its tags.", func(r *Runner, a *Bound) (any, error) {
+			r.alterTags(a.VarArgs)
+			msg, ok := optString(a.Get("msg"))
+			if !ok || msg == "" {
+				msg = "AssertionError"
+			}
+			return nil, &ExecError{Message: msg}
+		}),
+		kw("Fatal Error", "msg=None", "Stops the whole test execution.", func(r *Runner, a *Bound) (any, error) {
+			msg, ok := optString(a.Get("msg"))
+			if !ok || msg == "" {
+				msg = "AssertionError"
+			}
+			r.fatal = true
+			return nil, &ExecError{Message: msg, Kind: KindFatal}
+		}),
+		kw("Skip", "msg=Skipped with Skip keyword.", "Skips the rest of the current test.", func(r *Runner, a *Bound) (any, error) {
+			return nil, &ExecError{Message: a.Str("msg"), Kind: KindSkip}
+		}),
+		kw("Skip If", "condition, msg=None", "Skips the rest of the current test if the condition is True.", func(r *Runner, a *Bound) (any, error) {
+			ok, err := r.isTrue(a.Get("condition"))
+			if err != nil || !ok {
+				return nil, err
+			}
+			msg, has := optString(a.Get("msg"))
+			if !has {
+				msg = pyexpr.Str(a.Get("condition"))
+			}
+			return nil, &ExecError{Message: msg, Kind: KindSkip}
+		}),
+		kw("Pass Execution", "message, *tags", "Skips rest of the current test, setup, or teardown with PASS status.", func(r *Runner, a *Bound) (any, error) {
+			msg := strings.TrimSpace(a.Str("message"))
+			if msg == "" {
+				return nil, failf("Message cannot be empty.")
+			}
+			r.alterTags(a.VarArgs)
+			r.Log("INFO", "Execution passed with message:\n"+msg, false)
+			return nil, &ExecError{Message: msg, Kind: KindPassExecution}
+		}),
+		kw("Pass Execution If", "condition, message, *tags", "Conditionally skips rest of the current test, setup, or teardown with PASS status.", func(r *Runner, a *Bound) (any, error) {
+			ok, err := r.isTrue(a.Get("condition"))
+			if err != nil || !ok {
+				return nil, err
+			}
+			msg := strings.TrimSpace(a.Str("message"))
+			if msg == "" {
+				return nil, failf("Message cannot be empty.")
+			}
+			r.alterTags(a.VarArgs)
+			r.Log("INFO", "Execution passed with message:\n"+msg, false)
+			return nil, &ExecError{Message: msg, Kind: KindPassExecution}
+		}),
+		kw("Should Be Equal", "first, second, msg=None, values=True, ignore_case=False, formatter=str, strip_spaces=False, collapse_spaces=False, type=None, types=None", "Fails if the given objects are unequal.", func(r *Runner, a *Bound) (any, error) {
+			first, second := a.Get("first"), a.Get("second")
+			if t, ok := optString(a.Get("type")); ok {
+				var err error
+				if first, err = convertType(first, t); err != nil {
+					return nil, err
+				}
+				if second, err = convertType(second, t); err != nil {
+					return nil, err
+				}
+			} else if t, ok := optString(a.Get("types")); ok {
+				var err error
+				if second, err = convertType(second, t); err != nil {
+					return nil, err
+				}
+			}
+			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
+			first = normalizeValue(first, ic, strip, coll)
+			second = normalizeValue(second, ic, strip, coll)
+			return nil, r.shouldBeEqual(first, second, a.Get("msg"), a.Get("values"), a.Str("formatter"))
+		}),
+		kw("Should Not Be Equal", "first, second, msg=None, values=True, ignore_case=False, strip_spaces=False, collapse_spaces=False", "Fails if the given objects are equal.", func(r *Runner, a *Bound) (any, error) {
+			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
+			first := normalizeValue(a.Get("first"), ic, strip, coll)
+			second := normalizeValue(a.Get("second"), ic, strip, coll)
+			if !pyexpr.Equal(first, second) {
+				return nil, nil
+			}
+			return nil, reportInequality(first, second, "==", a.Get("msg"), a.Get("values"), pyexpr.Str)
+		}),
+		kw("Should Be Equal As Integers", "first, second, msg=None, values=True, base=None", "Fails if objects are unequal after converting them to integers.", func(r *Runner, a *Bound) (any, error) {
+			f, err := ToInteger(a.Get("first"), a.Get("base"))
+			if err != nil {
+				return nil, err
+			}
+			s, err := ToInteger(a.Get("second"), a.Get("base"))
+			if err != nil {
+				return nil, err
+			}
+			return nil, r.shouldBeEqual(f, s, a.Get("msg"), a.Get("values"), "str")
+		}),
+		kw("Should Not Be Equal As Integers", "first, second, msg=None, values=True, base=None", "Fails if objects are equal after converting them to integers.", func(r *Runner, a *Bound) (any, error) {
+			f, err := ToInteger(a.Get("first"), a.Get("base"))
+			if err != nil {
+				return nil, err
+			}
+			s, err := ToInteger(a.Get("second"), a.Get("base"))
+			if err != nil {
+				return nil, err
+			}
+			if f != s {
+				return nil, nil
+			}
+			return nil, reportInequality(f, s, "==", a.Get("msg"), a.Get("values"), pyexpr.Str)
+		}),
+		kw("Should Be Equal As Numbers", "first, second, msg=None, values=True, precision=6", "Fails if objects are unequal after converting them to real numbers.", func(r *Runner, a *Bound) (any, error) {
+			f, err := ToNumber(a.Get("first"), a.Get("precision"))
+			if err != nil {
+				return nil, err
+			}
+			s, err := ToNumber(a.Get("second"), a.Get("precision"))
+			if err != nil {
+				return nil, err
+			}
+			if f == s {
+				return nil, nil
+			}
+			return nil, reportInequality(f, s, "!=", a.Get("msg"), a.Get("values"), pyexpr.Repr)
+		}),
+		kw("Should Not Be Equal As Numbers", "first, second, msg=None, values=True, precision=6", "Fails if objects are equal after converting them to real numbers.", func(r *Runner, a *Bound) (any, error) {
+			f, err := ToNumber(a.Get("first"), a.Get("precision"))
+			if err != nil {
+				return nil, err
+			}
+			s, err := ToNumber(a.Get("second"), a.Get("precision"))
+			if err != nil {
+				return nil, err
+			}
+			if f != s {
+				return nil, nil
+			}
+			return nil, reportInequality(f, s, "==", a.Get("msg"), a.Get("values"), pyexpr.Repr)
+		}),
+		kw("Should Be Equal As Strings", "first, second, msg=None, values=True, ignore_case=False, strip_spaces=False, formatter=str, collapse_spaces=False", "Fails if objects are unequal after converting them to strings.", func(r *Runner, a *Bound) (any, error) {
+			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
+			f := normalizeStr(pyexpr.Str(a.Get("first")), ic, strip, coll)
+			s := normalizeStr(pyexpr.Str(a.Get("second")), ic, strip, coll)
+			return nil, r.shouldBeEqual(f, s, a.Get("msg"), a.Get("values"), a.Str("formatter"))
+		}),
+		kw("Should Not Be Equal As Strings", "first, second, msg=None, values=True, ignore_case=False, strip_spaces=False, collapse_spaces=False", "Fails if objects are equal after converting them to strings.", func(r *Runner, a *Bound) (any, error) {
+			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
+			f := normalizeStr(pyexpr.Str(a.Get("first")), ic, strip, coll)
+			s := normalizeStr(pyexpr.Str(a.Get("second")), ic, strip, coll)
+			if f != s {
+				return nil, nil
+			}
+			return nil, reportInequality(f, s, "==", a.Get("msg"), a.Get("values"), pyexpr.Str)
+		}),
+		kw("Should Be True", "condition, msg=None", "Fails if the given condition is not true.", func(r *Runner, a *Bound) (any, error) {
+			ok, err := r.isTrue(a.Get("condition"))
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				if m, has := optString(a.Get("msg")); has {
+					return nil, &ExecError{Message: m}
+				}
+				return nil, failf("'%s' should be true.", pyexpr.Str(a.Get("condition")))
+			}
+			return nil, nil
+		}),
+		kw("Should Not Be True", "condition, msg=None", "Fails if the given condition is true.", func(r *Runner, a *Bound) (any, error) {
+			ok, err := r.isTrue(a.Get("condition"))
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				if m, has := optString(a.Get("msg")); has {
+					return nil, &ExecError{Message: m}
+				}
+				return nil, failf("'%s' should not be true.", pyexpr.Str(a.Get("condition")))
+			}
+			return nil, nil
+		}),
+		kw("Should Contain", "container, item, msg=None, values=True, ignore_case=False, strip_spaces=False, collapse_spaces=False", "Fails if container does not contain item one or more times.", func(r *Runner, a *Bound) (any, error) {
+			orig := a.Get("container")
+			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
+			container := normalizeValue(orig, ic, strip, coll)
+			item := normalizeValue(a.Get("item"), ic, strip, coll)
+			ok, err := containsValue(container, item)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				return nil, nil
+			}
+			_, isStr := orig.(string)
+			delim := "does not contain"
+			if !isStr {
+				delim = "does not contain value"
+			}
+			return nil, stringMsg(orig, a.Get("item"), a.Get("msg"), a.Get("values"), delim, isStr, true)
+		}),
+		kw("Should Not Contain", "container, item, msg=None, values=True, ignore_case=False, strip_spaces=False, collapse_spaces=False", "Fails if container contains item one or more times.", func(r *Runner, a *Bound) (any, error) {
+			orig := a.Get("container")
+			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
+			container := normalizeValue(orig, ic, strip, coll)
+			item := normalizeValue(a.Get("item"), ic, strip, coll)
+			ok, err := containsValue(container, item)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, nil
+			}
+			_, isStr := orig.(string)
+			delim := "contains"
+			if !isStr {
+				delim = "contains value"
+			}
+			return nil, stringMsg(orig, a.Get("item"), a.Get("msg"), a.Get("values"), delim, isStr, true)
+		}),
+		kw("Should Contain Any", "container, *items, **configuration", "Fails if container does not contain any of the *items.", func(r *Runner, a *Bound) (any, error) {
+			if len(a.VarArgs) == 0 {
+				return nil, failf("One or more items required.")
+			}
+			msg, values, ic, strip, coll := containConfig(a)
+			container := normalizeValue(a.Get("container"), ic, strip, coll)
+			for _, it := range a.VarArgs {
+				ok, err := containsValue(container, normalizeValue(it, ic, strip, coll))
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					return nil, nil
+				}
+			}
+			_, isStr := a.Get("container").(string)
+			return nil, stringMsg(a.Get("container"), seq2strComma(a.VarArgs), msg, values, "does not contain any of", isStr, false)
+		}),
+		kw("Should Not Contain Any", "container, *items, **configuration", "Fails if container contains one or more of the *items.", func(r *Runner, a *Bound) (any, error) {
+			if len(a.VarArgs) == 0 {
+				return nil, failf("One or more items required.")
+			}
+			msg, values, ic, strip, coll := containConfig(a)
+			container := normalizeValue(a.Get("container"), ic, strip, coll)
+			var found []any
+			for _, it := range a.VarArgs {
+				ok, err := containsValue(container, normalizeValue(it, ic, strip, coll))
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					found = append(found, it)
+				}
+			}
+			if len(found) == 0 {
+				return nil, nil
+			}
+			_, isStr := a.Get("container").(string)
+			return nil, stringMsg(a.Get("container"), seq2strComma(a.VarArgs), msg, values, "contains one or more of", isStr, false)
+		}),
+		kw("Should Contain X Times", "container, item, count, msg=None, ignore_case=False, strip_spaces=False, collapse_spaces=False", "Fails if container does not contain item count times.", func(r *Runner, a *Bound) (any, error) {
+			n, err := ToInteger(a.Get("count"), nil)
+			if err != nil {
+				return nil, err
+			}
+			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
+			x, err := countOf(normalizeValue(a.Get("container"), ic, strip, coll), normalizeValue(a.Get("item"), ic, strip, coll))
+			if err != nil {
+				return nil, err
+			}
+			if x == n {
+				return nil, nil
+			}
+			if m, ok := optString(a.Get("msg")); ok {
+				return nil, &ExecError{Message: m}
+			}
+			return nil, failf("%s contains '%s' %d time%s, not %d time%s.", pyexpr.Repr(a.Get("container")), pyexpr.Str(a.Get("item")), x, plural1(int(x)), n, plural1(int(n)))
+		}),
+		kw("Get Count", "container, item", "Returns and logs how many times item is found from container.", func(r *Runner, a *Bound) (any, error) {
+			n, err := countOf(a.Get("container"), a.Get("item"))
+			if err != nil {
+				return nil, err
+			}
+			r.Log("INFO", fmt.Sprintf("Item found from container %d time%s.", n, plural1(int(n))), false)
+			return n, nil
+		}),
+		kw("Should Be Empty", "item, msg=None", "Verifies that the given item is empty.", func(r *Runner, a *Bound) (any, error) {
+			n, err := getLength(a.Get("item"))
+			if err != nil {
+				return nil, err
+			}
+			if n > 0 {
+				if m, ok := optString(a.Get("msg")); ok {
+					return nil, &ExecError{Message: m}
+				}
+				return nil, failf("'%s' should be empty.", pyexpr.Str(a.Get("item")))
+			}
+			return nil, nil
+		}),
+		kw("Should Not Be Empty", "item, msg=None", "Verifies that the given item is not empty.", func(r *Runner, a *Bound) (any, error) {
+			n, err := getLength(a.Get("item"))
+			if err != nil {
+				return nil, err
+			}
+			if n == 0 {
+				if m, ok := optString(a.Get("msg")); ok {
+					return nil, &ExecError{Message: m}
+				}
+				return nil, failf("'%s' should not be empty.", pyexpr.Str(a.Get("item")))
+			}
+			return nil, nil
+		}),
+		kw("Length Should Be", "item, length, msg=None", "Verifies that the length of the given item is correct.", func(r *Runner, a *Bound) (any, error) {
+			want, err := ToInteger(a.Get("length"), nil)
+			if err != nil {
+				return nil, err
+			}
+			n, err := getLength(a.Get("item"))
+			if err != nil {
+				return nil, err
+			}
+			if int64(n) != want {
+				if m, ok := optString(a.Get("msg")); ok {
+					return nil, &ExecError{Message: m}
+				}
+				return nil, failf("Length of '%s' should be %d but is %d.", pyexpr.Str(a.Get("item")), want, n)
+			}
+			return nil, nil
+		}),
+		kw("Get Length", "item", "Returns and logs the length of the given item as an integer.", func(r *Runner, a *Bound) (any, error) {
+			n, err := getLength(a.Get("item"))
+			if err != nil {
+				return nil, err
+			}
+			r.Log("INFO", fmt.Sprintf("Length is %d.", n), false)
+			return int64(n), nil
+		}),
+		strCmp("Should Start With", "does not start with", false, strings.HasPrefix),
+		strCmp("Should Not Start With", "starts with", true, strings.HasPrefix),
+		strCmp("Should End With", "does not end with", false, strings.HasSuffix),
+		strCmp("Should Not End With", "ends with", true, strings.HasSuffix),
+		kw("Should Match", "string, pattern, msg=None, values=True, ignore_case=False", "Fails if the given string does not match the given pattern.", func(r *Runner, a *Bound) (any, error) {
+			if MatchGlob(a.Str("pattern"), a.Str("string"), a.Bool("ignore_case")) {
+				return nil, nil
+			}
+			return nil, stringMsg(a.Get("string"), a.Get("pattern"), a.Get("msg"), a.Get("values"), "does not match", true, true)
+		}),
+		kw("Should Not Match", "string, pattern, msg=None, values=True, ignore_case=False", "Fails if the given string matches the given pattern.", func(r *Runner, a *Bound) (any, error) {
+			if !MatchGlob(a.Str("pattern"), a.Str("string"), a.Bool("ignore_case")) {
+				return nil, nil
+			}
+			return nil, stringMsg(a.Get("string"), a.Get("pattern"), a.Get("msg"), a.Get("values"), "matches", true, true)
+		}),
+		kw("Should Match Regexp", "string, pattern, msg=None, values=True, flags=None", "Fails if string does not match pattern as a regular expression.", func(r *Runner, a *Bound) (any, error) {
+			re, err := compileFlags(a.Str("pattern"), a.Get("flags"))
+			if err != nil {
+				return nil, err
+			}
+			s := a.Str("string")
+			m := re.FindStringSubmatch(s)
+			if m == nil {
+				return nil, stringMsg(s, a.Get("pattern"), a.Get("msg"), a.Get("values"), "does not match", true, true)
+			}
+			if len(m) == 1 {
+				return m[0], nil
+			}
+			out := []any{m[0]}
+			for _, g := range m[1:] {
+				out = append(out, g)
+			}
+			return pyexpr.NewList(out...), nil
+		}),
+		kw("Should Not Match Regexp", "string, pattern, msg=None, values=True, flags=None", "Fails if string matches pattern as a regular expression.", func(r *Runner, a *Bound) (any, error) {
+			re, err := compileFlags(a.Str("pattern"), a.Get("flags"))
+			if err != nil {
+				return nil, err
+			}
+			if re.MatchString(a.Str("string")) {
+				return nil, stringMsg(a.Get("string"), a.Get("pattern"), a.Get("msg"), a.Get("values"), "matches", true, true)
+			}
+			return nil, nil
+		}),
+		kw("Set Variable", "*values", "Returns the given values which can then be assigned to a variables.", func(r *Runner, a *Bound) (any, error) {
+			switch len(a.VarArgs) {
+			case 0:
+				return "", nil
+			case 1:
+				return a.VarArgs[0], nil
+			}
+			return pyexpr.NewList(a.VarArgs...), nil
+		}),
+		lazy("Set Variable If", "Sets variable based on the given condition.", func(r *Runner, raw []string) (any, error) {
+			for {
+				if len(raw) < 2 {
+					return nil, failf("At least one value is required.")
+				}
+				cond, err := r.res.ReplaceScalar(raw[0])
+				if err != nil {
+					return nil, err
+				}
+				ok, err := r.isTrue(cond)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					return r.res.ReplaceScalar(raw[1])
+				}
+				rest := raw[2:]
+				if len(rest) == 0 {
+					return nil, nil
+				}
+				if len(rest) == 1 {
+					return r.res.ReplaceScalar(rest[0])
+				}
+				raw = rest
+			}
+		}),
+		lazy("Set Test Variable", "Makes a variable available everywhere within the scope of the current test.", func(r *Runner, raw []string) (any, error) {
+			return nil, r.setScopedVariable(raw, "Test")
+		}),
+		lazy("Set Task Variable", "Makes a variable available everywhere within the scope of the current task.", func(r *Runner, raw []string) (any, error) {
+			return nil, r.setScopedVariable(raw, "Task")
+		}),
+		lazy("Set Suite Variable", "Makes a variable available everywhere within the scope of the current suite.", func(r *Runner, raw []string) (any, error) {
+			return nil, r.setScopedVariable(raw, "Suite")
+		}),
+		lazy("Set Global Variable", "Makes a variable available globally in all tests and suites.", func(r *Runner, raw []string) (any, error) {
+			return nil, r.setScopedVariable(raw, "Global")
+		}),
+		lazy("Set Local Variable", "Makes a variable available everywhere within the local scope.", func(r *Runner, raw []string) (any, error) {
+			return nil, r.setScopedVariable(raw, "Local")
+		}),
+		lazy("Variable Should Exist", "Fails unless the given variable exists within the current scope.", func(r *Runner, raw []string) (any, error) {
+			if len(raw) == 0 || len(raw) > 2 {
+				return nil, failf("Keyword 'BuiltIn.Variable Should Exist' expected 1 to 2 arguments, got %d.", len(raw))
+			}
+			name, ident, err := r.variableName(raw[0])
+			if err != nil {
+				return nil, err
+			}
+			if _, ok := r.scopes.Get(name); ok {
+				return nil, nil
+			}
+			if len(raw) == 2 {
+				m, err := r.res.ReplaceString(raw[1])
+				if err != nil {
+					return nil, err
+				}
+				return nil, &ExecError{Message: m}
+			}
+			return nil, failf("Variable '%c{%s}' does not exist.", ident, name)
+		}),
+		lazy("Variable Should Not Exist", "Fails if the given variable exists within the current scope.", func(r *Runner, raw []string) (any, error) {
+			if len(raw) == 0 || len(raw) > 2 {
+				return nil, failf("Keyword 'BuiltIn.Variable Should Not Exist' expected 1 to 2 arguments, got %d.", len(raw))
+			}
+			name, ident, err := r.variableName(raw[0])
+			if err != nil {
+				return nil, err
+			}
+			if _, ok := r.scopes.Get(name); !ok {
+				return nil, nil
+			}
+			if len(raw) == 2 {
+				m, err := r.res.ReplaceString(raw[1])
+				if err != nil {
+					return nil, err
+				}
+				return nil, &ExecError{Message: m}
+			}
+			return nil, failf("Variable '%c{%s}' exists.", ident, name)
+		}),
+		lazy("Get Variable Value", "Returns variable value or default if the variable does not exist.", func(r *Runner, raw []string) (any, error) {
+			if len(raw) == 0 || len(raw) > 2 {
+				return nil, failf("Keyword 'BuiltIn.Get Variable Value' expected 1 to 2 arguments, got %d.", len(raw))
+			}
+			name, ident, err := r.variableName(raw[0])
+			if err != nil {
+				return nil, err
+			}
+			if v, err := r.res.Resolve(variables.Match{Identifier: ident, Base: name}); err == nil {
+				return v, nil
+			}
+			if len(raw) == 2 {
+				return r.res.ReplaceScalar(raw[1])
+			}
+			return nil, nil
+		}),
+		kw("Get Variables", "no_decoration=False", "Returns a dictionary containing all variables in the current scope.", func(r *Runner, a *Bound) (any, error) {
+			d := pyexpr.NewDict()
+			seen := map[string]bool{}
+			add := func(st *variables.Store) {
+				names := st.Names()
+				sort.Strings(names)
+				for _, n := range names {
+					key := normName(n)
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
+					v, _ := r.scopes.Get(n)
+					if a.Bool("no_decoration") {
+						d.Set(n, v)
+					} else {
+						d.Set("${"+n+"}", v)
+					}
+				}
+			}
+			add(r.scopes.Current())
+			add(r.scopes.Suite())
+			add(r.scopes.Global)
+			return d, nil
+		}),
+		kw("Log Variables", "level=INFO", "Logs all variables in the current scope with given log level.", func(r *Runner, a *Bound) (any, error) {
+			names := r.scopes.Global.Names()
+			names = append(names, r.scopes.Suite().Names()...)
+			names = append(names, r.scopes.Current().Names()...)
+			sort.Strings(names)
+			seen := map[string]bool{}
+			for _, n := range names {
+				if seen[normName(n)] {
+					continue
+				}
+				seen[normName(n)] = true
+				v, _ := r.scopes.Get(n)
+				r.Log(a.Str("level"), fmt.Sprintf("${%s} = %s", n, pyexpr.Str(v)), false)
+			}
+			return nil, nil
+		}),
+		kw("Replace Variables", "text", "Replaces variables in the given text with their current values.", func(r *Runner, a *Bound) (any, error) {
+			return r.res.ReplaceScalar(a.Str("text"))
+		}),
+		kw("Catenate", "*items", "Catenates the given items together and returns the resulted string.", func(r *Runner, a *Bound) (any, error) {
+			items := a.VarArgs
+			sep := " "
+			if len(items) > 0 {
+				if s, ok := items[0].(string); ok && strings.HasPrefix(s, "SEPARATOR=") {
+					sep, items = s[10:], items[1:]
+				}
+			}
+			parts := make([]string, len(items))
+			for i, it := range items {
+				parts[i] = pyexpr.Str(it)
+			}
+			res := strings.Join(parts, sep)
+			r.Log("INFO", res, false)
+			return res, nil
+		}),
+		kw("Create List", "*items", "Returns a list containing given items.", func(r *Runner, a *Bound) (any, error) {
+			return pyexpr.NewList(append([]any{}, a.VarArgs...)...), nil
+		}),
+		kw("Create Dictionary", "*items, **kwargs", "Creates and returns a dictionary based on the given items.", func(r *Runner, a *Bound) (any, error) {
+			d := pyexpr.NewDict()
+			items := a.VarArgs
+			var pairs []any
+			for _, it := range items {
+				if s, ok := it.(string); ok {
+					if k, v, named := splitNamed(s); named {
+						d.Set(variables.Unescape(k), variables.Unescape(v))
+						continue
+					}
+				}
+				pairs = append(pairs, it)
+			}
+			if len(pairs)%2 != 0 {
+				return nil, failf("Expected even number of keys and values, got %d.", len(pairs))
+			}
+			for i := 0; i < len(pairs); i += 2 {
+				d.Set(pairs[i], pairs[i+1])
+			}
+			if a.KwArgs != nil {
+				for _, k := range a.KwArgs.Keys() {
+					v, _ := a.KwArgs.Get(k)
+					d.Set(k, v)
+				}
+			}
+			return d, nil
+		}),
+		kw("Evaluate", "expression, modules=None, namespace=None", "Evaluates the given expression in Python and returns the result.", func(r *Runner, a *Bound) (any, error) {
+			var names map[string]any
+			if ns, ok := a.Get("namespace").(*pyexpr.Dict); ok {
+				names = map[string]any{}
+				for _, k := range ns.Keys() {
+					v, _ := ns.Get(k)
+					names[pyexpr.Str(k)] = v
+				}
+			}
+			if mods, ok := optString(a.Get("modules")); ok && mods != "" {
+				for _, m := range strings.Split(mods, ",") {
+					m = strings.TrimSpace(m)
+					if m == "" {
+						continue
+					}
+					if _, ok := pyexpr.StdModule(strings.Split(m, ".")[0]); !ok {
+						return nil, failf("Evaluating expression '%s' failed: ModuleNotFoundError: No module named '%s'", a.Str("expression"), m)
+					}
+				}
+			}
+			expr := a.Get("expression")
+			if s, ok := expr.(string); ok {
+				return r.Evaluate(s, names)
+			}
+			return expr, nil
+		}),
+		kw("Convert To Integer", "item, base=None", "Converts the given item to an integer number.", func(r *Runner, a *Bound) (any, error) {
+			return ToInteger(a.Get("item"), a.Get("base"))
+		}),
+		kw("Convert To Number", "item, precision=None", "Converts the given item to a floating point number.", func(r *Runner, a *Bound) (any, error) {
+			return ToNumber(a.Get("item"), a.Get("precision"))
+		}),
+		kw("Convert To String", "item", "Converts the given item to a Unicode string.", func(r *Runner, a *Bound) (any, error) {
+			return pyexpr.Str(a.Get("item")), nil
+		}),
+		kw("Convert To Boolean", "item", "Converts the given item to Boolean true or false.", func(r *Runner, a *Bound) (any, error) {
+			return toBoolean(a.Get("item")), nil
+		}),
+		kw("Convert To Hex", "item, base=None, prefix=None, length=None, lowercase=False", "Converts the given item to a hexadecimal string.", func(r *Runner, a *Bound) (any, error) {
+			return convertBase(a, 16)
+		}),
+		kw("Convert To Octal", "item, base=None, prefix=None, length=None", "Converts the given item to an octal string.", func(r *Runner, a *Bound) (any, error) {
+			return convertBase(a, 8)
+		}),
+		kw("Convert To Binary", "item, base=None, prefix=None, length=None", "Converts the given item to a binary string.", func(r *Runner, a *Bound) (any, error) {
+			return convertBase(a, 2)
+		}),
+		kw("Convert To Bytes", "input, input_type=text", "Converts the given input to bytes according to the input_type.", func(r *Runner, a *Bound) (any, error) {
+			switch strings.ToLower(a.Str("input_type")) {
+			case "text", "":
+				return []byte(a.Str("input")), nil
+			case "int":
+				var out []byte
+				for _, f := range strings.Fields(a.Str("input")) {
+					n, err := strconv.Atoi(f)
+					if err != nil || n < 0 || n > 255 {
+						return nil, failf("Creating bytes failed: Invalid integer '%s'.", f)
+					}
+					out = append(out, byte(n))
+				}
+				return out, nil
+			}
+			return nil, failf("Invalid input type '%s'.", a.Str("input_type"))
+		}),
+		kw("Get Time", "format=timestamp, time_=NOW", "Returns the given time in the requested format.", func(r *Runner, a *Bound) (any, error) {
+			return getTime(a.Str("format"), a.Str("time_"))
+		}),
+		kw("Sleep", "time_, reason=None", "Pauses the test executed for the given time.", func(r *Runner, a *Bound) (any, error) {
+			d, err := ParseTime(a.Str("time_"))
+			if err != nil {
+				return nil, failf("%v", err)
+			}
+			if d < 0 {
+				d = 0
+			}
+			select {
+			case <-time.After(d):
+			case <-r.ctx.Done():
+				return nil, r.checkTimeout()
+			}
+			r.Log("INFO", "Slept "+SecsToTimestr(d)+".", false)
+			if reason, ok := optString(a.Get("reason")); ok {
+				r.Log("INFO", reason, false)
+			}
+			return nil, nil
+		}),
+		kw("Set Tags", "*tags", "Adds given tags for the current test or all tests in a suite.", func(r *Runner, a *Bound) (any, error) {
+			if r.test == nil {
+				return nil, nil
+			}
+			for _, t := range a.VarArgs {
+				r.test.Tags = AddTag(r.test.Tags, pyexpr.Str(t))
+			}
+			r.refreshTags()
+			r.Log("INFO", "Set tag"+plural1(len(a.VarArgs))+" "+seq2str(a.VarArgs)+".", false)
+			return nil, nil
+		}),
+		kw("Remove Tags", "*tags", "Removes given tags from the current test or all tests in a suite.", func(r *Runner, a *Bound) (any, error) {
+			if r.test == nil {
+				return nil, nil
+			}
+			var kept []string
+			for _, t := range r.test.Tags {
+				remove := false
+				for _, p := range a.VarArgs {
+					if globMatch(pyexpr.Str(p), t, true) {
+						remove = true
+					}
+				}
+				if !remove {
+					kept = append(kept, t)
+				}
+			}
+			r.test.Tags = kept
+			r.refreshTags()
+			r.Log("INFO", "Removed tag"+plural1(len(a.VarArgs))+" "+seq2str(a.VarArgs)+".", false)
+			return nil, nil
+		}),
+		kw("Set Test Message", "message, append=False, separator= ", "Sets message for the current test case.", func(r *Runner, a *Bound) (any, error) {
+			if r.testMessage == nil || r.test == nil {
+				return nil, failf("'Set Test Message' keyword cannot be used in suite setup or teardown.")
+			}
+			msg := a.Str("message")
+			if a.Bool("append") && *r.testMessage != "" {
+				msg = *r.testMessage + a.Str("separator") + msg
+			}
+			*r.testMessage = msg
+			r.Log("INFO", "Set test message to:\n"+msg, false)
+			return nil, nil
+		}),
+		kw("Set Test Documentation", "doc, append=False, separator= ", "Sets documentation for the current test case.", func(r *Runner, a *Bound) (any, error) {
+			if r.test == nil {
+				return nil, failf("'Set Test Documentation' keyword cannot be used in suite setup or teardown.")
+			}
+			doc := a.Str("doc")
+			if a.Bool("append") && r.test.Doc != "" {
+				doc = r.test.Doc + a.Str("separator") + doc
+			}
+			r.test.Doc = doc
+			r.scopes.SetTest("TEST DOCUMENTATION", doc)
+			return nil, nil
+		}),
+		kw("Set Suite Documentation", "doc, append=False, top=False, separator= ", "Sets documentation for the current test suite.", func(r *Runner, a *Bound) (any, error) {
+			s := r.suite
+			if a.Bool("top") {
+				for s.Parent != nil {
+					s = s.Parent
+				}
+			}
+			doc := a.Str("doc")
+			if a.Bool("append") && s.Doc != "" {
+				doc = s.Doc + a.Str("separator") + doc
+			}
+			s.Doc = doc
+			r.scopes.SetSuite("SUITE DOCUMENTATION", doc)
+			return nil, nil
+		}),
+		kw("Set Suite Metadata", "name, value, append=False, top=False, separator= ", "Sets metadata for the current test suite.", func(r *Runner, a *Bound) (any, error) {
+			s := r.suite
+			if a.Bool("top") {
+				for s.Parent != nil {
+					s = s.Parent
+				}
+			}
+			name, value := a.Str("name"), a.Str("value")
+			for i, m := range s.Metadata {
+				if normName(m[0]) == normName(name) {
+					if a.Bool("append") && m[1] != "" {
+						value = m[1] + a.Str("separator") + value
+					}
+					s.Metadata[i][1] = value
+					return nil, nil
+				}
+			}
+			s.Metadata = append(s.Metadata, [2]string{name, value})
+			return nil, nil
+		}),
+		kw("Set Library Search Order", "*search_order", "Sets the resolution order to use when a name matches multiple keywords.", func(r *Runner, a *Bound) (any, error) {
+			old := make([]any, len(r.searchOrder))
+			for i, s := range r.searchOrder {
+				old[i] = s
+			}
+			r.searchOrder = nil
+			for _, s := range a.VarArgs {
+				r.searchOrder = append(r.searchOrder, pyexpr.Str(s))
+			}
+			return pyexpr.NewList(old...), nil
+		}),
+		kw("Keyword Should Exist", "name, msg=None", "Fails unless the given keyword exists in the current scope.", func(r *Runner, a *Bound) (any, error) {
+			h, err := r.findKeyword(a.Str("name"))
+			if err != nil {
+				if m, ok := optString(a.Get("msg")); ok {
+					return nil, &ExecError{Message: m}
+				}
+				return nil, err
+			}
+			if h == nil {
+				if m, ok := optString(a.Get("msg")); ok {
+					return nil, &ExecError{Message: m}
+				}
+				return nil, failf("No keyword with name '%s' found.", a.Str("name"))
+			}
+			return nil, nil
+		}),
+		kw("Import Resource", "path", "Imports a resource file with the given path.", func(r *Runner, a *Bound) (any, error) {
+			from := r.suiteModel.Source
+			return nil, r.importOne(r.ns, &ResourceFile{Source: from}, Import{Kind: "Resource", Name: a.Str("path")})
+		}),
+		kw("Import Library", "name, *args", "Imports a library with the given name and optional arguments.", func(r *Runner, a *Bound) (any, error) {
+			args := a.VarArgs
+			alias := ""
+			if len(args) >= 2 && (pyexpr.Str(args[len(args)-2]) == "AS" || pyexpr.Str(args[len(args)-2]) == "WITH NAME") {
+				alias = pyexpr.Str(args[len(args)-1])
+				args = args[:len(args)-2]
+			}
+			return nil, r.importLibrary(r.ns, a.Str("name"), args, alias)
+		}),
+		kw("Import Variables", "path, *args", "Imports a variable file with the given path and optional arguments.", func(r *Runner, a *Bound) (any, error) {
+			return nil, r.importVariableFile(resolvePath(a.Str("path"), r.suiteModel.Source), a.Str("path"))
+		}),
+		kw("Regexp Escape", "*patterns", "Returns each argument string escaped for use as a regular expression.", func(r *Runner, a *Bound) (any, error) {
+			out := make([]any, len(a.VarArgs))
+			for i, p := range a.VarArgs {
+				out[i] = pyRegexpEscape(pyexpr.Str(p))
+			}
+			if len(out) == 1 {
+				return out[0], nil
+			}
+			return pyexpr.NewList(out...), nil
+		}),
+		kw("Call Method", "object, method_name, *args, **kwargs", "Calls the named method of the given object with the provided arguments.", func(r *Runner, a *Bound) (any, error) {
+			m, err := pyexpr.GetAttr(a.Get("object"), a.Str("method_name"))
+			if err != nil {
+				return nil, failf("Object '%s' does not have method '%s'.", pyexpr.Str(a.Get("object")), a.Str("method_name"))
+			}
+			kwargs := map[string]any{}
+			if a.KwArgs != nil {
+				for _, k := range a.KwArgs.Keys() {
+					v, _ := a.KwArgs.Get(k)
+					kwargs[pyexpr.Str(k)] = v
+				}
+			}
+			v, err := pyexpr.Call(m, a.VarArgs, kwargs)
+			if err != nil {
+				return nil, failf("Calling method '%s' failed: %v", a.Str("method_name"), err)
+			}
+			return v, nil
+		}),
+		kw("Return From Keyword", "*return_values", "Returns from the enclosing user keyword.", func(r *Runner, a *Bound) (any, error) {
+			if len(r.kwStack) == 0 {
+				return nil, failf("Cannot 'Return From Keyword' outside a user keyword.")
+			}
+			return nil, &ExecError{Kind: KindReturn, Returns: a.VarArgs}
+		}),
+		kw("Return From Keyword If", "condition, *return_values", "Returns from the enclosing user keyword if condition is true.", func(r *Runner, a *Bound) (any, error) {
+			ok, err := r.isTrue(a.Get("condition"))
+			if err != nil || !ok {
+				return nil, err
+			}
+			if len(r.kwStack) == 0 {
+				return nil, failf("Cannot 'Return From Keyword If' outside a user keyword.")
+			}
+			return nil, &ExecError{Kind: KindReturn, Returns: a.VarArgs}
+		}),
+		kw("Exit For Loop", "", "Stops executing the enclosing FOR loop.", func(r *Runner, a *Bound) (any, error) {
+			return nil, &ExecError{Kind: KindBreak}
+		}),
+		kw("Exit For Loop If", "condition", "Stops executing the enclosing FOR loop if the condition is true.", func(r *Runner, a *Bound) (any, error) {
+			ok, err := r.isTrue(a.Get("condition"))
+			if err != nil || !ok {
+				return nil, err
+			}
+			return nil, &ExecError{Kind: KindBreak}
+		}),
+		kw("Continue For Loop", "", "Skips the current FOR loop iteration and continues from the next.", func(r *Runner, a *Bound) (any, error) {
+			return nil, &ExecError{Kind: KindContinue}
+		}),
+		kw("Continue For Loop If", "condition", "Skips the current FOR loop iteration if the condition is true.", func(r *Runner, a *Bound) (any, error) {
+			ok, err := r.isTrue(a.Get("condition"))
+			if err != nil || !ok {
+				return nil, err
+			}
+			return nil, &ExecError{Kind: KindContinue}
+		}),
+		lazy("Run Keyword", "Executes the given keyword with the given arguments.", func(r *Runner, raw []string) (any, error) {
+			return r.runNested(raw, 0)
+		}),
+		lazy("Run Keywords", "Executes all the given keywords in a sequence.", func(r *Runner, raw []string) (any, error) {
+			var failures []*ExecError
+			for _, group := range splitAnd(raw) {
+				if len(group) == 0 {
+					return nil, failf("Incorrect use of AND.")
+				}
+				_, err := r.runNested(group, 0)
+				if err != nil {
+					e := asExec(err)
+					if e.canContinue(r.teardown > 0) {
+						failures = append(failures, e)
+						continue
+					}
+					if len(failures) > 0 {
+						return nil, combine(append(failures, e))
+					}
+					return nil, e
+				}
+			}
+			return nil, failuresOrNil(failures)
+		}),
+		lazy("Run Keyword If", "Runs the given keyword with the given arguments, if condition is true.", func(r *Runner, raw []string) (any, error) {
+			return r.runKeywordIf(raw)
+		}),
+		lazy("Run Keyword Unless", "Runs the given keyword with the given arguments if condition is false.", func(r *Runner, raw []string) (any, error) {
+			if len(raw) < 2 {
+				return nil, failf("Keyword 'BuiltIn.Run Keyword Unless' expected at least 2 arguments, got %d.", len(raw))
+			}
+			cond, err := r.res.ReplaceScalar(raw[0])
+			if err != nil {
+				return nil, err
+			}
+			ok, err := r.isTrue(cond)
+			if err != nil || ok {
+				return nil, err
+			}
+			return r.runNested(raw, 1)
+		}),
+		lazy("Run Keyword And Ignore Error", "Runs the given keyword with the given arguments and ignores possible error.", func(r *Runner, raw []string) (any, error) {
+			v, err := r.runNested(raw, 0)
+			if err != nil {
+				e := asExec(err)
+				if !catchable(e) {
+					return nil, e
+				}
+				return &pyexpr.List{Items: []any{"FAIL", e.Message}, Tuple: true}, nil
+			}
+			return &pyexpr.List{Items: []any{"PASS", v}, Tuple: true}, nil
+		}),
+		lazy("Run Keyword And Warn On Failure", "Runs the specified keyword logs a warning if the keyword fails.", func(r *Runner, raw []string) (any, error) {
+			v, err := r.runNested(raw, 0)
+			if err != nil {
+				e := asExec(err)
+				if !catchable(e) {
+					return nil, e
+				}
+				r.Log("WARN", "Executing keyword '"+raw[0]+"' failed:\n"+e.Message, false)
+				return &pyexpr.List{Items: []any{"FAIL", e.Message}, Tuple: true}, nil
+			}
+			return &pyexpr.List{Items: []any{"PASS", v}, Tuple: true}, nil
+		}),
+		lazy("Run Keyword And Return Status", "Runs the given keyword with given arguments and returns the status as a Boolean value.", func(r *Runner, raw []string) (any, error) {
+			_, err := r.runNested(raw, 0)
+			if err != nil {
+				e := asExec(err)
+				if !catchable(e) {
+					return nil, e
+				}
+				return false, nil
+			}
+			return true, nil
+		}),
+		lazy("Run Keyword And Continue On Failure", "Runs the keyword and continues execution even if a failure occurs.", func(r *Runner, raw []string) (any, error) {
+			v, err := r.runNested(raw, 0)
+			if err != nil {
+				e := asExec(err)
+				if e.Kind == KindFail && !e.Exit {
+					e.Continuable = true
+				}
+				return nil, e
+			}
+			return v, nil
+		}),
+		lazy("Run Keyword And Expect Error", "Runs the keyword and checks that the expected error occurred.", func(r *Runner, raw []string) (any, error) {
+			vals, _, err := r.resolveFirst(raw, 1)
+			if err != nil {
+				return nil, err
+			}
+			if len(vals) == 0 {
+				return nil, failf("Keyword 'BuiltIn.Run Keyword And Expect Error' expected at least 2 arguments, got 0.")
+			}
+			expected := pyexpr.Str(vals[0])
+			_, kerr := r.runNested(raw, 1)
+			if kerr == nil {
+				return nil, failf("Expected error '%s' did not occur.", expected)
+			}
+			e := asExec(kerr)
+			if !catchable(e) {
+				return nil, e
+			}
+			if !r.expectError(expected, e.Message) {
+				return nil, failf("Expected error '%s' but got '%s'.", expected, e.Message)
+			}
+			return e.Message, nil
+		}),
+		lazy("Run Keyword And Return", "Runs the specified keyword and returns from the enclosing user keyword.", func(r *Runner, raw []string) (any, error) {
+			v, err := r.runNested(raw, 0)
+			if err != nil {
+				return nil, err
+			}
+			return nil, &ExecError{Kind: KindReturn, Returns: []any{v}}
+		}),
+		lazy("Run Keyword And Return If", "Runs the specified keyword and returns from the enclosing user keyword.", func(r *Runner, raw []string) (any, error) {
+			if len(raw) < 2 {
+				return nil, failf("Keyword 'BuiltIn.Run Keyword And Return If' expected at least 2 arguments, got %d.", len(raw))
+			}
+			cond, err := r.res.ReplaceScalar(raw[0])
+			if err != nil {
+				return nil, err
+			}
+			ok, err := r.isTrue(cond)
+			if err != nil || !ok {
+				return nil, err
+			}
+			v, err := r.runNested(raw, 1)
+			if err != nil {
+				return nil, err
+			}
+			return nil, &ExecError{Kind: KindReturn, Returns: []any{v}}
+		}),
+		lazy("Repeat Keyword", "Executes the specified keyword multiple times.", func(r *Runner, raw []string) (any, error) {
+			if len(raw) < 2 {
+				return nil, failf("Keyword 'BuiltIn.Repeat Keyword' expected at least 2 arguments, got %d.", len(raw))
+			}
+			rep, err := r.res.ReplaceString(raw[0])
+			if err != nil {
+				return nil, err
+			}
+			times := strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rep)), "times"), "x"))
+			if n, err := strconv.Atoi(strings.TrimSpace(times)); err == nil {
+				for i := 0; i < n; i++ {
+					r.Log("INFO", fmt.Sprintf("Repeating keyword, round %d/%d.", i+1, n), false)
+					if _, err := r.runNested(raw, 1); err != nil {
+						return nil, err
+					}
+				}
+				if n <= 0 {
+					r.Log("INFO", "Keyword '"+raw[1]+"' repeated zero times.", false)
+				}
+				return nil, nil
+			}
+			d, err := ParseTime(rep)
+			if err != nil {
+				return nil, failf("Invalid time string '%s'.", rep)
+			}
+			end := time.Now().Add(d)
+			for i := 1; time.Now().Before(end); i++ {
+				r.Log("INFO", fmt.Sprintf("Repeating keyword, round %d, %s remaining.", i, SecsToTimestr(time.Until(end))), false)
+				if _, err := r.runNested(raw, 1); err != nil {
+					return nil, err
+				}
+			}
+			return nil, nil
+		}),
+		lazy("Wait Until Keyword Succeeds", "Runs the specified keyword and retries if it fails.", func(r *Runner, raw []string) (any, error) {
+			return r.waitUntilSucceeds(raw)
+		}),
+		lazy("Run Keyword If Test Failed", "Runs the given keyword with the given arguments, if the test failed.", func(r *Runner, raw []string) (any, error) {
+			return r.runIfTestStatus(raw, FAIL, "Run Keyword If Test Failed")
+		}),
+		lazy("Run Keyword If Test Passed", "Runs the given keyword with the given arguments, if the test passed.", func(r *Runner, raw []string) (any, error) {
+			return r.runIfTestStatus(raw, PASS, "Run Keyword If Test Passed")
+		}),
+		lazy("Run Keyword If Timeout Occurred", "Runs the given keyword if either a test or a keyword timeout has occurred.", func(r *Runner, raw []string) (any, error) {
+			if r.test == nil || r.teardown == 0 {
+				return nil, failf("Keyword 'Run Keyword If Timeout Occurred' can only be used in test teardown.")
+			}
+			if msg, ok := r.scopes.Get("TEST MESSAGE"); ok && strings.Contains(pyexpr.Str(msg), "timeout") && strings.Contains(pyexpr.Str(msg), "exceeded") {
+				return r.runNested(raw, 0)
+			}
+			return nil, nil
+		}),
+		lazy("Run Keyword If All Tests Passed", "Runs the given keyword with the given arguments, if all tests passed.", func(r *Runner, raw []string) (any, error) {
+			if r.test != nil {
+				return nil, failf("Keyword 'Run Keyword If All Tests Passed' can only be used in suite teardown.")
+			}
+			if r.suite.Stats().Fail == 0 {
+				return r.runNested(raw, 0)
+			}
+			return nil, nil
+		}),
+		lazy("Run Keyword If Any Tests Failed", "Runs the given keyword with the given arguments, if one or more tests failed.", func(r *Runner, raw []string) (any, error) {
+			if r.test != nil {
+				return nil, failf("Keyword 'Run Keyword If Any Tests Failed' can only be used in suite teardown.")
+			}
+			if r.suite.Stats().Fail > 0 {
+				return r.runNested(raw, 0)
+			}
+			return nil, nil
+		}),
+		kw("Get Library Instance", "name=None, all=False", "Returns the currently active instance of the specified library.", func(r *Runner, a *Bound) (any, error) {
+			return nil, failf("Get Library Instance is not supported by native libraries.")
+		}),
+		kw("Reload Library", "name_or_instance", "Rechecks what keywords the specified library provides.", func(r *Runner, a *Bound) (any, error) {
+			return nil, nil
+		}),
+	}
+	return NewLibrary("BuiltIn", true, k)
+}
+
+func containConfig(a *Bound) (any, any, bool, any, bool) {
+	var msg, values any = nil, true
+	ic, coll := false, false
+	var strip any = false
+	if a.KwArgs != nil {
+		for _, k := range a.KwArgs.Keys() {
+			v, _ := a.KwArgs.Get(k)
+			switch pyexpr.Str(k) {
+			case "msg":
+				msg = v
+			case "values":
+				values = v
+			case "ignore_case":
+				ic = IsTruthy(v)
+			case "strip_spaces":
+				strip = v
+				if s, ok := v.(string); ok && !(strings.EqualFold(s, "LEADING") || strings.EqualFold(s, "TRAILING")) {
+					strip = IsTruthy(s)
+				}
+			case "collapse_spaces":
+				coll = IsTruthy(v)
+			}
+		}
+	}
+	return msg, values, ic, strip, coll
+}
+
+func strCmp(name, delim string, negate bool, f func(string, string) bool) *LibKeyword {
+	arg := map[bool]string{false: "str1, str2"}[false]
+	return kw(name, arg+", msg=None, values=True, ignore_case=False, strip_spaces=False, collapse_spaces=False", "", func(r *Runner, a *Bound) (any, error) {
+		ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
+		s1 := normalizeStr(a.Str("str1"), ic, strip, coll)
+		s2 := normalizeStr(a.Str("str2"), ic, strip, coll)
+		if f(s1, s2) != negate {
+			return nil, nil
+		}
+		return nil, stringMsg(a.Get("str1"), a.Get("str2"), a.Get("msg"), a.Get("values"), delim, true, true)
+	})
+}
+
+func countOf(container, item any) (int64, error) {
+	switch c := container.(type) {
+	case string:
+		s, ok := item.(string)
+		if !ok {
+			s = pyexpr.Str(item)
+		}
+		if s == "" {
+			return int64(len([]rune(c)) + 1), nil
+		}
+		return int64(strings.Count(c, s)), nil
+	case *pyexpr.List:
+		n := int64(0)
+		for _, it := range c.Items {
+			if pyexpr.Equal(it, item) {
+				n++
+			}
+		}
+		return n, nil
+	case *pyexpr.Dict:
+		if _, ok := c.Get(item); ok {
+			return 1, nil
+		}
+		return 0, nil
+	}
+	return 0, failf("Converting '%s' to list failed: TypeError: '%s' object is not iterable", pyexpr.Str(container), pyexpr.TypeName(container))
+}
+
+func compileFlags(pattern string, flags any) (*regexp.Regexp, error) {
+	f := int64(0)
+	if s, ok := optString(flags); ok {
+		for _, part := range strings.Split(s, "|") {
+			switch strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(part), "re."))) {
+			case "IGNORECASE", "I":
+				f |= 2
+			case "MULTILINE", "M":
+				f |= 8
+			case "DOTALL", "S":
+				f |= 16
+			}
+		}
+	}
+	re, err := pyexpr.CompileRegexp(pattern, f)
+	if err != nil {
+		return nil, failf("Invalid regular expression '%s': %v", pattern, err)
+	}
+	return re, nil
+}
+
+func pyRegexpEscape(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r < 128 && !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func convertBase(a *Bound, base int) (any, error) {
+	n, err := ToInteger(a.Get("item"), a.Get("base"))
+	if err != nil {
+		return nil, err
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	s := strings.ToUpper(strconv.FormatInt(n, base))
+	if a.Bool("lowercase") {
+		s = strings.ToLower(s)
+	}
+	if l, ok := optString(a.Get("length")); ok {
+		ln, err := strconv.Atoi(l)
+		if err == nil && len(s) < ln {
+			s = strings.Repeat("0", ln-len(s)) + s
+		}
+	}
+	if p, ok := optString(a.Get("prefix")); ok {
+		s = p + s
+	}
+	if neg {
+		s = "-" + s
+	}
+	return s, nil
+}
+
+func convertType(v any, t string) (any, error) {
+	switch strings.ToLower(t) {
+	case "int", "integer":
+		return ToInteger(v, nil)
+	case "float", "number":
+		return ToNumber(v, nil)
+	case "str", "string":
+		return pyexpr.Str(v), nil
+	case "bool", "boolean":
+		return toBoolean(v), nil
+	case "list":
+		if s, ok := v.(string); ok {
+			return pyexpr.Evaluate(s, nil)
+		}
+		return v, nil
+	case "dict", "dictionary":
+		if s, ok := v.(string); ok {
+			return pyexpr.Evaluate(s, nil)
+		}
+		return v, nil
+	}
+	return v, nil
+}
+
+func getTime(format, when string) (any, error) {
+	t := time.Now()
+	w := strings.ToUpper(strings.ReplaceAll(when, " ", ""))
+	switch {
+	case w == "" || w == "NOW":
+	case strings.HasPrefix(w, "NOW+") || strings.HasPrefix(w, "NOW-"):
+		d, err := ParseTime(when[strings.IndexAny(when, "+-")+1:])
+		if err != nil {
+			return nil, err
+		}
+		if w[3] == '-' {
+			d = -d
+		}
+		t = t.Add(d)
+	case w == "UTC":
+		t = t.UTC()
+	default:
+		if n, err := strconv.ParseFloat(when, 64); err == nil {
+			t = time.Unix(0, int64(n*1e9))
+		} else if pt, err := time.ParseInLocation("2006-01-02 15:04:05", when, time.Local); err == nil {
+			t = pt
+		} else {
+			return nil, failf("Invalid time format '%s'.", when)
+		}
+	}
+	f := strings.ToLower(format)
+	if strings.Contains(f, "epoch") {
+		return t.Unix(), nil
+	}
+	parts := map[string]string{
+		"year": t.Format("2006"), "month": t.Format("01"), "day": t.Format("02"),
+		"hour": t.Format("15"), "min": t.Format("04"), "sec": t.Format("05"),
+	}
+	var out []any
+	for _, key := range []string{"year", "month", "day", "hour", "min", "sec"} {
+		if strings.Contains(f, key) {
+			out = append(out, parts[key])
+		}
+	}
+	if len(out) == 0 {
+		return t.Format("2006-01-02 15:04:05"), nil
+	}
+	if len(out) == 1 {
+		return out[0], nil
+	}
+	return pyexpr.NewList(out...), nil
+}
+
+func (r *Runner) isTrue(v any) (bool, error) {
+	if s, ok := v.(string); ok {
+		val, err := r.Evaluate(s, nil)
+		if err != nil {
+			return false, err
+		}
+		return pyexpr.Truthy(val), nil
+	}
+	return pyexpr.Truthy(v), nil
+}
+
+func (r *Runner) refreshTags() {
+	tags := make([]any, len(r.test.Tags))
+	for i, t := range r.test.Tags {
+		tags[i] = t
+	}
+	r.scopes.SetTest("TEST TAGS", pyexpr.NewList(tags...))
+}
+
+func (r *Runner) alterTags(tags []any) {
+	if r.test == nil || len(tags) == 0 {
+		return
+	}
+	for _, t := range tags {
+		s := pyexpr.Str(t)
+		if strings.HasPrefix(s, "-") {
+			var kept []string
+			for _, x := range r.test.Tags {
+				if !globMatch(s[1:], x, true) {
+					kept = append(kept, x)
+				}
+			}
+			r.test.Tags = kept
+			continue
+		}
+		r.test.Tags = AddTag(r.test.Tags, s)
+	}
+	r.refreshTags()
+}
+
+func (r *Runner) runKeywordIf(raw []string) (any, error) {
+	if len(raw) < 2 {
+		return nil, failf("Keyword 'BuiltIn.Run Keyword If' expected at least 2 arguments, got %d.", len(raw))
+	}
+	cond, err := r.res.ReplaceScalar(raw[0])
+	if err != nil {
+		return nil, err
+	}
+	rest := raw[1:]
+	branch := rest
+	var elseIdx = -1
+	for i, a := range rest {
+		if a == "ELSE IF" || a == "ELSE" {
+			elseIdx = i
+			break
+		}
+	}
+	if elseIdx >= 0 {
+		branch = rest[:elseIdx]
+	}
+	ok, err := r.isTrue(cond)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		if len(branch) == 0 {
+			return nil, failf("Keyword name cannot be empty.")
+		}
+		return r.runNested(branch, 0)
+	}
+	if elseIdx < 0 {
+		return nil, nil
+	}
+	if rest[elseIdx] == "ELSE" {
+		if len(rest[elseIdx+1:]) == 0 {
+			return nil, failf("Keyword name cannot be empty.")
+		}
+		return r.runNested(rest[elseIdx+1:], 0)
+	}
+	return r.runKeywordIf(rest[elseIdx+1:])
+}
+
+func (r *Runner) runIfTestStatus(raw []string, status, name string) (any, error) {
+	if r.test == nil || r.teardown == 0 {
+		return nil, failf("Keyword '%s' can only be used in test teardown.", name)
+	}
+	st, _ := r.scopes.Get("TEST STATUS")
+	if pyexpr.Str(st) == status {
+		return r.runNested(raw, 0)
+	}
+	return nil, nil
+}
+
+func (r *Runner) waitUntilSucceeds(raw []string) (any, error) {
+	vals, rest, err := r.resolveFirst(raw, 2)
+	if err != nil {
+		return nil, err
+	}
+	if len(vals) < 2 || len(rest) == 0 {
+		return nil, failf("Keyword 'BuiltIn.Wait Until Keyword Succeeds' expected at least 3 arguments, got %d.", len(raw))
+	}
+	retry, interval := pyexpr.Str(vals[0]), pyexpr.Str(vals[1])
+	count := -1
+	var timeout time.Duration
+	rt := strings.ToLower(strings.TrimSpace(retry))
+	if strings.HasSuffix(rt, "x") || strings.HasSuffix(rt, "times") || strings.HasSuffix(rt, "time") {
+		n, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(rt, "times"), "time"), "x")))
+		if err != nil || n <= 0 {
+			return nil, failf("Retry count %s is not a positive number.", retry)
+		}
+		count = n
+	} else {
+		d, err := ParseTime(retry)
+		if err != nil {
+			return nil, failf("Invalid time string '%s'.", retry)
+		}
+		timeout = d
+	}
+	wait, err := ParseTime(strings.TrimPrefix(strings.TrimSpace(interval), "strict:"))
+	if err != nil {
+		return nil, failf("Invalid time string '%s'.", interval)
+	}
+	start := time.Now()
+	name := rest[0]
+	for attempt := 1; ; attempt++ {
+		v, err := r.RunKeywordItems(itemName(name, r), rest[1:])
+		if err == nil {
+			return v, nil
+		}
+		e := asExec(err)
+		if !catchable(e) || e.Kind == KindTimeout {
+			return nil, e
+		}
+		if count > 0 && attempt >= count {
+			return nil, failf("Keyword '%s' failed after retrying %d time%s. The last error was: %s", itemName(name, r), count, plural1(count), e.Message)
+		}
+		if count < 0 && time.Since(start)+wait > timeout {
+			return nil, failf("Keyword '%s' failed after retrying for %s. The last error was: %s", itemName(name, r), SecsToTimestr(timeout), e.Message)
+		}
+		select {
+		case <-time.After(wait):
+		case <-r.ctx.Done():
+			return nil, r.checkTimeout()
+		}
+	}
+}
+
+func itemName(it argItem, r *Runner) string {
+	if it.lazy {
+		if s, err := r.res.ReplaceString(it.raw); err == nil {
+			return s
+		}
+		return it.raw
+	}
+	return pyexpr.Str(it.value)
+}
+
+func (r *Runner) console(text string, noNewline bool) {
+	w := r.opts.Console
+	if w == nil {
+		w = os.Stdout
+	}
+	if noNewline {
+		fmt.Fprint(w, text)
+		return
+	}
+	fmt.Fprintln(w, text)
+}

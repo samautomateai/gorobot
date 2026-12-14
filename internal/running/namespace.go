@@ -1,0 +1,522 @@
+package running
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/samautomateai/gorobot/internal/pyexpr"
+	"github.com/samautomateai/gorobot/internal/syntax"
+	"github.com/samautomateai/gorobot/internal/variables"
+)
+
+// LibKeyword is a natively implemented library keyword.
+type LibKeyword struct {
+	Name string
+	Spec ArgSpec
+	Doc  string
+	Run  func(r *Runner, a *Bound) (any, error)
+	// Lazy keywords receive raw (unresolved) argument strings in VarArgs,
+	// used by Run Keyword If style keywords whose branches must not be resolved eagerly.
+	Lazy bool
+}
+
+// Library is a keyword library.
+type Library struct {
+	Name     string
+	Standard bool
+	Keywords []*LibKeyword
+	index    map[string]*LibKeyword
+}
+
+// NewLibrary builds a library from keyword definitions.
+func NewLibrary(name string, standard bool, kws []*LibKeyword) *Library {
+	l := &Library{Name: name, Standard: standard, Keywords: kws, index: map[string]*LibKeyword{}}
+	for _, k := range kws {
+		l.index[normName(k.Name)] = k
+	}
+	return l
+}
+
+// Find returns a keyword by normalized name.
+func (l *Library) Find(name string) *LibKeyword { return l.index[normName(name)] }
+
+func normName(s string) string { return variables.Normalize(s) }
+
+// LibraryFactory creates a library instance from import arguments.
+type LibraryFactory func(r *Runner, args []any) (*Library, error)
+
+var libraryRegistry = map[string]LibraryFactory{}
+
+// RegisterLibrary makes a native library importable by name.
+func RegisterLibrary(name string, f LibraryFactory) { libraryRegistry[normName(name)] = f }
+
+// Namespace resolves keywords for one suite.
+type Namespace struct {
+	suite     *Suite
+	keywords  []*UserKeyword
+	resources []*ResourceFile
+	libraries []*Library
+	aliases   map[string]*Library
+	imported  map[string]bool
+}
+
+type handler struct {
+	user     *UserKeyword
+	lib      *LibKeyword
+	library  *Library
+	resource string
+	embedded []string
+	name     string
+}
+
+func (h *handler) owner() string {
+	if h.library != nil {
+		return h.library.Name
+	}
+	return h.resource
+}
+
+func (h *handler) fullName() string {
+	if h.library != nil {
+		return h.library.Name + "." + h.lib.Name
+	}
+	return h.user.Name
+}
+
+func (r *Runner) newNamespace(s *Suite) *Namespace {
+	ns := &Namespace{suite: s, aliases: map[string]*Library{}, imported: map[string]bool{}}
+	ns.keywords = s.Resource.Keywords
+	ns.libraries = append(ns.libraries, r.builtin)
+	ns.aliases[normName("BuiltIn")] = r.builtin
+	return ns
+}
+
+// handleImports processes suite imports, recursing into resources.
+func (r *Runner) handleImports(ns *Namespace, res *ResourceFile) {
+	for _, e := range res.Errors {
+		r.reportError(e)
+	}
+	for _, imp := range res.Imports {
+		if err := r.importOne(ns, res, imp); err != nil {
+			r.reportError(fmt.Sprintf("Error in file '%s' on line %d: %v", res.Source, imp.Line, err))
+		}
+	}
+}
+
+func (r *Runner) importOne(ns *Namespace, res *ResourceFile, imp Import) error {
+	name, err := r.res.ReplaceString(imp.Name)
+	if err != nil {
+		return err
+	}
+	switch imp.Kind {
+	case "Library":
+		args, err := r.res.ReplaceList(imp.Args)
+		if err != nil {
+			return err
+		}
+		return r.importLibrary(ns, name, args, imp.Alias)
+	case "Resource":
+		path := resolvePath(name, res.Source)
+		key := "resource:" + path
+		if ns.imported[key] {
+			return nil
+		}
+		ns.imported[key] = true
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("Resource file '%s' does not exist.", name)
+		}
+		rf, err := ParseResource(path, string(raw))
+		if err != nil {
+			return err
+		}
+		ns.resources = append(ns.resources, rf)
+		r.setVariableSection(rf.Variables, rf.Source, true)
+		r.handleImports(ns, rf)
+		return nil
+	case "Variables":
+		path := resolvePath(name, res.Source)
+		return r.importVariableFile(path, name)
+	}
+	return nil
+}
+
+func resolvePath(name, from string) string {
+	if filepath.IsAbs(name) {
+		return name
+	}
+	cand := filepath.Join(filepath.Dir(from), name)
+	if _, err := os.Stat(cand); err == nil {
+		return cand
+	}
+	if wd, err := os.Getwd(); err == nil {
+		if _, err := os.Stat(filepath.Join(wd, name)); err == nil {
+			return filepath.Join(wd, name)
+		}
+	}
+	return cand
+}
+
+func (r *Runner) importLibrary(ns *Namespace, name string, args []any, alias string) error {
+	key := "library:" + normName(name) + ":" + normName(alias)
+	if ns.imported[key] {
+		return nil
+	}
+	ns.imported[key] = true
+	base := name
+	if strings.HasSuffix(strings.ToLower(base), ".py") {
+		base = strings.TrimSuffix(filepath.Base(base), filepath.Ext(base))
+	}
+	if normName(base) == "builtin" {
+		return nil
+	}
+	f, ok := libraryRegistry[normName(base)]
+	if !ok {
+		return fmt.Errorf("Importing library '%s' failed: ModuleNotFoundError: No module named '%s'", name, name)
+	}
+	lib, err := f(r, args)
+	if err != nil {
+		return fmt.Errorf("Initializing library '%s' with arguments %s failed: %v", name, pyexpr.Repr(pyexpr.NewList(args...)), err)
+	}
+	if alias != "" {
+		lib = NewLibrary(alias, lib.Standard, lib.Keywords)
+	}
+	ns.libraries = append(ns.libraries, lib)
+	ns.aliases[normName(lib.Name)] = lib
+	return nil
+}
+
+func (r *Runner) importVariableFile(path, name string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("Variable file '%s' does not exist.", name)
+	}
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext != ".json" {
+		return fmt.Errorf("Processing variable file '%s' failed: only JSON variable files are supported natively.", path)
+	}
+	var data map[string]any
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	if err := dec.Decode(&data); err != nil {
+		return fmt.Errorf("Processing variable file '%s' failed: %v", path, err)
+	}
+	keys := make([]string, 0, len(data))
+	for k := range data {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if _, exists := r.scopes.Global.Get(k); exists {
+			continue
+		}
+		r.scopes.Suite().Set(k, FromJSON(data[k]))
+	}
+	return nil
+}
+
+// FromJSON converts decoded JSON into Python-compatible values.
+func FromJSON(v any) any {
+	switch x := v.(type) {
+	case json.Number:
+		if n, err := x.Int64(); err == nil {
+			return n
+		}
+		f, _ := x.Float64()
+		return f
+	case float64:
+		if x == float64(int64(x)) {
+			return int64(x)
+		}
+		return x
+	case []any:
+		out := make([]any, len(x))
+		for i, it := range x {
+			out[i] = FromJSON(it)
+		}
+		return pyexpr.NewList(out...)
+	case map[string]any:
+		d := pyexpr.NewDict()
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			d.Set(k, FromJSON(x[k]))
+		}
+		return d
+	}
+	return v
+}
+
+var bddPrefixes = []string{"given ", "when ", "then ", "and ", "but "}
+
+// findKeyword resolves a keyword name in the namespace.
+func (r *Runner) findKeyword(name string) (*handler, error) {
+	h, err := r.findKeywordExact(name)
+	if h != nil || err != nil {
+		return h, err
+	}
+	low := strings.ToLower(name)
+	for _, p := range bddPrefixes {
+		if strings.HasPrefix(low, p) {
+			return r.findKeywordExact(strings.TrimSpace(name[len(p):]))
+		}
+	}
+	return nil, nil
+}
+
+func (r *Runner) findKeywordExact(name string) (*handler, error) {
+	ns := r.ns
+	if name == "" {
+		return nil, failf("Keyword name cannot be empty.")
+	}
+	// Keywords in the same resource file as the running keyword win.
+	if kw := r.currentUserKeyword(); kw != nil && kw.Source != ns.suite.Source {
+		for _, rf := range ns.resources {
+			if rf.Source == kw.Source {
+				if h, err := findInUser(rf.Keywords, name, rf.Name); h != nil || err != nil {
+					return h, err
+				}
+			}
+		}
+	}
+	if h, err := findInUser(ns.keywords, name, ns.suite.Resource.Name); h != nil || err != nil {
+		return h, err
+	}
+	var found []*handler
+	for _, rf := range ns.resources {
+		h, err := findInUser(rf.Keywords, name, rf.Name)
+		if err != nil {
+			return nil, err
+		}
+		if h != nil {
+			found = append(found, h)
+		}
+	}
+	if len(found) == 1 {
+		return found[0], nil
+	}
+	if len(found) > 1 {
+		if h := r.bySearchOrder(found); h != nil {
+			return h, nil
+		}
+		return nil, multipleError(name, found)
+	}
+	for _, lib := range ns.libraries {
+		if k := lib.Find(name); k != nil {
+			found = append(found, &handler{lib: k, library: lib, name: k.Name})
+		}
+	}
+	if len(found) > 1 {
+		if h := r.bySearchOrder(found); h != nil {
+			return h, nil
+		}
+		var custom []*handler
+		for _, h := range found {
+			if !h.library.Standard {
+				custom = append(custom, h)
+			}
+		}
+		if len(custom) == 1 {
+			return custom[0], nil
+		}
+		return nil, multipleError(name, found)
+	}
+	if len(found) == 1 {
+		return found[0], nil
+	}
+	// Full name: Owner.Keyword
+	for i := strings.LastIndex(name, "."); i > 0; i = strings.LastIndex(name[:i], ".") {
+		owner, kwName := name[:i], name[i+1:]
+		if lib, ok := ns.aliases[normName(owner)]; ok {
+			if k := lib.Find(kwName); k != nil {
+				return &handler{lib: k, library: lib, name: k.Name}, nil
+			}
+		}
+		for _, rf := range append([]*ResourceFile{ns.suite.Resource}, ns.resources...) {
+			if normName(rf.Name) == normName(owner) {
+				if h, err := findInUser(rf.Keywords, kwName, rf.Name); h != nil || err != nil {
+					return h, err
+				}
+			}
+		}
+	}
+	return nil, nil
+}
+
+func (r *Runner) bySearchOrder(found []*handler) *handler {
+	for _, o := range r.searchOrder {
+		for _, h := range found {
+			if normName(h.owner()) == normName(o) {
+				return h
+			}
+		}
+	}
+	return nil
+}
+
+func multipleError(name string, found []*handler) error {
+	var names []string
+	for _, h := range found {
+		names = append(names, h.owner()+"."+h.name)
+	}
+	sort.Strings(names)
+	return failf("Multiple keywords with name '%s' found. Give the full name of the keyword you want to use:\n    %s", name, strings.Join(names, "\n    "))
+}
+
+func findInUser(kws []*UserKeyword, name, owner string) (*handler, error) {
+	n := normName(name)
+	var exact []*UserKeyword
+	for _, k := range kws {
+		if k.embedded == nil && normName(k.Name) == n {
+			exact = append(exact, k)
+		}
+	}
+	if len(exact) > 0 {
+		if len(exact) > 1 {
+			return nil, failf("Keyword with same name defined multiple times.")
+		}
+		return &handler{user: exact[0], resource: owner, name: exact[0].Name}, nil
+	}
+	var matches []*handler
+	for _, k := range kws {
+		if vals, ok := k.Embedded(name); ok {
+			matches = append(matches, &handler{user: k, resource: owner, embedded: vals, name: name})
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		// Prefer the match with the longest literal (most specific) text.
+		best, bestLen, tie := matches[0], -1, false
+		for _, m := range matches {
+			l := len(embeddedRe.ReplaceAllString(m.user.Name, ""))
+			if l > bestLen {
+				best, bestLen, tie = m, l, false
+			} else if l == bestLen {
+				tie = true
+			}
+		}
+		if tie {
+			var names []string
+			for _, m := range matches {
+				names = append(names, m.user.Name)
+			}
+			return nil, failf("Multiple keywords matching name '%s' found:\n    %s", name, strings.Join(names, "\n    "))
+		}
+		return best, nil
+	}
+	return nil, nil
+}
+
+// setVariableSection resolves a *** Variables *** section into the suite scope.
+// Global variables (for example from the command line) always win; resource
+// variables never overwrite existing suite variables.
+func (r *Runner) setVariableSection(vars []syntax.Instruction, source string, isResource bool) {
+	pending := append([]syntax.Instruction(nil), vars...)
+	for len(pending) > 0 {
+		var failed []syntax.Instruction
+		var errs []error
+		for _, v := range pending {
+			name, value, err := r.resolveVariableDecl(v)
+			if err != nil {
+				failed = append(failed, v)
+				errs = append(errs, err)
+				continue
+			}
+			if _, exists := r.scopes.Global.Get(name); exists {
+				continue
+			}
+			if _, exists := r.scopes.Suite().Get(name); exists && isResource {
+				continue
+			}
+			r.scopes.Suite().Set(name, value)
+		}
+		if len(failed) == len(pending) {
+			for i, v := range failed {
+				r.reportError(fmt.Sprintf("Error in file '%s' on line %d: Setting variable '%s' failed: %v", source, v.Line, v.Name, errs[i]))
+			}
+			return
+		}
+		pending = failed
+	}
+}
+
+func (r *Runner) resolveVariableDecl(v syntax.Instruction) (string, any, error) {
+	name := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v.Name), "="))
+	if !variables.IsVariable(name) || name[0] == '%' {
+		return "", nil, fmt.Errorf("Invalid variable name '%s'.", v.Name)
+	}
+	base := name[2 : len(name)-1]
+	value, err := r.variableValue(name[0], v.Arguments)
+	return base, value, err
+}
+
+// variableValue builds a value for ${}, @{} or &{} declarations (also used by VAR).
+func (r *Runner) variableValue(ident byte, args []string) (any, error) {
+	switch ident {
+	case '$':
+		sep := " "
+		if len(args) > 1 && strings.HasPrefix(args[len(args)-1], "separator=") {
+			s, err := r.res.ReplaceString(strings.TrimPrefix(args[len(args)-1], "separator="))
+			if err != nil {
+				return nil, err
+			}
+			sep, args = s, args[:len(args)-1]
+		}
+		if len(args) == 1 {
+			return r.res.ReplaceScalar(args[0])
+		}
+		parts := make([]string, 0, len(args))
+		for _, a := range args {
+			s, err := r.res.ReplaceString(a)
+			if err != nil {
+				return nil, err
+			}
+			parts = append(parts, s)
+		}
+		return strings.Join(parts, sep), nil
+	case '@':
+		items, err := r.res.ReplaceList(args)
+		if err != nil {
+			return nil, err
+		}
+		return pyexpr.NewList(items...), nil
+	}
+	d := pyexpr.NewDict()
+	for _, a := range args {
+		if m, ok := variables.Search(a, 0); ok && m.Start == 0 && m.End == len(a) && m.Identifier == '&' {
+			v, err := r.res.Resolve(m)
+			if err != nil {
+				return nil, err
+			}
+			src := v.(*pyexpr.Dict)
+			for _, k := range src.Keys() {
+				val, _ := src.Get(k)
+				d.Set(k, val)
+			}
+			continue
+		}
+		k, val, ok := splitNamed(a)
+		if !ok {
+			return nil, fmt.Errorf("Invalid dictionary variable item '%s'. Items must use 'name=value' syntax or be dictionary variables themselves.", a)
+		}
+		key, err := r.res.ReplaceScalar(k)
+		if err != nil {
+			return nil, err
+		}
+		value, err := r.res.ReplaceScalar(val)
+		if err != nil {
+			return nil, err
+		}
+		d.Set(key, value)
+	}
+	return d, nil
+}

@@ -1,0 +1,1447 @@
+package running
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/samautomateai/gorobot/internal/pyexpr"
+	"github.com/samautomateai/gorobot/internal/variables"
+)
+
+// Options configure execution.
+type Options struct {
+	Include       []string
+	Exclude       []string
+	Tests         []string
+	Suites        []string
+	Variables     []string // NAME:value
+	LogLevel      string
+	Skip          []string
+	SkipOnFailure []string
+	ExitOnFailure bool
+	Console       io.Writer
+	ConsoleWidth  int
+	OutputDir     string
+	Listener      Listener
+	DryRun        bool
+}
+
+// Listener receives execution events (used by the console reporter).
+type Listener interface {
+	StartSuite(s *Suite, r *SuiteResult)
+	EndSuite(s *Suite, r *SuiteResult)
+	StartTest(t *Test, r *TestResult)
+	EndTest(t *Test, r *TestResult)
+	Message(m Message)
+}
+
+var levels = map[string]int{"TRACE": 0, "DEBUG": 1, "INFO": 2, "WARN": 3, "ERROR": 4, "NONE": 5}
+
+const maxDepth = 100
+
+// Runner executes suites natively.
+type Runner struct {
+	opts        Options
+	scopes      *variables.Scopes
+	res         *variables.Resolver
+	ns          *Namespace
+	builtin     *Library
+	stack       []*Result
+	errors      Errors
+	fatal       bool
+	stopped     bool
+	threshold   int
+	searchOrder []string
+	kwStack     []*UserKeyword
+	depth       int
+	ctx         context.Context
+	timeoutMsg  string
+	test        *TestResult
+	testModel   *Test
+	suite       *SuiteResult
+	suiteModel  *Suite
+	prevTest    [3]string
+	teardown    int
+	template    string
+	testMessage *string
+	keywordTags bool
+}
+
+// NewRunner creates a runner.
+func NewRunner(opts Options) *Runner {
+	if opts.LogLevel == "" {
+		opts.LogLevel = "INFO"
+	}
+	r := &Runner{opts: opts, scopes: variables.NewScopes(), ctx: context.Background()}
+	r.res = &variables.Resolver{Scopes: r.scopes}
+	lvl, _, _ := strings.Cut(strings.ToUpper(opts.LogLevel), ":")
+	r.threshold = levels[lvl]
+	r.builtin = newBuiltIn()
+	for _, v := range opts.Variables {
+		name, value, _ := strings.Cut(v, ":")
+		r.scopes.Global.Set(name, value)
+	}
+	r.scopes.Global.Set("OUTPUT DIR", opts.OutputDir)
+	r.scopes.Global.Set("LOG LEVEL", lvl)
+	return r
+}
+
+// Errors returns WARN/ERROR execution messages.
+func (r *Runner) Errors() Errors { return r.errors }
+
+// Resolver exposes variable replacement to libraries.
+func (r *Runner) Resolver() *variables.Resolver { return r.res }
+
+// Scopes exposes variable scopes to libraries.
+func (r *Runner) Scopes() *variables.Scopes { return r.scopes }
+
+func (r *Runner) current() *Result {
+	if len(r.stack) == 0 {
+		return nil
+	}
+	return r.stack[len(r.stack)-1]
+}
+
+// Log records a message at the given level in the current keyword.
+func (r *Runner) Log(level, text string, html bool) {
+	level = strings.ToUpper(level)
+	if level == "HTML" {
+		level, html = "INFO", true
+	}
+	m := Message{Time: time.Now(), Level: level, Text: text, HTML: html}
+	if level == "WARN" || level == "ERROR" {
+		r.errors = append(r.errors, m)
+		if r.opts.Listener != nil {
+			r.opts.Listener.Message(m)
+		}
+	}
+	if levels[level] < r.threshold {
+		return
+	}
+	if c := r.current(); c != nil {
+		c.Items = append(c.Items, Item{Message: &m})
+	}
+}
+
+func (r *Runner) reportError(text string) {
+	m := Message{Time: time.Now(), Level: "ERROR", Text: text}
+	r.errors = append(r.errors, m)
+	if r.opts.Listener != nil {
+		r.opts.Listener.Message(m)
+	}
+}
+
+func (r *Runner) currentUserKeyword() *UserKeyword {
+	if len(r.kwStack) == 0 {
+		return nil
+	}
+	return r.kwStack[len(r.kwStack)-1]
+}
+
+// Run executes a suite tree and returns its result.
+func (r *Runner) Run(s *Suite) *SuiteResult {
+	r.filter(s)
+	return r.runSuite(s, nil, "")
+}
+
+func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *SuiteResult {
+	res := &SuiteResult{ID: s.ID, Name: s.Name, Source: s.Source, Doc: s.Doc, Metadata: s.Metadata, Parent: parent, RPA: s.RPA, Start: time.Now()}
+	prevSuite, prevModel, prevNS := r.suite, r.suiteModel, r.ns
+	r.suite, r.suiteModel = res, s
+	r.scopes.StartSuite()
+	r.ns = r.newNamespace(s)
+	r.setSuiteVariables(s, res)
+	r.setVariableSection(s.Resource.Variables, s.Source, false)
+	r.handleImports(r.ns, s.Resource)
+	if doc, err := r.res.ReplaceString(s.Doc); err == nil {
+		res.Doc = doc
+	}
+	for i, m := range res.Metadata {
+		if v, err := r.res.ReplaceString(m[1]); err == nil {
+			res.Metadata[i][1] = v
+		}
+	}
+	if r.opts.Listener != nil {
+		r.opts.Listener.StartSuite(s, res)
+	}
+	failure := parentFailure
+	skipped := ""
+	if failure == "" && s.Setup != nil && !r.stopped {
+		res.Setup = r.runFixture(s.Setup, "SETUP")
+		switch res.Setup.Status {
+		case FAIL:
+			failure = "Parent suite setup failed:\n" + res.Setup.Message
+			res.Message = "Suite setup failed:\n" + res.Setup.Message
+		case SKIP:
+			skipped = "Skipped in parent suite setup:\n" + res.Setup.Message
+		}
+	}
+	for _, t := range s.Tests {
+		res.Tests = append(res.Tests, r.runTest(t, res, failure, skipped))
+	}
+	for _, c := range s.Suites {
+		res.Suites = append(res.Suites, r.runSuite(c, res, failure))
+	}
+	if parentFailure == "" && s.Teardown != nil {
+		r.scopes.SetSuite("SUITE STATUS", suiteStatus(res))
+		r.scopes.SetSuite("SUITE MESSAGE", res.Message)
+		res.Teardown = r.runFixture(s.Teardown, "TEARDOWN")
+		if res.Teardown.Status == FAIL {
+			markTeardownFailure(res, res.Teardown.Message)
+			if res.Message != "" {
+				res.Message += "\n\nAlso suite teardown failed:\n" + res.Teardown.Message
+			} else {
+				res.Message = "Suite teardown failed:\n" + res.Teardown.Message
+			}
+		}
+	}
+	res.Status = suiteStatus(res)
+	res.Elapsed = time.Since(res.Start)
+	if r.opts.Listener != nil {
+		r.opts.Listener.EndSuite(s, res)
+	}
+	r.scopes.EndSuite()
+	r.suite, r.suiteModel, r.ns = prevSuite, prevModel, prevNS
+	return res
+}
+
+func suiteStatus(s *SuiteResult) string {
+	st := s.Stats()
+	switch {
+	case st.Fail > 0:
+		return FAIL
+	case st.Pass == 0 && st.Skip > 0:
+		return SKIP
+	case s.Setup != nil && s.Setup.Status == FAIL:
+		return FAIL
+	}
+	return PASS
+}
+
+func markTeardownFailure(s *SuiteResult, msg string) {
+	for _, t := range s.AllTests() {
+		if t.Status == SKIP {
+			continue
+		}
+		if t.Status == FAIL && t.Message != "" {
+			t.Message += "\n\nAlso parent suite teardown failed:\n" + msg
+		} else {
+			t.Message = "Parent suite teardown failed:\n" + msg
+		}
+		t.Status = FAIL
+	}
+}
+
+func (r *Runner) setSuiteVariables(s *Suite, res *SuiteResult) {
+	st := r.scopes.Suite()
+	st.Set("SUITE NAME", res.LongName())
+	st.Set("SUITE SOURCE", s.Source)
+	st.Set("SUITE DOCUMENTATION", s.Doc)
+	md := pyexpr.NewDict()
+	for _, m := range s.Metadata {
+		md.Set(m[0], m[1])
+	}
+	st.Set("SUITE METADATA", md)
+	if s.Source != "" {
+		r.scopes.Suite().Set("CURDIR", filepath.Dir(s.Source))
+	}
+}
+
+func (r *Runner) computeTags(t *Test) []string {
+	s := r.suiteModel
+	var tags []string
+	tags = append(tags, s.TestTags...)
+	if t.Tags != nil {
+		tags = append(tags, t.Tags...)
+	} else {
+		tags = append(tags, s.DefaultTags...)
+	}
+	var out []string
+	remove := map[string]bool{}
+	for _, tag := range tags {
+		if strings.HasPrefix(tag, "-") && len(tag) > 1 {
+			remove[normName(tag[1:])] = true
+		}
+	}
+	for _, tag := range tags {
+		v, err := r.res.ReplaceString(tag)
+		if err == nil {
+			tag = v
+		}
+		if tag == "" || strings.EqualFold(tag, "NONE") || strings.HasPrefix(tag, "-") || remove[normName(tag)] {
+			continue
+		}
+		out = AddTag(out, tag)
+	}
+	return out
+}
+
+// AddTag adds a tag unless an equivalent one exists, keeping tags sorted.
+func AddTag(tags []string, tag string) []string {
+	for _, t := range tags {
+		if normName(t) == normName(tag) {
+			return tags
+		}
+	}
+	tags = append(tags, tag)
+	for i := len(tags) - 1; i > 0 && normName(tags[i]) < normName(tags[i-1]); i-- {
+		tags[i], tags[i-1] = tags[i-1], tags[i]
+	}
+	return tags
+}
+
+func hasTag(tags []string, pattern string) bool {
+	for _, t := range tags {
+		if MatchTagPattern(pattern, []string{t}) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runner) runTest(t *Test, suite *SuiteResult, parentFailure, parentSkip string) *TestResult {
+	res := &TestResult{ID: fmt.Sprintf("%s-t%d", suite.ID, len(suite.Tests)+1), Name: t.Name, Doc: t.Doc, Line: t.Line, Parent: suite, Start: time.Now()}
+	r.test, r.testModel = res, t
+	msg := ""
+	r.testMessage = &msg
+	r.scopes.StartTest()
+	res.Tags = r.computeTags(t)
+	if v, err := r.res.ReplaceString(t.Name); err == nil {
+		res.Name = v
+	}
+	if v, err := r.res.ReplaceString(t.Doc); err == nil {
+		res.Doc = v
+	}
+	r.setTestVariables(res)
+	if r.opts.Listener != nil {
+		r.opts.Listener.StartTest(t, res)
+	}
+	r.execTest(t, res, parentFailure, parentSkip)
+	res.Elapsed = time.Since(res.Start)
+	r.prevTest = [3]string{res.Name, res.Status, res.Message}
+	if res.Status == FAIL && (r.opts.ExitOnFailure || hasTag(res.Tags, "robot:exit-on-failure")) {
+		r.stopped = true
+	}
+	if r.opts.Listener != nil {
+		r.opts.Listener.EndTest(t, res)
+	}
+	r.scopes.EndTest()
+	r.test, r.testModel = nil, nil
+	return res
+}
+
+func (r *Runner) setTestVariables(res *TestResult) {
+	tags := make([]any, len(res.Tags))
+	for i, t := range res.Tags {
+		tags[i] = t
+	}
+	st := r.scopes.Current()
+	for _, name := range []string{"TEST NAME"} {
+		r.scopes.SetTest(name, res.Name)
+	}
+	r.scopes.SetTest("TEST TAGS", pyexpr.NewList(tags...))
+	r.scopes.SetTest("TEST DOCUMENTATION", res.Doc)
+	_ = st
+	r.scopes.SetTest("PREV TEST NAME", r.prevTest[0])
+	r.scopes.SetTest("PREV TEST STATUS", r.prevTest[1])
+	r.scopes.SetTest("PREV TEST MESSAGE", r.prevTest[2])
+}
+
+func (r *Runner) execTest(t *Test, res *TestResult, parentFailure, parentSkip string) {
+	switch {
+	case parentFailure != "":
+		res.Status, res.Message = FAIL, parentFailure
+		return
+	case parentSkip != "":
+		res.Status, res.Message = SKIP, parentSkip
+		return
+	case r.fatal || r.stopped:
+		res.Status, res.Message = FAIL, "Test execution stopped due to a fatal error."
+		return
+	case hasTag(res.Tags, "robot:skip"):
+		res.Status, res.Message = SKIP, "Test skipped using 'robot:skip' tag."
+		return
+	case anyTag(res.Tags, r.opts.Skip):
+		res.Status, res.Message = SKIP, "Test skipped using '--skip' command line option."
+		return
+	case t.Error != "":
+		res.Status, res.Message = FAIL, t.Error
+		return
+	case strings.TrimSpace(t.Name) == "":
+		res.Status, res.Message = FAIL, "Test name cannot be empty."
+		return
+	case len(t.Body) == 0:
+		res.Status, res.Message = FAIL, "Test cannot be empty."
+		return
+	}
+	setup, teardown := r.suiteModel.TestSetup, r.suiteModel.TestTeardown
+	if t.SetupSet {
+		setup = t.Setup
+	}
+	if t.TeardownSet {
+		teardown = t.Teardown
+	}
+	template := r.suiteModel.TestTemplate
+	if t.TemplateSet {
+		template = t.Template
+	}
+	timeout := r.suiteModel.TestTimeout
+	if t.Timeout != "" {
+		timeout = t.Timeout
+	}
+	var cancel context.CancelFunc = func() {}
+	prevCtx, prevMsg := r.ctx, r.timeoutMsg
+	if timeout != "" && !strings.EqualFold(timeout, "NONE") {
+		tv, err := r.res.ReplaceString(timeout)
+		d, perr := ParseTime(tv)
+		if err != nil || perr != nil {
+			res.Status, res.Message = FAIL, fmt.Sprintf("Setting test timeout failed: Invalid time string '%s'.", tv)
+			return
+		}
+		res.Timeout = SecsToTimestr(d)
+		if d > 0 {
+			r.ctx, cancel = context.WithTimeout(context.Background(), d)
+			r.timeoutMsg = fmt.Sprintf("Test timeout %s exceeded.", res.Timeout)
+		}
+	}
+	var failure *ExecError
+	if setup != nil {
+		res.Setup = r.runFixture(setup, "SETUP")
+		switch res.Setup.Status {
+		case FAIL:
+			failure = &ExecError{Message: "Setup failed:\n" + res.Setup.Message}
+		case SKIP:
+			failure = &ExecError{Message: res.Setup.Message, Kind: KindSkip}
+		}
+		if res.Setup.Status == PASS && res.Setup.Message != "" {
+			*r.testMessage = res.Setup.Message
+		}
+	}
+	passMsg := ""
+	if failure == nil {
+		r.template = template
+		root := &Result{Type: "BODY"}
+		r.stack = append(r.stack, root)
+		cont := hasTag(res.Tags, "robot:continue-on-failure") || hasTag(res.Tags, "robot:recursive-continue-on-failure") || template != ""
+		err := r.runSteps(t.Body, cont)
+		r.stack = r.stack[:len(r.stack)-1]
+		r.template = ""
+		res.Body = root.Children()
+		if err != nil {
+			e := asExec(err)
+			switch e.Kind {
+			case KindPassExecution:
+				passMsg = e.Message
+			case KindReturn, KindBreak, KindContinue:
+			default:
+				failure = e
+			}
+		}
+	}
+	if failure != nil && failure.Kind == KindFatal {
+		r.fatal = true
+	}
+	cancel()
+	r.ctx, r.timeoutMsg = prevCtx, prevMsg
+	switch {
+	case failure == nil:
+		res.Status = PASS
+		res.Message = *r.testMessage
+		if passMsg != "" {
+			res.Message = passMsg
+		}
+	case failure.Kind == KindSkip:
+		res.Status, res.Message = SKIP, failure.Message
+	default:
+		res.Status, res.Message = FAIL, failure.Message
+	}
+	if teardown != nil {
+		r.scopes.SetTest("TEST STATUS", res.Status)
+		r.scopes.SetTest("TEST MESSAGE", res.Message)
+		res.Teardown = r.runFixture(teardown, "TEARDOWN")
+		switch res.Teardown.Status {
+		case FAIL:
+			if res.Status == FAIL {
+				res.Message += "\n\nAlso teardown failed:\n" + res.Teardown.Message
+			} else if res.Status == SKIP {
+				res.Message += "\n\nAlso teardown failed:\n" + res.Teardown.Message
+			} else {
+				res.Status, res.Message = FAIL, "Teardown failed:\n"+res.Teardown.Message
+			}
+		case SKIP:
+			if res.Status != FAIL {
+				res.Status, res.Message = SKIP, res.Teardown.Message
+			}
+		}
+	}
+	if res.Status == FAIL && (hasTag(res.Tags, "robot:skip-on-failure") || anyTag(res.Tags, r.opts.SkipOnFailure)) {
+		how := "'robot:skip-on-failure' tag"
+		if anyTag(res.Tags, r.opts.SkipOnFailure) {
+			how = "'--skip-on-failure' command line option"
+		}
+		res.Status, res.Message = SKIP, fmt.Sprintf("Failed test skipped using %s.\n\nOriginal failure:\n%s", how, res.Message)
+	}
+}
+
+func anyTag(tags, patterns []string) bool {
+	for _, p := range patterns {
+		if MatchTagPattern(p, tags) {
+			return true
+		}
+	}
+	return false
+}
+
+// runFixture runs a setup or teardown keyword.
+func (r *Runner) runFixture(f *Fixture, kind string) *Result {
+	holder := &Result{Type: "BODY"}
+	r.stack = append(r.stack, holder)
+	if kind == "TEARDOWN" {
+		r.teardown++
+	}
+	step := Step{Kind: "KEYWORD", Name: f.Name, Args: f.Args, Line: f.Line}
+	name, err := r.res.ReplaceString(f.Name)
+	if err == nil && (name == "" || strings.EqualFold(name, "NONE")) {
+		r.stack = r.stack[:len(r.stack)-1]
+		if kind == "TEARDOWN" {
+			r.teardown--
+		}
+		return &Result{Type: kind, Status: PASS, Name: name}
+	}
+	_ = r.runStep(step, kind == "TEARDOWN")
+	if kind == "TEARDOWN" {
+		r.teardown--
+	}
+	r.stack = r.stack[:len(r.stack)-1]
+	res := holder.Children()[0]
+	res.Type = kind
+	return res
+}
+
+// runSteps executes a body; cont enables continue-on-failure at this level.
+func (r *Runner) runSteps(steps []Step, cont bool) error {
+	var failures []*ExecError
+	for i, st := range steps {
+		err := r.runStep(st, cont)
+		if err == nil {
+			continue
+		}
+		e := asExec(err)
+		if e.canContinue(cont || r.teardown > 0) {
+			failures = append(failures, e)
+			continue
+		}
+		r.notRun(steps[i+1:])
+		if len(failures) > 0 && !e.isFlow() {
+			return combine(append(failures, e))
+		}
+		if len(failures) > 0 && e.isFlow() {
+			return combine(failures)
+		}
+		return e
+	}
+	if len(failures) > 0 {
+		return combine(failures)
+	}
+	return nil
+}
+
+func (r *Runner) notRun(steps []Step) {
+	parent := r.current()
+	if parent == nil {
+		return
+	}
+	for _, st := range steps {
+		res := &Result{Type: st.Kind, Name: st.Name, Args: st.Args, Assign: st.Assign, Status: NOTRUN, Start: time.Now()}
+		switch st.Kind {
+		case "IF", "TRY":
+			for _, b := range st.Branches {
+				br := &Result{Type: "BRANCH", BranchType: b.Kind, Status: NOTRUN, Start: res.Start}
+				if b.Kind == "IF" || b.Kind == "ELSE IF" {
+					br.Condition = strings.Join(b.Args, " ")
+				}
+				res.Add(br)
+			}
+		case "FOR":
+			res.Flavor, res.Assign, res.Values = splitFor(st.Args)
+		case "WHILE":
+			if len(st.Args) > 0 {
+				res.Condition = st.Args[0]
+			}
+		}
+		if st.Kind == "KEYWORD" {
+			res.Type = "KEYWORD"
+		}
+		parent.Add(res)
+	}
+}
+
+func splitFor(args []string) (string, []string, []string) {
+	for i, a := range args {
+		switch a {
+		case "IN", "IN RANGE", "IN ENUMERATE", "IN ZIP":
+			return a, args[:i], args[i+1:]
+		}
+	}
+	return "IN", args, nil
+}
+
+func (r *Runner) checkTimeout() error {
+	if r.ctx.Err() != nil {
+		return &ExecError{Message: r.timeoutMsg, Kind: KindTimeout}
+	}
+	return nil
+}
+
+// runStep executes one step, recording a result in the current parent.
+func (r *Runner) runStep(st Step, cont bool) error {
+	if err := r.checkTimeout(); err != nil {
+		return err
+	}
+	switch st.Kind {
+	case "KEYWORD":
+		if r.template != "" && len(r.kwStack) == 0 {
+			return r.runTemplated(st)
+		}
+		return r.runKeywordStep(st)
+	case "IF":
+		return r.runIf(st, cont)
+	case "FOR":
+		return r.runFor(st, cont)
+	case "WHILE":
+		return r.runWhile(st, cont)
+	case "TRY":
+		return r.runTry(st, cont)
+	case "GROUP":
+		return r.runGroup(st, cont)
+	case "VAR":
+		return r.runVar(st)
+	case "RETURN", "BREAK", "CONTINUE":
+		return r.runFlow(st)
+	}
+	res := r.startResult(&Result{Type: "ERROR", Values: append([]string{st.Name}, st.Args...)})
+	return r.finish(res, &ExecError{Message: st.Error, Syntax: true})
+}
+
+func (r *Runner) startResult(res *Result) *Result {
+	res.Start = time.Now()
+	if p := r.current(); p != nil {
+		p.Add(res)
+	}
+	return res
+}
+
+// finish completes a result from an error and returns the error.
+func (r *Runner) finish(res *Result, err error) error {
+	res.Elapsed = time.Since(res.Start)
+	if err == nil {
+		res.Status = PASS
+		return nil
+	}
+	e := asExec(err)
+	switch e.Kind {
+	case KindSkip:
+		res.Status = SKIP
+		res.Message = e.Message
+	case KindPassExecution, KindBreak, KindContinue, KindReturn:
+		res.Status = PASS
+	default:
+		res.Status = FAIL
+		res.Message = e.Message
+	}
+	return e
+}
+
+func (r *Runner) runTemplated(st Step) error {
+	args := append([]string{st.Name}, st.Args...)
+	if st.Name == "" && len(st.Args) == 0 {
+		return nil
+	}
+	name := r.template
+	if embeddedRe.MatchString(name) {
+		i := 0
+		name = embeddedRe.ReplaceAllStringFunc(name, func(m string) string {
+			if i < len(args) {
+				i++
+				return args[i-1]
+			}
+			return m
+		})
+		args = args[i:]
+	}
+	return r.runKeywordStep(Step{Kind: "KEYWORD", Name: name, Args: args, Line: st.Line})
+}
+
+// runKeywordStep resolves and executes a keyword call from data.
+func (r *Runner) runKeywordStep(st Step) error {
+	res := r.startResult(&Result{Type: "KEYWORD", Name: st.Name, Args: st.Args, Assign: normalizeAssign(st.Assign)})
+	if r.depth >= maxDepth {
+		return r.finish(res, &ExecError{Message: "Maximum limit of started keywords and control structures exceeded.", Syntax: true})
+	}
+	h, err := r.lookup(st.Name)
+	if err != nil {
+		return r.finish(res, err)
+	}
+	if h == nil {
+		return r.finish(res, &ExecError{Message: fmt.Sprintf("No keyword with name '%s' found.", st.Name), Syntax: true})
+	}
+	r.describe(res, h)
+	if err := checkAssign(st.Assign); err != nil {
+		return r.finish(res, err)
+	}
+	r.stack = append(r.stack, res)
+	r.depth++
+	value, err := r.invoke(h, rawItems(st.Args), res)
+	r.depth--
+	if err == nil && len(st.Assign) > 0 {
+		err = r.assign(st.Assign, value)
+	}
+	r.stack = r.stack[:len(r.stack)-1]
+	return r.finish(res, err)
+}
+
+func (r *Runner) describe(res *Result, h *handler) {
+	if h.library != nil {
+		res.Name, res.Owner, res.Doc = h.lib.Name, h.library.Name, firstLine(h.lib.Doc)
+		return
+	}
+	res.Owner = h.resource
+	res.Doc = firstLine(h.user.Doc)
+	res.Tags = h.user.Tags
+	if h.embedded != nil {
+		res.SourceName = h.user.Name
+		if name, err := r.res.ReplaceString(h.name); err == nil {
+			res.Name = name
+		}
+	} else {
+		res.Name = h.user.Name
+	}
+}
+
+func firstLine(s string) string {
+	line, _, _ := strings.Cut(s, "\n")
+	return line
+}
+
+func normalizeAssign(a []string) []string {
+	out := make([]string, len(a))
+	for i, s := range a {
+		s = strings.TrimSpace(s)
+		if strings.HasSuffix(s, "=") {
+			s = strings.TrimSpace(strings.TrimSuffix(s, "="))
+			if i == len(a)-1 {
+				s += " ="
+			}
+		}
+		out[i] = s
+	}
+	if len(out) > 0 && strings.HasSuffix(out[len(out)-1], " =") {
+		out[len(out)-1] = strings.TrimSuffix(out[len(out)-1], " =") + "="
+	}
+	return out
+}
+
+func checkAssign(assign []string) error {
+	seenList := false
+	for _, a := range assign {
+		t := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(a), "="))
+		if !variables.IsAssign(t, true) {
+			return &ExecError{Message: fmt.Sprintf("Invalid variable to assign: %s", a), Syntax: true}
+		}
+		if t[0] == '@' {
+			if seenList {
+				return &ExecError{Message: "Assignment can contain only one list or dictionary variable.", Syntax: true}
+			}
+			seenList = true
+		}
+		if t[0] == '&' && len(assign) > 1 {
+			return &ExecError{Message: "Dictionary variable cannot be assigned with other variables.", Syntax: true}
+		}
+	}
+	return nil
+}
+
+func (r *Runner) lookup(name string) (*handler, error) {
+	h, err := r.findKeyword(name)
+	if h != nil || err != nil {
+		return h, err
+	}
+	if strings.Contains(name, "{") {
+		resolved, rerr := r.res.ReplaceString(name)
+		if rerr == nil && resolved != name {
+			return r.findKeyword(resolved)
+		}
+	}
+	return nil, nil
+}
+
+func rawItems(args []string) []argItem {
+	items := make([]argItem, len(args))
+	for i, a := range args {
+		items[i] = argItem{raw: a, lazy: true}
+	}
+	return items
+}
+
+func valueItems(values []any) []argItem {
+	items := make([]argItem, len(values))
+	for i, v := range values {
+		items[i] = argItem{value: v}
+	}
+	return items
+}
+
+// expandItems resolves raw items: list/dict expansion and named arguments.
+func (r *Runner) expandItems(items []argItem, spec ArgSpec, lazy bool) ([]argItem, error) {
+	var out []argItem
+	for _, it := range items {
+		if !it.lazy {
+			if s, ok := it.value.(string); ok {
+				if n, v, isNamed := splitNamed(s); isNamed && spec.accepts(n) {
+					out = append(out, argItem{name: n, named: true, value: variables.Unescape(v)})
+					continue
+				}
+			}
+			out = append(out, it)
+			continue
+		}
+		raw := it.raw
+		if m, ok := variables.Search(raw, 0); ok && m.Start == 0 && m.End == len(raw) && len(m.Items) == 0 && !lazy {
+			switch m.Identifier {
+			case '@':
+				v, err := r.res.Resolve(m)
+				if err != nil {
+					return nil, err
+				}
+				for _, x := range v.(*pyexpr.List).Items {
+					out = append(out, argItem{value: x})
+				}
+				continue
+			case '&':
+				v, err := r.res.Resolve(m)
+				if err != nil {
+					return nil, err
+				}
+				d := v.(*pyexpr.Dict)
+				for _, k := range d.Keys() {
+					val, _ := d.Get(k)
+					out = append(out, argItem{name: pyexpr.Str(k), named: true, value: val})
+				}
+				continue
+			}
+		}
+		if lazy {
+			out = append(out, argItem{value: raw})
+			continue
+		}
+		if n, v, isNamed := splitNamed(raw); isNamed && spec.accepts(n) {
+			val, err := r.res.ReplaceScalar(v)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, argItem{name: n, named: true, value: val})
+			continue
+		}
+		v, err := r.res.ReplaceScalar(raw)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, argItem{value: v})
+	}
+	return out, nil
+}
+
+// invoke runs a resolved keyword handler with call items.
+func (r *Runner) invoke(h *handler, items []argItem, res *Result) (any, error) {
+	if h.lib != nil {
+		items, err := r.expandItems(items, h.lib.Spec, h.lib.Lazy)
+		if err != nil {
+			return nil, err
+		}
+		b, err := bind(h.fullName(), h.lib.Spec, items)
+		if err != nil {
+			return nil, err
+		}
+		for name, def := range h.lib.Spec.Defaults {
+			if _, ok := b.Values[name]; !ok {
+				b.Values[name] = def
+			}
+		}
+		v, err := h.lib.Run(r, b)
+		if err != nil {
+			if pe, ok := err.(*pyexpr.Error); ok {
+				return nil, &ExecError{Message: pe.Error()}
+			}
+			return nil, err
+		}
+		return v, nil
+	}
+	return r.runUserKeyword(h, items, res)
+}
+
+func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, error) {
+	k := h.user
+	if k.Error != "" {
+		return nil, &ExecError{Message: k.Error, Syntax: true}
+	}
+	spec, err := UserSpec(k.Args)
+	if err != nil {
+		return nil, &ExecError{Message: err.Error(), Syntax: true}
+	}
+	var embedVals []any
+	if h.embedded != nil {
+		if len(items) > 0 {
+			return nil, failf("Keyword '%s' expected 0 arguments, got %d.", k.Name, len(items))
+		}
+		for _, raw := range h.embedded {
+			v, err := r.res.ReplaceScalar(raw)
+			if err != nil {
+				return nil, err
+			}
+			embedVals = append(embedVals, v)
+		}
+	}
+	items, err = r.expandItems(items, spec, false)
+	if err != nil {
+		return nil, err
+	}
+	b, err := bind(k.Name, spec, items)
+	if err != nil {
+		return nil, err
+	}
+	if len(k.Body) == 0 && len(k.Return) == 0 {
+		return nil, &ExecError{Message: "User keyword cannot be empty.", Syntax: true}
+	}
+	r.scopes.StartKeyword()
+	defer r.scopes.EndKeyword()
+	for i, name := range k.embedVars {
+		r.scopes.SetLocal(name, embedVals[i])
+	}
+	for _, p := range spec.Positional {
+		v, ok := b.Values[p]
+		if !ok {
+			dv, err := r.res.ReplaceScalar(spec.Defaults[p].(string))
+			if err != nil {
+				return nil, err
+			}
+			v = dv
+		}
+		r.scopes.SetLocal(p, v)
+	}
+	if spec.VarArgs != "" {
+		r.scopes.SetLocal(spec.VarArgs, pyexpr.NewList(b.VarArgs...))
+	}
+	for _, p := range spec.NamedOnly {
+		v, ok := b.Values[p]
+		if !ok {
+			dv, err := r.res.ReplaceScalar(spec.Defaults[p].(string))
+			if err != nil {
+				return nil, err
+			}
+			v = dv
+		}
+		r.scopes.SetLocal(p, v)
+	}
+	if spec.KwArgs != "" {
+		r.scopes.SetLocal(spec.KwArgs, b.KwArgs)
+	}
+	r.kwStack = append(r.kwStack, k)
+	prevTemplate := r.template
+	r.template = ""
+	defer func() {
+		r.kwStack = r.kwStack[:len(r.kwStack)-1]
+		r.template = prevTemplate
+	}()
+	var cancel context.CancelFunc = func() {}
+	prevCtx, prevMsg := r.ctx, r.timeoutMsg
+	if k.Timeout != "" {
+		tv, err := r.res.ReplaceString(k.Timeout)
+		if err == nil && !strings.EqualFold(tv, "NONE") && tv != "" {
+			d, perr := ParseTime(tv)
+			if perr != nil {
+				return nil, failf("Setting keyword timeout failed: Invalid time string '%s'.", tv)
+			}
+			res.Timeout = SecsToTimestr(d)
+			kctx, c := context.WithTimeout(r.ctx, d)
+			if dl, ok := prevCtx.Deadline(); !ok || time.Until(dl) > d {
+				r.ctx, cancel, r.timeoutMsg = kctx, c, fmt.Sprintf("Keyword timeout %s exceeded.", res.Timeout)
+			} else {
+				c()
+			}
+		}
+	}
+	defer func() {
+		cancel()
+		r.ctx, r.timeoutMsg = prevCtx, prevMsg
+	}()
+	var bodyErr *ExecError
+	if k.Setup != nil {
+		s := r.runFixture(k.Setup, "SETUP")
+		if s.Status == FAIL {
+			bodyErr = &ExecError{Message: s.Message}
+		}
+	}
+	var returns []any
+	returned := false
+	if bodyErr == nil {
+		cont := hasTag(k.Tags, "robot:continue-on-failure") || r.recursiveContinue()
+		if hasTag(k.Tags, "robot:stop-on-failure") {
+			cont = false
+		}
+		err := r.runSteps(k.Body, cont)
+		if err != nil {
+			e := asExec(err)
+			if e.Kind == KindReturn {
+				returns, returned = e.Returns, true
+			} else {
+				bodyErr = e
+			}
+		}
+	}
+	if bodyErr == nil && !returned && len(k.Return) > 0 {
+		vals, err := r.res.ReplaceList(k.Return)
+		if err != nil {
+			bodyErr = asExec(err)
+		} else {
+			returns, returned = vals, true
+		}
+	}
+	if k.Teardown != nil {
+		t := r.runFixture(k.Teardown, "TEARDOWN")
+		if t.Status == FAIL {
+			if bodyErr != nil {
+				bodyErr = &ExecError{Message: bodyErr.Message + "\n\nAlso keyword teardown failed:\n" + t.Message, Kind: bodyErr.Kind}
+			} else {
+				bodyErr = &ExecError{Message: "Keyword teardown failed:\n" + t.Message}
+			}
+		}
+	}
+	if bodyErr != nil {
+		return nil, bodyErr
+	}
+	if !returned {
+		return nil, nil
+	}
+	switch len(returns) {
+	case 0:
+		return nil, nil
+	case 1:
+		return returns[0], nil
+	}
+	return pyexpr.NewList(returns...), nil
+}
+
+func (r *Runner) recursiveContinue() bool {
+	if r.test != nil && hasTag(r.test.Tags, "robot:recursive-continue-on-failure") {
+		return true
+	}
+	for _, k := range r.kwStack[:len(r.kwStack)-1] {
+		if hasTag(k.Tags, "robot:recursive-continue-on-failure") {
+			return true
+		}
+	}
+	return false
+}
+
+// RunKeyword executes a keyword by name with already resolved arguments.
+func (r *Runner) RunKeyword(name string, args []any) (any, error) {
+	return r.RunKeywordItems(name, valueItems(args))
+}
+
+// RunKeywordRaw executes a keyword whose arguments are unresolved data
+// (Run Keyword and friends resolve nested arguments lazily).
+func (r *Runner) RunKeywordRaw(name string, args []string) (any, error) {
+	return r.RunKeywordItems(name, rawItems(args))
+}
+
+// RunKeywordItems executes a keyword with mixed raw and resolved arguments.
+func (r *Runner) RunKeywordItems(name string, items []argItem) (any, error) {
+	res := r.startResult(&Result{Type: "KEYWORD", Name: name})
+	for _, it := range items {
+		if it.lazy {
+			res.Args = append(res.Args, it.raw)
+		} else {
+			res.Args = append(res.Args, pyexpr.Str(it.value))
+		}
+	}
+	if r.depth >= maxDepth {
+		return nil, r.finish(res, &ExecError{Message: "Maximum limit of started keywords and control structures exceeded.", Syntax: true})
+	}
+	if err := r.checkTimeout(); err != nil {
+		return nil, r.finish(res, err)
+	}
+	h, err := r.lookup(name)
+	if err != nil {
+		return nil, r.finish(res, err)
+	}
+	if h == nil {
+		return nil, r.finish(res, &ExecError{Message: fmt.Sprintf("No keyword with name '%s' found.", name), Syntax: true})
+	}
+	r.describe(res, h)
+	r.stack = append(r.stack, res)
+	r.depth++
+	v, err := r.invoke(h, items, res)
+	r.depth--
+	r.stack = r.stack[:len(r.stack)-1]
+	return v, r.finish(res, err)
+}
+
+// assign stores keyword return values into assignment targets.
+func (r *Runner) assign(targets []string, value any) error {
+	clean := make([]string, len(targets))
+	for i, t := range targets {
+		clean[i] = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(t), "="))
+	}
+	if len(clean) == 1 {
+		return r.assignOne(clean[0], value)
+	}
+	items, err := listLike(value)
+	listIdx := -1
+	for i, t := range clean {
+		if t[0] == '@' {
+			listIdx = i
+		}
+	}
+	if err != nil {
+		return failf("Cannot set variables: Expected list-like value, got %s.", pyexpr.TypeName(value))
+	}
+	if listIdx < 0 && len(items) != len(clean) {
+		return failf("Cannot set variables: Expected %d return values, got %d.", len(clean), len(items))
+	}
+	if listIdx >= 0 && len(items) < len(clean)-1 {
+		return failf("Cannot set variables: Expected %d or more return values, got %d.", len(clean)-1, len(items))
+	}
+	pos := 0
+	for i, t := range clean {
+		if i == listIdx {
+			n := len(items) - (len(clean) - 1)
+			if err := r.assignOne(t, pyexpr.NewList(items[pos:pos+n]...)); err != nil {
+				return err
+			}
+			pos += n
+			continue
+		}
+		if err := r.assignOne(t, items[pos]); err != nil {
+			return err
+		}
+		pos++
+	}
+	return nil
+}
+
+func listLike(v any) ([]any, error) {
+	switch x := v.(type) {
+	case *pyexpr.List:
+		return x.Items, nil
+	case *pyexpr.Dict:
+		return x.Keys(), nil
+	}
+	return nil, fmt.Errorf("not list-like")
+}
+
+func (r *Runner) assignOne(target string, value any) error {
+	m, _ := variables.Search(target, 0)
+	if len(m.Items) > 0 {
+		base, err := r.res.Resolve(variables.Match{Identifier: '$', Base: m.Base, Items: m.Items[:len(m.Items)-1]})
+		if err != nil {
+			return err
+		}
+		key, err := r.res.ReplaceScalar(m.Items[len(m.Items)-1])
+		if err != nil {
+			return err
+		}
+		switch c := base.(type) {
+		case *pyexpr.Dict:
+			c.Set(key, value)
+		case *pyexpr.List:
+			idx, ok := key.(int64)
+			if !ok {
+				n, perr := fmt.Sscan(pyexpr.Str(key), &idx)
+				if perr != nil || n != 1 {
+					return failf("List '%s' used with invalid index '%s'.", m.Name(), pyexpr.Str(key))
+				}
+			}
+			if idx < 0 {
+				idx += int64(len(c.Items))
+			}
+			if idx < 0 || idx >= int64(len(c.Items)) {
+				return failf("List '%s' has no item in index %d.", m.Name(), idx)
+			}
+			c.Items[idx] = value
+		default:
+			return failf("Variable '%s' is %s, not list or dictionary, and thus its item cannot be set.", m.Name(), pyexpr.TypeName(base))
+		}
+		r.Log("INFO", fmt.Sprintf("%s = %s", target, pyexpr.Str(value)), false)
+		return nil
+	}
+	name, err := r.res.ReplaceString(m.Base)
+	if err != nil {
+		return err
+	}
+	switch m.Identifier {
+	case '@':
+		items, lerr := listLike(value)
+		if lerr != nil {
+			return failf("Cannot set variable '%s': Expected list-like value, got %s.", target, pyexpr.TypeName(value))
+		}
+		value = pyexpr.NewList(items...)
+	case '&':
+		if _, ok := value.(*pyexpr.Dict); !ok {
+			return failf("Cannot set variable '%s': Expected dictionary-like value, got %s.", target, pyexpr.TypeName(value))
+		}
+	}
+	r.scopes.SetLocal(name, value)
+	r.Log("INFO", fmt.Sprintf("%s = %s", target, formatAssigned(m.Identifier, value)), false)
+	return nil
+}
+
+func formatAssigned(ident byte, v any) string {
+	switch ident {
+	case '@':
+		var parts []string
+		for _, it := range v.(*pyexpr.List).Items {
+			parts = append(parts, pyexpr.Str(it))
+		}
+		return "[ " + strings.Join(parts, " | ") + " ]"
+	case '&':
+		d := v.(*pyexpr.Dict)
+		var parts []string
+		for _, k := range d.Keys() {
+			val, _ := d.Get(k)
+			parts = append(parts, pyexpr.Str(k)+"="+pyexpr.Str(val))
+		}
+		return "{ " + strings.Join(parts, " | ") + " }"
+	}
+	return pyexpr.Str(v)
+}
+
+// EvaluateCondition evaluates an IF/WHILE/Should Be True style condition.
+func (r *Runner) EvaluateCondition(cond string) (bool, error) {
+	v, err := r.res.ReplaceScalar(cond)
+	if err != nil {
+		return false, err
+	}
+	s, ok := v.(string)
+	if !ok {
+		return pyexpr.Truthy(v), nil
+	}
+	val, err := r.Evaluate(s, nil)
+	if err != nil {
+		return false, err
+	}
+	return pyexpr.Truthy(val), nil
+}
+
+var bareName = regexp.MustCompile(`name '([^'$]+)' is not defined`)
+
+// Evaluate evaluates a Python expression with Robot variables available as $name.
+func (r *Runner) Evaluate(expr string, names map[string]any) (any, error) {
+	if strings.TrimSpace(expr) == "" {
+		return nil, failf("Evaluating expression '%s' failed: ValueError: Expression cannot be empty.", expr)
+	}
+	env := r.res.Env()
+	env.Names = names
+	v, err := pyexpr.Evaluate(expr, env)
+	if err != nil {
+		msg := err.Error()
+		if pe, ok := err.(*pyexpr.Error); ok && pe.Type == "NameError" {
+			msg = bareName.ReplaceAllString(msg, "name '$1' is not defined nor importable as module")
+		}
+		return nil, failf("Evaluating expression '%s' failed: %s", expr, msg)
+	}
+	return v, nil
+}
+
+func (r *Runner) runIf(st Step, cont bool) error {
+	res := r.startResult(&Result{Type: "IF", Assign: st.Assign})
+	r.stack = append(r.stack, res)
+	defer func() { r.stack = r.stack[:len(r.stack)-1] }()
+	executed := false
+	var outErr error
+	for _, b := range st.Branches {
+		br := r.startResult(&Result{Type: "BRANCH", BranchType: b.Kind})
+		if b.Kind != "ELSE" {
+			br.Condition = strings.Join(b.Args, " ")
+		}
+		if executed || outErr != nil {
+			br.Status = NOTRUN
+			r.markNotRun(br, b.Body)
+			continue
+		}
+		run := b.Kind == "ELSE"
+		if !run {
+			if len(b.Args) != 1 {
+				outErr = r.finish(br, &ExecError{Message: fmt.Sprintf("%s must have a condition.", b.Kind), Syntax: true})
+				if len(b.Args) > 1 {
+					outErr = r.finish(br, &ExecError{Message: fmt.Sprintf("%s cannot have more than one condition, got %s.", b.Kind, quoteList(b.Args)), Syntax: true})
+				}
+				continue
+			}
+			ok, err := r.EvaluateCondition(b.Args[0])
+			if err != nil {
+				outErr = r.finish(br, err)
+				continue
+			}
+			run = ok
+		}
+		if !run {
+			br.Status = NOTRUN
+			r.markNotRun(br, b.Body)
+			continue
+		}
+		executed = true
+		r.stack = append(r.stack, br)
+		err := r.runSteps(b.Body, cont)
+		r.stack = r.stack[:len(r.stack)-1]
+		outErr = r.finish(br, err)
+	}
+	if !executed && outErr == nil && len(st.Assign) > 0 {
+		for _, a := range st.Assign {
+			t := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(a), "="))
+			var v any
+			switch t[0] {
+			case '@':
+				v = pyexpr.NewList()
+			case '&':
+				v = pyexpr.NewDict()
+			}
+			if err := r.assignOne(t, v); err != nil {
+				outErr = err
+			}
+		}
+	}
+	return r.finish(res, outErr)
+}
+
+func quoteList(items []string) string {
+	q := make([]string, len(items))
+	for i, s := range items {
+		q[i] = "'" + s + "'"
+	}
+	return strings.Join(q, ", ")
+}
+
+func (r *Runner) markNotRun(parent *Result, steps []Step) {
+	r.stack = append(r.stack, parent)
+	r.notRun(steps)
+	r.stack = r.stack[:len(r.stack)-1]
+}
+
+func (r *Runner) runGroup(st Step, cont bool) error {
+	res := r.startResult(&Result{Type: "GROUP"})
+	if len(st.Args) > 0 {
+		name, err := r.res.ReplaceString(st.Args[0])
+		if err != nil {
+			return r.finish(res, err)
+		}
+		res.Name = name
+	}
+	r.stack = append(r.stack, res)
+	err := r.runSteps(st.Body, cont)
+	r.stack = r.stack[:len(r.stack)-1]
+	return r.finish(res, err)
+}
+
+func (r *Runner) runFlow(st Step) error {
+	res := r.startResult(&Result{Type: st.Kind, Values: st.Args})
+	switch st.Kind {
+	case "RETURN":
+		vals, err := r.res.ReplaceList(st.Args)
+		if err != nil {
+			return r.finish(res, err)
+		}
+		if len(r.kwStack) == 0 {
+			return r.finish(res, &ExecError{Message: "RETURN can only be used inside a user keyword.", Syntax: true})
+		}
+		r.finish(res, nil)
+		return &ExecError{Kind: KindReturn, Returns: vals}
+	case "BREAK":
+		if len(st.Args) > 0 {
+			return r.finish(res, &ExecError{Message: "BREAK does not accept arguments, got " + quoteList(st.Args) + ".", Syntax: true})
+		}
+		r.finish(res, nil)
+		return &ExecError{Kind: KindBreak}
+	}
+	if len(st.Args) > 0 {
+		return r.finish(res, &ExecError{Message: "CONTINUE does not accept arguments, got " + quoteList(st.Args) + ".", Syntax: true})
+	}
+	r.finish(res, nil)
+	return &ExecError{Kind: KindContinue}
+}
+
+func (r *Runner) runVar(st Step) error {
+	res := r.startResult(&Result{Type: "VAR"})
+	if len(st.Args) == 0 {
+		return r.finish(res, &ExecError{Message: "VAR requires a variable name.", Syntax: true})
+	}
+	name := st.Args[0]
+	res.Name = name
+	args := st.Args[1:]
+	scope := "LOCAL"
+	var values []string
+	sep := ""
+	for _, a := range args {
+		switch {
+		case strings.HasPrefix(a, "scope="):
+			scope = strings.ToUpper(strings.TrimPrefix(a, "scope="))
+			res.Scope = scope
+			continue
+		case strings.HasPrefix(a, "separator=") && name != "" && name[0] == '$':
+			sep = a
+			res.Separator = strings.TrimPrefix(a, "separator=")
+			continue
+		}
+		values = append(values, a)
+	}
+	res.Values = values
+	if !variables.IsAssign(name, false) {
+		return r.finish(res, &ExecError{Message: fmt.Sprintf("Invalid variable name '%s'.", name), Syntax: true})
+	}
+	sv, err := r.res.ReplaceString(scope)
+	if err == nil {
+		scope = strings.ToUpper(sv)
+	}
+	vals := values
+	if sep != "" {
+		vals = append(vals, sep)
+	}
+	if name[0] == '$' && len(values) == 0 {
+		vals = []string{""}
+	}
+	value, err := r.variableValue(name[0], vals)
+	if err != nil {
+		return r.finish(res, err)
+	}
+	base, err := r.res.ReplaceString(name[2 : len(name)-1])
+	if err != nil {
+		return r.finish(res, err)
+	}
+	switch scope {
+	case "LOCAL":
+		r.scopes.SetLocal(base, value)
+	case "TEST", "TASK":
+		if err := r.scopes.SetTest(base, value); err != nil {
+			return r.finish(res, failf("Setting variable '%s' failed: %s", name, err.Error()))
+		}
+	case "SUITE":
+		r.scopes.SetSuite(base, value)
+	case "SUITES":
+		r.scopes.SetSuite(base, value)
+		r.scopes.Global.Set(base, value)
+	case "GLOBAL":
+		r.scopes.SetGlobal(base, value)
+	default:
+		return r.finish(res, &ExecError{Message: fmt.Sprintf("VAR option 'scope' does not accept value '%s'. Valid values are 'LOCAL', 'TEST', 'TASK', 'SUITE', 'SUITES' and 'GLOBAL'.", scope), Syntax: true})
+	}
+	r.Log("INFO", fmt.Sprintf("%s = %s", name, formatAssigned(name[0], value)), false)
+	return r.finish(res, nil)
+}
+
+// ensure os is used for EXECDIR updates when needed.
+var _ = os.Getwd
