@@ -32,7 +32,7 @@ jobs:
       - run: task check
       - run: task generate-check
       - run: task runtime-check
-      - run: task coverage
+      - run: task coverage:check
       - run: task benchmark
   docker:
     runs-on: ubuntu-latest

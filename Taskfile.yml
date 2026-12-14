@@ -35,3 +35,7 @@ tasks:
   benchmark:
     cmds:
       - go test ./internal/syntax -run '^$' -bench BenchmarkParseModel -benchmem -count=5
+  coverage:check:
+    cmds:
+      - task: coverage
+      - go run ./cmd/gorobot-quality coverage.out
