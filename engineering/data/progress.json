@@ -132,6 +132,7 @@
     "Iteration 3: GitHub initial README commit 3495e94637ea660918c6da5d6eb24e71784dc7a6b2e9ecee6c23f046cf2e844e. Partial source import on feature branch; module path corrected. Remaining archive files must be imported. Direct git transport unavailable in local environment. CI results pending. No native execution or certification. M0/M1 remain open.",
     "Iteration 4: HTML reporting migration; generator and consistency gate added. CI verification pending. Full archive import remains outstanding.",
     "Iteration 5: add report generator regression tests, RF reference smoke, control and variable fixtures, reference runner and CI job. Build 4 started on Linux, Windows and macOS; outcomes pending. Native compatibility remains uncertified.",
-    "Iteration 6: add generation manifest, native generation command, read-only CI consistency gate and manual regeneration patch workflow. Runtime and Python/TypeScript locks remain unresolved. CI verification pending."
+    "Iteration 6: add generation manifest, native generation command, read-only CI consistency gate and manual regeneration patch workflow. Runtime and Python/TypeScript locks remain unresolved. CI verification pending.",
+    "Iteration 7: CI build 7 failed during checkout with remote ref not found (exit 128). User confirmed SHA-256 repository. Replace default checkout with explicit SHA-256 initialisation and exact event commit verification. Public Git transport compatibility remains unverified."
   ]
 }
