@@ -16,12 +16,16 @@ func verify(raw []byte) error {
 	return nil
 }
 
-func main() {
-	raw, err := os.ReadFile("LICENSE")
+func run(path string) error {
+	raw, err := os.ReadFile(path)
 	if err == nil {
 		err = verify(raw)
 	}
-	if err != nil {
+	return err
+}
+
+func main() {
+	if err := run("LICENSE"); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
