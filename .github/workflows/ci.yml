@@ -63,6 +63,8 @@ jobs:
           mkdir -p compatibility/results
           go test -covermode=atomic -coverprofile=compatibility/results/go-coverage.out ./...
           go tool cover -func=compatibility/results/go-coverage.out > compatibility/results/go-coverage.txt
+      - name: Enforce M0 coverage thresholds on reference evidence
+        run: go run ./cmd/gorobot-quality compatibility/results/go-coverage.out
       - name: Collect parser benchmark
         if: always()
         run: |

@@ -39,3 +39,10 @@ Runtime distribution provenance and packaging are also required for M8 and relea
 - [Reference artefact](https://github.com/samautomateai/gorobot/actions/runs/49352219179/artifacts/16791006624): reference-results.zip uploaded, 9 files, includes generated HTML compatibility evidence.
 - Acceptance must still review actual overall/core coverage, outstanding workflow audit findings, full source import, runtime pin policy and both macOS jobs before M0/M1 closure.
 - The compatibility harness uses test doubles for candidate execution; this is not evidence that the GoRobot runtime executes Robot Framework suites.
+
+## Acceptance verification at commit e30ab98f (iteration 54)
+
+- [CI run 49358274675](https://github.com/samautomateai/gorobot/actions/runs/49358274675): reference (20 Python tests), generated, Linux Go and Windows Go succeeded; macOS Go remained queued when inspected.
+- [Task run 49358274665](https://github.com/samautomateai/gorobot/actions/runs/49358274665): Docker, repository-security and Linux Task succeeded; Windows Task in progress, macOS Task queued when inspected.
+- Reference coverage output reported `internal/syntax` 97.2% statement coverage; this alone does not establish overall >=90%. The reference job now runs the existing Go quality gate directly against its collected coverage profile to provide an explicit result at the same commit.
+- M0/M1 remain open until all required matrix jobs complete and the coverage and provenance evidence is reviewed.
