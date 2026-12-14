@@ -21,3 +21,21 @@ func TestOrphanContinuation(t *testing.T) {
 		t.Fatal("accepted orphan continuation")
 	}
 }
+
+// M2: preserve the source positions of UTF-8 cells and reject malformed input.
+func TestParseUTF8SourcePosition(t *testing.T) {
+    doc, err := Parse("*** Test Cases ***\nExample\n    Log    café")
+    if err != nil { t.Fatal(err) }
+    rows := doc.Sections[0].Statements
+    if len(rows) != 2 { t.Fatalf("unexpected statements: %#v", rows) }
+    cell := rows[1].Rows[0].Cells[2]
+    if cell.Text != "café" || cell.Column != 12 || rows[1].Rows[0].Line != 3 {
+        t.Fatalf("lost UTF-8 source location: %#v", cell)
+    }
+}
+
+func TestParseRejectsInvalidUTF8(t *testing.T) {
+    if _, err := Parse("*** Test Cases ***\\n" + string([]byte{0xff})); err == nil {
+        t.Fatal("invalid UTF-8 accepted")
+    }
+}
