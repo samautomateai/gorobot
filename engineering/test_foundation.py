@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from check_foundation import REQUIRED, SOURCE_PREFIXES, check
+from check_foundation import REQUIRED, SOURCE_PREFIXES, SOURCE_MANIFEST, check, verify_import_manifest
 
 
 class FoundationInventoryTests(unittest.TestCase):
@@ -45,6 +45,33 @@ class FoundationInventoryTests(unittest.TestCase):
             (root / "target").write_text("present", encoding="utf-8")
             (root / "LICENSE").symlink_to(root / "target")
             self.assertIn("symlink required file: LICENSE", check(root, {"LICENSE"}))
+
+    def test_source_manifest_absence_is_explicit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertIn("baseline absent", verify_import_manifest(Path(directory), set())[0])
+
+    def test_source_manifest_hash_validation(self):
+        import hashlib
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "internal").mkdir()
+            (root / "engineering/data").mkdir(parents=True)
+            (root / "internal/example.go").write_bytes(b"example")
+            digest = hashlib.sha256(b"example").hexdigest()
+            (root / SOURCE_MANIFEST).write_text(json.dumps({"schema": 1, "files": {"internal/example.go": digest}}), encoding="utf-8")
+            tracked = {SOURCE_MANIFEST, "internal/example.go"}
+            self.assertEqual(verify_import_manifest(root, tracked), [])
+            (root / "internal/example.go").write_bytes(b"modified")
+            self.assertIn("hash mismatch", verify_import_manifest(root, tracked)[0])
+
+    def test_source_manifest_rejects_bad_hash(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "engineering/data").mkdir(parents=True)
+            (root / SOURCE_MANIFEST).write_text(json.dumps({"schema": 1, "files": {"internal/example.go": "not-a-hash"}}), encoding="utf-8")
+            self.assertIn("invalid entry", verify_import_manifest(root, {SOURCE_MANIFEST})[0])
 
     def test_missing_source_root(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -5,6 +5,8 @@ This does not certify completeness against an external source archive.
 from pathlib import Path
 import subprocess
 import sys
+import hashlib
+import json
 
 REQUIRED = (
     ".github/workflows/ci.yml",
@@ -28,6 +30,7 @@ REQUIRED = (
     "reports/roadmap.html",
     "toolchains/runtimes.lock.json",
 )
+SOURCE_MANIFEST = "engineering/data/source-import-manifest.json"
 SOURCE_PREFIXES = ("cmd/", "internal/", "compatibility/", "engineering/")
 
 
@@ -64,6 +67,29 @@ def check(root: Path, tracked: set[str]) -> list[str]:
     return problems
 
 
+def verify_import_manifest(root: Path, tracked: set[str]) -> list[str]:
+    """Optional external-source baseline; absence is explicitly not approval."""
+    manifest_path = root / SOURCE_MANIFEST
+    if SOURCE_MANIFEST not in tracked:
+        return ["source import baseline absent: external completeness not certified"]
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if data.get("schema") != 1 or not isinstance(data.get("files"), dict) or not data["files"]:
+            return ["source import baseline: invalid schema or empty files"]
+        problems = []
+        for name, digest in data["files"].items():
+            if not isinstance(name, str) or not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                problems.append(f"source import baseline: invalid entry {name!r}")
+                continue
+            if name not in tracked or not (root / name).is_file() or (root / name).is_symlink():
+                problems.append(f"source import baseline: missing tracked file {name}")
+            elif hashlib.sha256((root / name).read_bytes()).hexdigest() != digest:
+                problems.append(f"source import baseline: hash mismatch {name}")
+        return problems
+    except (OSError, ValueError, TypeError) as exc:
+        return [f"source import baseline: unreadable or malformed ({exc})"]
+
+
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
     output = subprocess.check_output(["git", "ls-files", "-z"], cwd=root)
@@ -74,7 +100,12 @@ def main() -> int:
     if problems:
         return 1
     print(f"M0 foundation inventory: {len(REQUIRED)} required files and {len(SOURCE_PREFIXES)} source roots verified as tracked and present.")
-    print("External source-import completeness is NOT certified.")
+    manifest_problems = verify_import_manifest(root, tracked)
+    for problem in manifest_problems:
+        print(problem, file=sys.stderr)
+    if manifest_problems and SOURCE_MANIFEST in tracked:
+        return 1
+    print("External source-import completeness is NOT certified." if SOURCE_MANIFEST not in tracked else "Source import baseline hashes verified; external provenance still requires review.")
     return 0
 
 
