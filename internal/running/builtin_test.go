@@ -461,7 +461,7 @@ Import Things
 Import Library Missing
     Import Library    NoSuchLib
 Import Variables Bad
-    Import Variables    ${CURDIR}/vars.yaml
+    Import Variables    ${CURDIR}/vars.txt
 Import Variables Missing
     Import Variables    ${CURDIR}/missing.json
 Import Resource Missing
@@ -559,7 +559,7 @@ func TestBuiltinKeywordsBroad(t *testing.T) {
 	extra := map[string]string{
 		"res.resource": "*** Keywords ***\nFrom Resource\n    Log    from resource\n",
 		"vars.json":    `{"JSON_VAR": "json", "JSON_LIST": [1, 2], "JSON_DICT": {"nested": 1.5}}`,
-		"vars.yaml":    "A: 1\n",
+		"vars.txt":     "A: 1\n",
 	}
 	got := runSource(t, builtinSuite3, Options{}, extra)
 	check(t, got, map[string]outcome{
@@ -614,7 +614,7 @@ func TestBuiltinKeywordsBroad(t *testing.T) {
 		"Multiple Matches":                           {FAIL, "Keyword with same name defined multiple times."},
 		"Import Things":                              {PASS, ""},
 		"Import Library Missing":                     {FAIL, "Importing library 'NoSuchLib' failed"},
-		"Import Variables Bad":                       {FAIL, "only JSON variable files are supported natively"},
+		"Import Variables Bad":                       {FAIL, "unsupported variable file type"},
 		"Import Variables Missing":                   {FAIL, "does not exist"},
 		"Import Resource Missing":                    {FAIL, "does not exist"},
 		"Library Instance":                           {FAIL, "not supported"},

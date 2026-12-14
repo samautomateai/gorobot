@@ -334,6 +334,44 @@ def _convert(func, args, kwargs):
     return bound.args, bound.kwargs
 
 
+def _variables(path, args):
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".yaml", ".yml"):
+        import yaml  # PyYAML is required for YAML variable files, as in Robot Framework
+        with open(path, encoding="utf-8") as handle:
+            data = yaml.safe_load(handle) or {}
+        if not isinstance(data, dict):
+            raise TypeError("YAML variable file must be a mapping, got %s." % type(data).__name__)
+        return [[str(k), encode(v)] for k, v in data.items()]
+    module_name = os.path.splitext(os.path.basename(path))[0]
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(path)))
+    spec.loader.exec_module(module)
+    getter = getattr(module, "get_variables", None) or getattr(module, "getVariables", None)
+    if getter is not None:
+        data = getter(*[decode(a) for a in args])
+        if not isinstance(data, dict):
+            raise TypeError("Expected '%s' to return a dictionary-like value, got %s." % (getter.__name__, type(data).__name__))
+        items = list(data.items())
+    else:
+        names = getattr(module, "__all__", None) or [n for n in dir(module) if not n.startswith("_")]
+        items = []
+        for name in names:
+            value = getattr(module, name)
+            if inspect.ismodule(value) or inspect.isfunction(value) or inspect.isclass(value):
+                continue
+            items.append((name, value))
+    result = []
+    for name, value in items:
+        if name.startswith("LIST__"):
+            name, value = name[6:], list(value)
+        elif name.startswith("DICT__"):
+            name, value = name[6:], dict(value)
+        result.append([name, encode(value)])
+    return result
+
+
 def _error(exc):
     name = type(exc).__name__
     message = str(exc)
@@ -390,6 +428,8 @@ def main():
                     args, kwargs = _convert(func, args, kwargs)
                     value = func(*args, **kwargs)
                 response["result"] = encode(value)
+            elif method == "variables":
+                response["result"] = _variables(request["path"], (request.get("args") or []))
             elif method == "getattr":
                 response["result"] = encode(getattr(_REFS[request["ref"]], request["name"]))
             elif method == "call_ref":

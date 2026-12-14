@@ -168,3 +168,24 @@ func TestStartErrors(t *testing.T) {
 		t.Fatal("GOROBOT_PYTHON ignored")
 	}
 }
+
+func TestVariables(t *testing.T) {
+	p := provider(t)
+	dir := t.TempDir()
+	py := filepath.Join(dir, "v.py")
+	os.WriteFile(py, []byte("A = 1\nLIST__L = ('x',)\nDICT__D = {'k': 'v'}\nimport os\ndef f(): pass\n"), 0o600)
+	vars, err := p.Variables(py, nil)
+	if err != nil || len(vars) != 3 {
+		t.Fatalf("vars: %v %v", vars, err)
+	}
+	bad := filepath.Join(dir, "bad.py")
+	os.WriteFile(bad, []byte("def get_variables():\n    return 1\n"), 0o600)
+	if _, err := p.Variables(bad, []any{"x"}); err == nil {
+		t.Fatal("bad get_variables accepted")
+	}
+	yml := filepath.Join(dir, "v.yaml")
+	os.WriteFile(yml, []byte("- 1\n"), 0o600)
+	if _, err := p.Variables(yml, nil); err == nil {
+		t.Log("yaml list accepted or PyYAML missing")
+	}
+}

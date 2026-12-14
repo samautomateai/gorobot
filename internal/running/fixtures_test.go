@@ -268,6 +268,12 @@ func TestPythonLibraries(t *testing.T) {
 	if len(r.Errors()) == 0 {
 		t.Fatal("python warning not collected")
 	}
+	vres, _ := runPath(t, Options{VariableFiles: []string{filepath.Join(fixturesDir(), "libs", "pyvars.py")}}, filepath.Join(fixturesDir(), "variable_files.robot"))
+	for _, tr := range vres.AllTests() {
+		if tr.Status != PASS {
+			t.Errorf("%s: %s", tr.Name, tr.Message)
+		}
+	}
 	src := "*** Settings ***\nLibrary    no_such_python_module_gr\n*** Test Cases ***\nT\n    No Operation\n"
 	got2 := runSource(t, src, Options{}, nil)
 	if got2["T"].Status != PASS {

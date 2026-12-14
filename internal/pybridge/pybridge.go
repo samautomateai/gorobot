@@ -421,3 +421,21 @@ func (r *byteReader) Read(p []byte) (int, error) {
 }
 
 func bytesReader(b []byte) io.Reader { return &byteReader{b: b} }
+
+// Variables loads a Python or YAML variable file and returns name/value pairs.
+func (p *Provider) Variables(path string, args []any) ([][2]any, error) {
+	enc := make([]any, len(args))
+	for i, a := range args {
+		enc[i] = Encode(a)
+	}
+	v, err := p.simple(map[string]any{"method": "variables", "path": path, "args": enc})
+	if err != nil {
+		return nil, err
+	}
+	var out [][2]any
+	for _, item := range v.(*pyexpr.List).Items {
+		pair := item.(*pyexpr.List).Items
+		out = append(out, [2]any{pyexpr.Str(pair[0]), pair[1]})
+	}
+	return out, nil
+}

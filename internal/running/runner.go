@@ -35,9 +35,11 @@ type Options struct {
 	// GlobalValues are typed global variables (for example from variable files).
 	GlobalValues []NamedValue
 	PythonPath   []string
-	SetTags      []string
-	Doc          string
-	Metadata     [][2]string
+	// VariableFiles are loaded into the global scope before execution (path[:args]).
+	VariableFiles []string
+	SetTags       []string
+	Doc           string
+	Metadata      [][2]string
 	// Randomize is all, suites, tests or none, optionally followed by :seed.
 	Randomize string
 }
@@ -174,6 +176,23 @@ func (r *Runner) Run(s *Suite) *SuiteResult {
 	}
 	r.randomize(s)
 	defer r.Close()
+	for _, vf := range r.opts.VariableFiles {
+		path, argStr, _ := strings.Cut(vf, ";")
+		var args []any
+		if argStr != "" {
+			for _, a := range strings.Split(argStr, ";") {
+				args = append(args, a)
+			}
+		}
+		vars, err := r.loadVariableFile(path, path, args)
+		if err != nil {
+			r.reportError(err.Error())
+			continue
+		}
+		for _, nv := range vars {
+			r.scopes.Global.Set(nv.Name, nv.Value)
+		}
+	}
 	return r.runSuite(s, nil, "")
 }
 

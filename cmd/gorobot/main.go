@@ -36,7 +36,7 @@ Run options:
   -X --exitonfailure      Stop execution after the first failed test.
      --dryrun             Validate keywords and arguments without running library keywords.
   -R --rerunfailed xml    Select tests that failed in an earlier output.xml.
-     --variablefile file  Read global variables from a JSON file.
+     --variablefile file[;args]  Read global variables from a JSON, Python or YAML file.
   -A --argumentfile file  Read options and paths from a file (one per line).
   -P --pythonpath path *  Additional locations for Python keyword libraries.
   -x --xunit file         xUnit compatible result file.
@@ -293,12 +293,12 @@ func execute(args []string, out, stderr io.Writer) int {
 		c.opts.Tests = append(c.opts.Tests, failed...)
 	}
 	for _, vf := range c.varFiles {
-		vars, err := running.ReadVariableFile(vf)
-		if err != nil {
-			fmt.Fprintf(stderr, "[ ERROR ] %v\n\nTry --help for usage information.\n", err)
+		path, _, _ := strings.Cut(vf, ";")
+		if _, err := os.Stat(path); err != nil {
+			fmt.Fprintf(stderr, "[ ERROR ] Variable file '%s' does not exist.\n\nTry --help for usage information.\n", path)
 			return 252
 		}
-		c.opts.GlobalValues = append(c.opts.GlobalValues, vars...)
+		c.opts.VariableFiles = append(c.opts.VariableFiles, vf)
 	}
 	suite, err := running.Build(c.paths, running.BuildOptions{Extensions: c.exts, Name: c.name, RPA: c.rpa})
 	if err != nil {

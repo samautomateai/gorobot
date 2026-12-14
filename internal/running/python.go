@@ -10,17 +10,25 @@ import (
 )
 
 // pythonLibrary imports a Python keyword library through the provider bridge.
+func (r *Runner) ensurePython() error {
+	if r.python != nil {
+		return nil
+	}
+	exe := pybridge.Executable()
+	if exe == "" {
+		return errNoPython
+	}
+	p, err := pybridge.Start(exe)
+	if err != nil {
+		return err
+	}
+	r.python = p
+	return nil
+}
+
 func (r *Runner) pythonLibrary(name string, args []any) (*Library, error) {
-	if r.python == nil {
-		exe := pybridge.Executable()
-		if exe == "" {
-			return nil, errNoPython
-		}
-		p, err := pybridge.Start(exe)
-		if err != nil {
-			return nil, err
-		}
-		r.python = p
+	if err := r.ensurePython(); err != nil {
+		return nil, err
 	}
 	paths := append([]string{}, r.opts.PythonPath...)
 	if r.suiteModel != nil && r.suiteModel.Source != "" {

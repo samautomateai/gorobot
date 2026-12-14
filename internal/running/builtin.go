@@ -1412,7 +1412,7 @@ func newBuiltIn() *Library {
 			return nil, r.importLibrary(r.ns, a.Str("name"), args, alias)
 		}),
 		kw("Import Variables", "path, *args", "Imports a variable file with the given path and optional arguments.", func(r *Runner, a *Bound) (any, error) {
-			return nil, r.importVariableFile(resolvePath(a.Str("path"), r.suiteModel.Source), a.Str("path"))
+			return nil, r.importVariableFile(resolvePath(a.Str("path"), r.suiteModel.Source), a.Str("path"), a.VarArgs, true)
 		}),
 		kw("Regexp Escape", "*patterns", "Returns each argument string escaped for use as a regular expression.", func(r *Runner, a *Bound) (any, error) {
 			out := make([]any, len(a.VarArgs))

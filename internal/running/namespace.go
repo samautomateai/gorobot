@@ -144,7 +144,11 @@ func (r *Runner) importOne(ns *Namespace, res *ResourceFile, imp Import, resolve
 		return nil
 	case "Variables":
 		path := resolvePath(name, res.Source)
-		return r.importVariableFile(path, name)
+		args, err := r.res.ReplaceList(imp.Args)
+		if err != nil {
+			return err
+		}
+		return r.importVariableFile(path, name, args, false)
 	}
 	return nil
 }
@@ -199,18 +203,42 @@ func (r *Runner) importLibrary(ns *Namespace, name string, args []any, alias str
 	return nil
 }
 
-func (r *Runner) importVariableFile(path, name string) error {
-	vars, err := readVariableFile(path, name)
+func (r *Runner) importVariableFile(path, name string, args []any, overwrite bool) error {
+	vars, err := r.loadVariableFile(path, name, args)
 	if err != nil {
 		return err
 	}
 	for _, nv := range vars {
-		if _, exists := r.scopes.Global.Get(nv.Name); exists {
+		if _, exists := r.scopes.Global.Get(nv.Name); exists && !overwrite {
 			continue
 		}
 		r.scopes.Suite().Set(nv.Name, nv.Value)
 	}
 	return nil
+}
+
+// loadVariableFile reads JSON variable files natively and Python or YAML
+// variable files through the Python provider.
+func (r *Runner) loadVariableFile(path, name string, args []any) ([]NamedValue, error) {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext != ".py" && ext != ".yaml" && ext != ".yml" {
+		return readVariableFile(path, name)
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, dataErrorf("Variable file '%s' does not exist.", name)
+	}
+	if err := r.ensurePython(); err != nil {
+		return nil, dataErrorf("Processing variable file '%s' failed: %v", path, err)
+	}
+	pairs, err := r.python.Variables(path, args)
+	if err != nil {
+		return nil, dataErrorf("Processing variable file '%s' failed: %v", path, err)
+	}
+	out := make([]NamedValue, len(pairs))
+	for i, p := range pairs {
+		out[i] = NamedValue{Name: p[0].(string), Value: p[1]}
+	}
+	return out, nil
 }
 
 // ReadVariableFile reads a JSON variable file into name/value pairs.
@@ -223,7 +251,7 @@ func readVariableFile(path, name string) ([]NamedValue, error) {
 	}
 	ext := strings.ToLower(filepath.Ext(path))
 	if ext != ".json" {
-		return nil, dataErrorf("Processing variable file '%s' failed: only JSON variable files are supported natively.", path)
+		return nil, dataErrorf("Processing variable file '%s' failed: unsupported variable file type '%s'.", path, ext)
 	}
 	var data map[string]any
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
