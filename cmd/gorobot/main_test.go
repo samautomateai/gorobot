@@ -189,3 +189,20 @@ func TestExtendedOptions(t *testing.T) {
 		t.Fatalf("randomize none rc=%d", rc)
 	}
 }
+
+func TestProcessesOption(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if rc := run([]string{"run", "--processes", "0", "x.robot"}, &out, &errOut); rc != 252 {
+		t.Fatal("invalid processes accepted")
+	}
+	dir := t.TempDir()
+	for _, n := range []string{"a", "b"} {
+		os.WriteFile(filepath.Join(dir, n+".robot"), []byte("*** Test Cases ***\nT "+n+"\n    No Operation\n"), 0o600)
+	}
+	if rc := run([]string{"run", "--processes", "2", "-o", "NONE", "-l", "NONE", "-r", "NONE", dir}, &out, &errOut); rc != 0 {
+		t.Fatalf("parallel rc=%d", rc)
+	}
+	if !strings.Contains(out.String(), "T a") || !strings.Contains(out.String(), "T b") {
+		t.Fatal("parallel console output missing")
+	}
+}

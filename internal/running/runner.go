@@ -44,6 +44,8 @@ type Options struct {
 	Randomize string
 	// Listeners are Python listener specifications (name or path, optional :args).
 	Listeners []string
+	// Processes runs child suites concurrently when greater than one.
+	Processes int
 }
 
 // NamedValue is a variable name and value pair.
@@ -246,8 +248,12 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *
 	for _, t := range s.Tests {
 		res.Tests = append(res.Tests, r.runTest(t, res, failure, skipped))
 	}
-	for _, c := range s.Suites {
-		res.Suites = append(res.Suites, r.runSuite(c, res, failure))
+	if r.parallelEnabled(s) {
+		res.Suites = append(res.Suites, r.runChildrenParallel(s.Suites, res, failure)...)
+	} else {
+		for _, c := range s.Suites {
+			res.Suites = append(res.Suites, r.runSuite(c, res, failure))
+		}
 	}
 	if parentFailure == "" && s.Teardown != nil {
 		r.scopes.SetSuite("SUITE STATUS", suiteStatus(res))

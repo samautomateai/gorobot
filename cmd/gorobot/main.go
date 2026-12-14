@@ -39,6 +39,7 @@ Run options:
      --variablefile file[;args]  Read global variables from a JSON, Python or YAML file.
   -A --argumentfile file  Read options and paths from a file (one per line).
      --listener name[:args] *  Python listener class, module or path.
+     --processes n        Run child suites concurrently in n workers.
   -P --pythonpath path *  Additional locations for Python keyword libraries.
   -x --xunit file         xUnit compatible result file.
   -G --settag tag *       Add tag to all executed tests.
@@ -167,7 +168,7 @@ func parseArgs(args []string) (*runConfig, error) {
 		"-e": true, "--exclude": true, "-v": true, "--variable": true, "-d": true, "--outputdir": true, "-o": true, "--output": true, "-l": true, "--log": true, "-r": true, "--report": true,
 		"-L": true, "--loglevel": true, "-N": true, "--name": true, "-F": true, "--extension": true, "--skip": true,
 		"--skiponfailure": true, "-P": true, "--pythonpath": true, "-x": true, "--xunit": true, "-G": true, "--settag": true,
-		"-D": true, "--doc": true, "--listener": true, "-M": true, "--metadata": true, "--randomize": true, "--console": true, "-R": true, "--rerunfailed": true, "--variablefile": true, "-W": true, "--consolewidth": true, "-C": true, "--consolecolors": true}
+		"-D": true, "--doc": true, "--listener": true, "--processes": true, "-M": true, "--metadata": true, "--randomize": true, "--console": true, "-R": true, "--rerunfailed": true, "--variablefile": true, "-W": true, "--consolewidth": true, "-C": true, "--consolecolors": true}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") || a == "-" {
@@ -247,6 +248,10 @@ func parseArgs(args []string) (*runConfig, error) {
 			c.console = name[2:]
 		case "--nostatusrc":
 			c.noRC = true
+		case "--processes":
+			if _, err := fmt.Sscan(value, &c.opts.Processes); err != nil || c.opts.Processes < 1 {
+				return nil, fmt.Errorf("invalid process count '%s'", value)
+			}
 		case "--listener":
 			c.opts.Listeners = append(c.opts.Listeners, value)
 		case "--skip":

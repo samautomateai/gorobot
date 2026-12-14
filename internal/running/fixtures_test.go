@@ -353,3 +353,26 @@ def close():
 		t.Fatalf("semicolon spec: %s %v", n, a)
 	}
 }
+
+func TestParallelChildSuites(t *testing.T) {
+	seq, _ := runPath(t, Options{}, filepath.Join(fixturesDir(), "tree"))
+	par, r := runPath(t, Options{Processes: 3}, filepath.Join(fixturesDir(), "tree"))
+	if seq.Stats() != par.Stats() {
+		t.Fatalf("parallel stats differ: %+v vs %+v", par.Stats(), seq.Stats())
+	}
+	for i, tr := range par.AllTests() {
+		want := seq.AllTests()[i]
+		if tr.Name != want.Name || tr.Status != want.Status || tr.Message != want.Message || tr.LongName() != want.LongName() {
+			t.Errorf("test %d differs: %s %s vs %s %s", i, tr.LongName(), tr.Status, want.LongName(), want.Status)
+		}
+	}
+	if !r.parallelEnabled(&Suite{Suites: []*Suite{{}, {}}}) {
+		t.Fatal("parallel should be enabled")
+	}
+	rec := &recorder{}
+	rec.Message(Message{Text: "m"})
+	rec.replay(nil)
+	if len(rec.events) != 1 {
+		t.Fatal("recorder")
+	}
+}
