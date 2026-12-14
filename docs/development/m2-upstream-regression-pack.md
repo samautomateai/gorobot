@@ -1,0 +1,11 @@
+# M2 upstream Robot Framework regression-pack migration
+
+Source: the official Robot Framework repository's `atest/` acceptance-test tree at the **exact pinned upstream revision**. The upstream checkout and revision must be recorded before using its results as evidence. No complete upstream checkout has been imported into this repository.
+
+Run `python3 engineering/regression_inventory.py /path/to/robotframework/atest --output build/robotframework-atest-inventory.json` to create a deterministic, SHA-256-indexed backlog of `.robot`, `.resource`, `.tsv` and `.rst` files. The inventory **does not** claim that the files have been converted, executed or passed.
+
+Conversion policy: preserve each upstream fixture's relative path, semantics, dependencies and expected diagnostics; classify parser-only versus runtime-dependent cases; add differential reference tests against pinned Robot Framework 7.5.1; implement native Go parsing for the supported subset; record failures and exclusions explicitly. Never turn reference-only tests into native-execution certification.
+
+The complete acceptance pack spans parsing, execution, libraries, tooling and platform-dependent behaviour. M2 owns parser/grammar cases; runtime and library cases belong to later milestones. A bulk file copy is not a compatibility implementation.
+
+Acceptance requires an exact upstream revision and licence review, complete inventory, traceability for each applicable case, reproducible differential execution and green quality gates. Until then all imported cases are **not-converted** by default.
