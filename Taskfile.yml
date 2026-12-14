@@ -42,3 +42,9 @@ tasks:
   license:
     cmds:
       - go run ./cmd/gorobot-license
+  fmt:
+    cmds:
+      - gofmt -w cmd internal
+  fmt:check:
+    cmds:
+      - go run ./cmd/gorobot-format

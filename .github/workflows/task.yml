@@ -34,6 +34,19 @@ jobs:
       - run: task generate-check
       - run: task runtime-check
       - run: task coverage:check
+      - name: Validate formatting commands and collect remediation patch
+        if: always()
+        shell: bash
+        run: |
+          task fmt
+          task fmt:check
+          git diff --binary -- cmd internal > "$RUNNER_TEMP/gofmt.patch"
+          git diff --exit-code -- cmd internal
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: formatting-patch-${{ matrix.os }}
+          path: ${{ runner.temp }}/gofmt.patch
       - run: task benchmark
         if: always()
       - uses: actions/upload-artifact@v4
