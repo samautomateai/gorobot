@@ -48,3 +48,10 @@ tasks:
   fmt:check:
     cmds:
       - go run ./cmd/gorobot-format
+  lint:
+    cmds:
+      - go vet ./...
+      - staticcheck ./...
+  security:
+    cmds:
+      - govulncheck ./...

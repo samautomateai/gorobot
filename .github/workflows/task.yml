@@ -30,6 +30,12 @@ jobs:
       - run: task --version
       - run: task --list-all
       - run: task check
+      - name: Install pinned analysis tools
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.6.1
+          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+      - run: task lint
+      - run: task security
       - run: task license
       - run: task generate-check
       - run: task runtime-check
