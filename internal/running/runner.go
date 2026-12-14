@@ -78,7 +78,6 @@ type Runner struct {
 	teardown    int
 	template    string
 	testMessage *string
-	keywordTags bool
 	python      *pybridge.Provider
 }
 

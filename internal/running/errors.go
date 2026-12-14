@@ -75,3 +75,9 @@ func combine(errs []*ExecError) *ExecError {
 	}
 	return &ExecError{Message: b.String(), Errors: errs, Continuable: cont}
 }
+
+// dataErrorf creates an error carrying a Robot Framework style message
+// (capitalised and punctuated, as users see it).
+func dataErrorf(format string, args ...any) error {
+	return &ExecError{Message: fmt.Sprintf(format, args...), Syntax: true}
+}

@@ -39,7 +39,7 @@ func (r *Ref) TypeName() string { return r.Type }
 // GetAttr reads an attribute of the Python object.
 func (r *Ref) GetAttr(name string) (any, error) {
 	if r.provider == nil {
-		return nil, fmt.Errorf("AttributeError: '%s' object has no attribute '%s'", r.Type, name)
+		return nil, &pyexpr.Error{Type: "AttributeError", Message: fmt.Sprintf("'%s' object has no attribute '%s'", r.Type, name)}
 	}
 	return r.provider.simple(map[string]any{"method": "getattr", "ref": r.ID, "name": name})
 }
@@ -47,7 +47,7 @@ func (r *Ref) GetAttr(name string) (any, error) {
 // Call invokes the Python object.
 func (r *Ref) Call(args []any, kwargs map[string]any) (any, error) {
 	if r.provider == nil {
-		return nil, fmt.Errorf("TypeError: '%s' object is not callable", r.Type)
+		return nil, &pyexpr.Error{Type: "TypeError", Message: fmt.Sprintf("'%s' object is not callable", r.Type)}
 	}
 	enc := make([]any, len(args))
 	for i, a := range args {
@@ -211,12 +211,12 @@ func (p *Provider) request(req map[string]any, cb Callback) (*response, error) {
 	req["id"] = p.nextID
 	data, _ := json.Marshal(req)
 	if _, err := p.stdin.Write(append(data, '\n')); err != nil {
-		return nil, fmt.Errorf("Python provider stopped: %v", err)
+		return nil, fmt.Errorf("python provider stopped: %v", err)
 	}
 	for {
 		line, err := p.out.ReadBytes('\n')
 		if err != nil {
-			return nil, fmt.Errorf("Python provider stopped: %v", err)
+			return nil, fmt.Errorf("python provider stopped: %v", err)
 		}
 		var resp response
 		dec := json.NewDecoder(bytesReader(line))
@@ -248,7 +248,7 @@ func (p *Provider) request(req map[string]any, cb Callback) (*response, error) {
 		}
 		data, _ := json.Marshal(reply)
 		if _, err := p.stdin.Write(append(data, '\n')); err != nil {
-			return nil, fmt.Errorf("Python provider stopped: %v", err)
+			return nil, fmt.Errorf("python provider stopped: %v", err)
 		}
 	}
 }

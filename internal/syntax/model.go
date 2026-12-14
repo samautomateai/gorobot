@@ -31,11 +31,6 @@ type Instruction struct {
 	RowBreaks []int `json:"-"`
 }
 
-func statementCells(st Statement) []string {
-	values, _ := statementCellsRows(st)
-	return values
-}
-
 // statementCellsRows returns cell values and the value indexes where each
 // continuation row starts.
 func statementCellsRows(st Statement) ([]string, []int) {

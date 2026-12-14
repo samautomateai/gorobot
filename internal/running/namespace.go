@@ -132,7 +132,7 @@ func (r *Runner) importOne(ns *Namespace, res *ResourceFile, imp Import, resolve
 		ns.imported[key] = true
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			return fmt.Errorf("Resource file '%s' does not exist.", name)
+			return dataErrorf("Resource file '%s' does not exist.", name)
 		}
 		rf, err := ParseResource(path, string(raw))
 		if err != nil {
@@ -185,11 +185,11 @@ func (r *Runner) importLibrary(ns *Namespace, name string, args []any, alias str
 	} else {
 		lib, err = r.pythonLibrary(resolveLibraryPath(name, ns), args)
 		if err != nil {
-			return fmt.Errorf("Importing library '%s' failed: %v", name, err)
+			return dataErrorf("Importing library '%s' failed: %v", name, err)
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("Initializing library '%s' with arguments %s failed: %v", name, pyexpr.Repr(pyexpr.NewList(args...)), err)
+		return dataErrorf("Initializing library '%s' with arguments %s failed: %v", name, pyexpr.Repr(pyexpr.NewList(args...)), err)
 	}
 	if alias != "" {
 		lib = NewLibrary(alias, lib.Standard, lib.Keywords)
@@ -219,17 +219,17 @@ func ReadVariableFile(path string) ([]NamedValue, error) { return readVariableFi
 func readVariableFile(path, name string) ([]NamedValue, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("Variable file '%s' does not exist.", name)
+		return nil, dataErrorf("Variable file '%s' does not exist.", name)
 	}
 	ext := strings.ToLower(filepath.Ext(path))
 	if ext != ".json" {
-		return nil, fmt.Errorf("Processing variable file '%s' failed: only JSON variable files are supported natively.", path)
+		return nil, dataErrorf("Processing variable file '%s' failed: only JSON variable files are supported natively.", path)
 	}
 	var data map[string]any
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.UseNumber()
 	if err := dec.Decode(&data); err != nil {
-		return nil, fmt.Errorf("Processing variable file '%s' failed: %v", path, err)
+		return nil, dataErrorf("Processing variable file '%s' failed: %v", path, err)
 	}
 	keys := make([]string, 0, len(data))
 	for k := range data {
@@ -479,7 +479,7 @@ func (r *Runner) setVariableSection(vars []syntax.Instruction, source string, is
 func (r *Runner) resolveVariableDecl(v syntax.Instruction) (string, any, error) {
 	name := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v.Name), "="))
 	if !variables.IsVariable(name) || name[0] == '%' {
-		return "", nil, fmt.Errorf("Invalid variable name '%s'.", v.Name)
+		return "", nil, dataErrorf("Invalid variable name '%s'.", v.Name)
 	}
 	base := name[2 : len(name)-1]
 	value, err := r.variableValue(name[0], v.Arguments)
@@ -533,7 +533,7 @@ func (r *Runner) variableValue(ident byte, args []string) (any, error) {
 		}
 		k, val, ok := splitNamed(a)
 		if !ok {
-			return nil, fmt.Errorf("Invalid dictionary variable item '%s'. Items must use 'name=value' syntax or be dictionary variables themselves.", a)
+			return nil, dataErrorf("Invalid dictionary variable item '%s'. Items must use 'name=value' syntax or be dictionary variables themselves.", a)
 		}
 		key, err := r.res.ReplaceScalar(k)
 		if err != nil {

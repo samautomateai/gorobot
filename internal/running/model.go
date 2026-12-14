@@ -140,8 +140,6 @@ func (s *Suite) TestCount() int {
 	return n
 }
 
-var prefixRe = regexp.MustCompile(`^\d+__`)
-
 // NameFromPath mirrors Robot Framework's suite naming rules.
 func NameFromPath(path string) string {
 	base := filepath.Base(path)
@@ -215,7 +213,7 @@ func Build(paths []string, opts BuildOptions) (*Suite, error) {
 		if root != nil {
 			name = root.Name
 		}
-		return nil, fmt.Errorf("Suite '%s' contains no tests or tasks.", name)
+		return nil, dataErrorf("Suite '%s' contains no tests or tasks.", name)
 	}
 	if opts.Name != "" {
 		root.Name = opts.Name
@@ -273,7 +271,7 @@ func hasExt(path string, exts []string) bool {
 func buildPath(path string, opts BuildOptions, top bool) (*Suite, error) {
 	st, err := os.Stat(path)
 	if err != nil {
-		return nil, fmt.Errorf("Parsing '%s' failed: File or directory to execute does not exist.", path)
+		return nil, dataErrorf("Parsing '%s' failed: File or directory to execute does not exist.", path)
 	}
 	abs, _ := filepath.Abs(path)
 	if !st.IsDir() {
@@ -352,7 +350,7 @@ func applyInit(suite *Suite, path string) error {
 func BuildFile(path string) (*Suite, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("Parsing '%s' failed: %v", path, err)
+		return nil, dataErrorf("Parsing '%s' failed: %v", path, err)
 	}
 	return parseFile(path, string(raw), "suite")
 }
@@ -381,7 +379,7 @@ func parseFile(path, source, kind string) (*Suite, error) {
 	source = replaceCurdir(source, path)
 	doc, err := syntax.Parse(source)
 	if err != nil {
-		return nil, fmt.Errorf("Parsing '%s' failed: %v", path, err)
+		return nil, dataErrorf("Parsing '%s' failed: %v", path, err)
 	}
 	suite := &Suite{Name: NameFromPath(path), Source: path, Resource: &ResourceFile{Source: path, Name: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))}}
 	for _, sec := range doc.Sections {
@@ -393,12 +391,12 @@ func parseFile(path, source, kind string) (*Suite, error) {
 			if kind == "init" {
 				what = "Initialization file"
 			}
-			return nil, fmt.Errorf("Parsing '%s' failed: %s with '%s' section is invalid.", path, what, strings.Trim(sec.Header.Cells[0].Text, "* "))
+			return nil, dataErrorf("Parsing '%s' failed: %s with '%s' section is invalid.", path, what, strings.Trim(sec.Header.Cells[0].Text, "* "))
 		}
 	}
 	model, err := syntax.BuildModel(doc)
 	if err != nil {
-		return nil, fmt.Errorf("Parsing '%s' failed: %v", path, err)
+		return nil, dataErrorf("Parsing '%s' failed: %v", path, err)
 	}
 	applySettings(suite, model.Settings, kind)
 	suite.Resource.Variables = model.Variables

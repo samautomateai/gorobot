@@ -214,11 +214,11 @@ func readSuite(n *xnode, parent *running.SuiteResult, rpa bool) *running.SuiteRe
 func ReadXML(r io.Reader) (*running.SuiteResult, running.Errors, error) {
 	root, err := parseTree(r)
 	if err != nil {
-		return nil, nil, fmt.Errorf("Reading XML source failed: %v", err)
+		return nil, nil, readError("Reading XML source failed: " + err.Error())
 	}
 	robot := root.child("robot")
 	if robot == nil || robot.child("suite") == nil {
-		return nil, nil, fmt.Errorf("Reading XML source failed: not a Robot Framework output file")
+		return nil, nil, readError("Reading XML source failed: not a Robot Framework output file")
 	}
 	suite := readSuite(robot.child("suite"), nil, robot.attrs["rpa"] == "true")
 	var errs running.Errors
@@ -280,3 +280,7 @@ func FailedTests(s *running.SuiteResult) []string {
 	}
 	return out
 }
+
+type readError string
+
+func (e readError) Error() string { return string(e) }

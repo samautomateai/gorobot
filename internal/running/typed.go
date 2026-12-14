@@ -1,7 +1,6 @@
 package running
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 
@@ -54,7 +53,7 @@ func convertTyped(v any, typ string) (any, error) {
 			return out, nil
 		}
 	}
-	return nil, fmt.Errorf("Value '%s' cannot be converted to %s.", pyexpr.Str(v), typeDisplay(typ))
+	return nil, dataErrorf("Value '%s' cannot be converted to %s.", pyexpr.Str(v), typeDisplay(typ))
 }
 
 func convertOne(v any, typ string) (any, error) {
@@ -71,12 +70,12 @@ func convertOne(v any, typ string) (any, error) {
 		case int64:
 			return x, nil
 		case bool:
-			return nil, fmt.Errorf("bool")
+			return nil, dataErrorf("bool")
 		case float64:
 			if x == float64(int64(x)) {
 				return int64(x), nil
 			}
-			return nil, fmt.Errorf("fraction")
+			return nil, dataErrorf("fraction")
 		}
 		if isStr {
 			n, err := ToInteger(strings.TrimSpace(s), nil)
@@ -155,7 +154,7 @@ func convertOne(v any, typ string) (any, error) {
 			return []byte(s), nil
 		}
 	default:
-		return nil, fmt.Errorf("Unrecognized type '%s'.", typ)
+		return nil, dataErrorf("Unrecognized type '%s'.", typ)
 	}
-	return nil, fmt.Errorf("cannot convert")
+	return nil, dataErrorf("cannot convert")
 }

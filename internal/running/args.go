@@ -80,7 +80,7 @@ func UserSpec(args []string) (ArgSpec, error) {
 			continue
 		}
 		if !variables.IsVariable(name) {
-			return s, fmt.Errorf("Invalid argument syntax '%s'.", a)
+			return s, dataErrorf("Invalid argument syntax '%s'.", a)
 		}
 		base := name[2 : len(name)-1]
 		switch name[0] {
@@ -89,7 +89,7 @@ func UserSpec(args []string) (ArgSpec, error) {
 				s.Defaults[base] = def
 			} else if !afterVar && len(s.Defaults) > 0 && len(s.Positional) > 0 {
 				if _, prevDef := s.Defaults[s.Positional[len(s.Positional)-1]]; prevDef {
-					return s, fmt.Errorf("Non-default argument after default arguments.")
+					return s, dataErrorf("Non-default argument after default arguments.")
 				}
 			}
 			if afterVar {
@@ -99,14 +99,14 @@ func UserSpec(args []string) (ArgSpec, error) {
 			}
 		case '@':
 			if afterVar || s.KwArgs != "" {
-				return s, fmt.Errorf("Cannot have multiple varargs.")
+				return s, dataErrorf("Cannot have multiple varargs.")
 			}
 			s.VarArgs = base
 			afterVar = true
 		case '&':
 			s.KwArgs = base
 		default:
-			return s, fmt.Errorf("Invalid argument syntax '%s'.", a)
+			return s, dataErrorf("Invalid argument syntax '%s'.", a)
 		}
 	}
 	return s, nil
@@ -191,7 +191,6 @@ type Bound struct {
 	VarArgs []any
 	KwArgs  *pyexpr.Dict
 	given   map[string]bool
-	order   []string
 }
 
 // Get returns a bound value.
@@ -334,7 +333,7 @@ func ParseTime(s string) (time.Duration, error) {
 	orig := s
 	s = strings.ToLower(strings.TrimSpace(s))
 	if s == "" {
-		return 0, fmt.Errorf("Invalid time string '%s'.", orig)
+		return 0, dataErrorf("Invalid time string '%s'.", orig)
 	}
 	if f, err := strconv.ParseFloat(s, 64); err == nil {
 		return time.Duration(f * float64(time.Second)), nil
@@ -349,7 +348,7 @@ func ParseTime(s string) (time.Duration, error) {
 		for _, p := range parts {
 			f, err := strconv.ParseFloat(p, 64)
 			if err != nil {
-				return 0, fmt.Errorf("Invalid time string '%s'.", orig)
+				return 0, dataErrorf("Invalid time string '%s'.", orig)
 			}
 			total = total*60 + f
 		}
@@ -379,11 +378,11 @@ func ParseTime(s string) (time.Duration, error) {
 			i++
 		}
 		if i == 0 {
-			return 0, fmt.Errorf("Invalid time string '%s'.", orig)
+			return 0, dataErrorf("Invalid time string '%s'.", orig)
 		}
 		num, err := strconv.ParseFloat(rest[:i], 64)
 		if err != nil {
-			return 0, fmt.Errorf("Invalid time string '%s'.", orig)
+			return 0, dataErrorf("Invalid time string '%s'.", orig)
 		}
 		rest = rest[i:]
 		matched := false
@@ -401,7 +400,7 @@ func ParseTime(s string) (time.Duration, error) {
 			}
 		}
 		if !matched {
-			return 0, fmt.Errorf("Invalid time string '%s'.", orig)
+			return 0, dataErrorf("Invalid time string '%s'.", orig)
 		}
 	}
 	return time.Duration(sign * total * float64(time.Second)), nil

@@ -41,25 +41,6 @@ func lines(s string) []string {
 	return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
 }
 
-func pyTitle(s string) string {
-	var b strings.Builder
-	prev := false
-	for _, r := range s {
-		if unicode.IsLetter(r) {
-			if prev {
-				b.WriteRune(unicode.ToLower(r))
-			} else {
-				b.WriteRune(unicode.ToUpper(r))
-			}
-			prev = true
-		} else {
-			b.WriteRune(r)
-			prev = false
-		}
-	}
-	return b.String()
-}
-
 func linesMatching(a *running.Bound, match func(string) (bool, error)) (any, error) {
 	s, err := strArg(a, "string")
 	if err != nil {

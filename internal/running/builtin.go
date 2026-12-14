@@ -444,10 +444,7 @@ func (r *Runner) runNested(raw []string, skip int) (any, error) {
 }
 
 func (r *Runner) variableName(raw string) (string, byte, error) {
-	name := strings.TrimSpace(raw)
-	if strings.HasPrefix(name, "\\") {
-		name = name[1:]
-	}
+	name := strings.TrimPrefix(strings.TrimSpace(raw), "\\")
 	if len(name) < 3 || !strings.Contains("$@&", name[:1]) || name[1] != '{' || !strings.HasSuffix(name, "}") {
 		if strings.HasPrefix(name, "$") && !strings.HasPrefix(name, "${") && len(name) > 1 {
 			return name[1:], '$', nil

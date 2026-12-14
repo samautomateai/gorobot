@@ -164,7 +164,7 @@ func (s *Scopes) SetLocal(name string, v any) { s.Current().Set(name, v) }
 // SetTest assigns in the test scope and every active local frame of the test.
 func (s *Scopes) SetTest(name string, v any) error {
 	if s.test == nil {
-		return fmt.Errorf("Cannot set test variable when no test is started.")
+		return errf("Cannot set test variable when no test is started.")
 	}
 	s.test.Set(name, v)
 	for _, f := range s.framesSince(s.testBase) {
