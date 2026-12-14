@@ -43,6 +43,21 @@ class ReportTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unsafe or unsupported"):
                     validate(self.scope, self.reference, self.parser)
 
+    def test_rejects_non_string_path(self):
+        self.scope["fixtures"][0]["file"] = None
+        with self.assertRaisesRegex(ValueError, "must be strings"):
+            validate(self.scope, self.reference, self.parser)
+
+    def test_rejects_non_boolean_scope_flag(self):
+        self.scope["fixtures"][0]["reference"] = "false"
+        with self.assertRaisesRegex(ValueError, "must be booleans"):
+            validate(self.scope, self.reference, self.parser)
+
+    def test_rejects_ambiguous_reference_stems(self):
+        self.scope["fixtures"].append({"file": "parser-fixtures/a.robot", "reference": True})
+        with self.assertRaisesRegex(ValueError, "ambiguous fixture identities"):
+            validate(self.scope, self.reference, self.parser)
+
     def test_unexpected_reference_fixture(self):
         self.reference.append({"fixture": "unexpected", "passed": True})
         with self.assertRaises(ValueError):

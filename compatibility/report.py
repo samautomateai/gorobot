@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parent
 def validate(scope, reference, parser):
     fixtures = scope["fixtures"]
     names = [f["file"] for f in fixtures]
+    if any(not isinstance(name, str) for name in names):
+        raise ValueError("scope: fixture paths must be strings")
     if not names or len(names) != len(set(names)):
         raise ValueError("scope: empty or duplicate fixture declarations")
     allowed_folders = {"fixtures", "parser-fixtures", "invalid-parser-fixtures"}
@@ -22,8 +24,14 @@ def validate(scope, reference, parser):
                 or any(part in (".", "..") for part in name.replace(chr(92), "/").split("/"))
                 or chr(92) in name):
             raise ValueError(f"scope: unsafe or unsupported fixture path: {name!r}")
+    if any(type(f.get(kind, False)) is not bool for f in fixtures for kind in ("reference", "parser")):
+        raise ValueError("scope: fixture check flags must be booleans")
     if any(not f.get("reference") and not f.get("parser") for f in fixtures):
         raise ValueError("scope: every fixture must declare at least one check")
+    reference_names = [Path(f["file"]).stem for f in fixtures if f.get("reference")]
+    parser_names = [Path(f["file"]).name for f in fixtures if f.get("parser")]
+    if len(reference_names) != len(set(reference_names)) or len(parser_names) != len(set(parser_names)):
+        raise ValueError("scope: ambiguous fixture identities")
     expected = {kind: {Path(f["file"]).stem if kind == "reference" else Path(f["file"]).name
                        for f in scope["fixtures"] if f.get(kind)}
                 for kind in ("reference", "parser")}
