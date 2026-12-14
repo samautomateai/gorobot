@@ -44,7 +44,17 @@ func TestParseRejectsInvalidUTF8(t *testing.T) {
 // atest/testdata/tags/test_tags.robot (upstream Apache-2.0).
 // Verifies that test-level [Tags] and suite-level Test Tags remain separate rows.
 func TestUpstreamTestTagsStructure(t *testing.T) {
-    source := `*** Settings ***\nTest Tags       test    tags\n\n*** Test Cases ***\nNo own tags\n    No Operation\n\nOwn tags\n    [Tags]    own    tags\n    No Operation\n`
+    source := `*** Settings ***
+Test Tags       test    tags
+
+*** Test Cases ***
+No own tags
+    No Operation
+
+Own tags
+    [Tags]    own    tags
+    No Operation
+`
     doc, err := Parse(source)
     if err != nil { t.Fatal(err) }
     if len(doc.Sections) != 2 || doc.Sections[0].Kind != "settings" || doc.Sections[1].Kind != "tests" {
