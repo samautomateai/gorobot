@@ -39,9 +39,9 @@ func BuildTree(instructions []Instruction) ([]Node, error) {
 			case "IF":
 				valid = (in.Name == "ELSE IF" || in.Name == "ELSE") && top.last != "ELSE"
 			case "TRY":
-                valid = (in.Name == "EXCEPT" && (top.last == "TRY" || top.last == "EXCEPT")) ||
-                    (in.Name == "ELSE" && top.last == "EXCEPT") ||
-                    (in.Name == "FINALLY" && (top.last == "TRY" || top.last == "EXCEPT" || top.last == "ELSE"))
+				valid = (in.Name == "EXCEPT" && (top.last == "TRY" || top.last == "EXCEPT")) ||
+					(in.Name == "ELSE" && top.last == "EXCEPT") ||
+					(in.Name == "FINALLY" && (top.last == "TRY" || top.last == "EXCEPT" || top.last == "ELSE"))
 			}
 			if !valid {
 				return nil, fmt.Errorf("line %d: invalid %s in %s", in.Line, in.Name, owner)
