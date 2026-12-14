@@ -41,8 +41,9 @@ def native(path: Path, executable: Path) -> dict:
 def compare(path: Path, executable: Path) -> dict:
     ref = reference(path)
     candidate = native(path, executable)
+    parity = ref["hasErrors"] == candidate["hasErrors"] and candidate["exitCode"] in (0, 1)
     return {"path": str(path), "reference": ref, "native": candidate,
-            "diagnosticParity": ref["hasErrors"] == candidate["hasErrors"],
+            "diagnosticParity": parity,
             "nativeExecutionCertified": False}
 
 
@@ -52,6 +53,10 @@ def main() -> int:
     parser.add_argument("--gorobot", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if not args.gorobot.is_file():
+        parser.error(f"GoRobot executable not found: {args.gorobot}")
+    if any(not path.is_file() for path in args.fixtures):
+        parser.error("all fixtures must exist as files")
     results = [compare(p, args.gorobot) for p in args.fixtures]
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps({"schema": 1, "referenceVersion": "7.5.1",

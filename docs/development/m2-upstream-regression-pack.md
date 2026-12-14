@@ -27,3 +27,5 @@ Build `go build -o build/gorobot ./cmd/gorobot` and install `compatibility/requi
 ## Nested reference syntax diagnostics
 
 The differential probe now traverses nested Robot Framework AST nodes, collecting node-level and token-level errors, with unit tests for nested syntax errors. The checker still compares error presence only: exact diagnostics, source spans, AST shape and execution semantics are outside its present scope. It remains an exploratory tool rather than a required compatibility gate.
+
+The differential probe now fails closed if GoRobot returns an unexpected exit code (for example, CLI usage error 2), rather than treating any non-zero process result as a valid syntax rejection. Inputs and executable existence are checked before comparison. This is necessary but not sufficient for a formal AST parity gate.
