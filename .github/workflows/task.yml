@@ -1,5 +1,12 @@
 name: Task validation
-on: [push, pull_request]
+# macOS runs for PR review checkpoints, version tags and manual dispatch, not every push.
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+    types: [opened, reopened, ready_for_review]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -7,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'pull_request') && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout exact SHA-256 commit
