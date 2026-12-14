@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from regression_inventory import inventory
+from regression_inventory import inventory, upstream_revision
 
 
 class RegressionInventoryTests(unittest.TestCase):
@@ -19,6 +19,17 @@ class RegressionInventoryTests(unittest.TestCase):
             self.assertFalse(data["conversionCertified"])
             self.assertEqual([x["path"] for x in data["files"]], ["suite/example.robot", "suite/helper.resource"])
             self.assertTrue(all(x["status"] == "not-converted" and len(x["sha256"]) == 64 for x in data["files"]))
+
+    def test_revision_required_from_git_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "Git checkout"):
+                upstream_revision(Path(directory))
+
+    def test_inventory_carries_revision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "test.robot").write_text("*** Test Cases ***\\nTest\\n    No Operation\\n")
+            self.assertEqual(inventory(root, revision="a" * 40)["revision"], "a" * 40)
 
     def test_rejects_empty_pack(self):
         with tempfile.TemporaryDirectory() as directory:

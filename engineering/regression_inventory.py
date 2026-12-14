@@ -6,12 +6,26 @@ A manifest is a conversion backlog, not evidence of GoRobot parser parity.
 import argparse
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 EXTENSIONS = {".robot", ".resource", ".tsv", ".rst"}
 
 
-def inventory(root: Path) -> dict:
+def upstream_revision(root: Path) -> str:
+    checkout = root.resolve()
+    try:
+        result = subprocess.run(["git", "-C", str(checkout), "rev-parse", "HEAD"],
+                                capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise ValueError("upstream regression pack must be a Git checkout") from exc
+    revision = result.stdout.strip()
+    if len(revision) not in (40, 64) or any(c not in "0123456789abcdef" for c in revision):
+        raise ValueError("invalid upstream Git revision")
+    return revision
+
+
+def inventory(root: Path, revision: str | None = None) -> dict:
     if not root.is_dir():
         raise ValueError(f"not a directory: {root}")
     cases = []
@@ -31,7 +45,7 @@ def inventory(root: Path) -> dict:
         })
     if not cases:
         raise ValueError("no recognised Robot Framework fixture files")
-    return {"schema": 1, "source": str(root.resolve()), "conversionCertified": False,
+    return {"schema": 1, "source": str(root.resolve()), "revision": revision, "conversionCertified": False,
             "files": cases, "count": len(cases)}
 
 
@@ -40,7 +54,7 @@ def main() -> None:
     parser.add_argument("source", type=Path, help="path to official Robot Framework atests checkout")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    manifest = inventory(args.source)
+    manifest = inventory(args.source, revision=upstream_revision(args.source))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"Inventoried {manifest['count']} files; zero converted or certified.")

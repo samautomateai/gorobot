@@ -9,3 +9,5 @@ Conversion policy: preserve each upstream fixture's relative path, semantics, de
 The complete acceptance pack spans parsing, execution, libraries, tooling and platform-dependent behaviour. M2 owns parser/grammar cases; runtime and library cases belong to later milestones. A bulk file copy is not a compatibility implementation.
 
 Acceptance requires an exact upstream revision and licence review, complete inventory, traceability for each applicable case, reproducible differential execution and green quality gates. Until then all imported cases are **not-converted** by default.
+
+The inventory command now records the upstream Git HEAD revision and rejects directories without a Git checkout. Keep the revision and file hashes alongside every subsequent conversion report. A pinned revision alone does not prove a clean working tree or that the checkout matches an official upstream tag; verify both before certification.
