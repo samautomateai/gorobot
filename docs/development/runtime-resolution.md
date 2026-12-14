@@ -1,0 +1,3 @@
+# Runtime distribution resolution
+
+Candidate source: https://github.com/astral-sh/python-build-standalone/releases/tag/20261211. CPython 3.15.3, conventional GIL-enabled install_only TAR.GZ, glibc Linux, Windows MSVC and macOS, AMD64/ARM64. Run `go run ./cmd/gorobot-resolve > runtime-candidates.json`. The resolver reads paginated GitHub release asset metadata and requires exact names, HTTPS upstream URLs and SHA-256 digests. Candidate output does not replace the tracked lock automatically. Review upstream attestations, actual bytes, bundled licences and extraction/runtime smoke tests before promotion. No assets have yet been resolved in this environment. Manual workflow availability depends on default-branch configuration.

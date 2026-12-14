@@ -1,0 +1,29 @@
+name: Resolve runtime candidates
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact SHA-256 commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --object-format=sha256 .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Resolve candidate metadata
+        run: |
+          go run ./cmd/gorobot-resolve > runtime-candidates.json
+          go run ./cmd/gorobot-runtime -manifest runtime-candidates.json -release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-candidates
+          path: runtime-candidates.json
