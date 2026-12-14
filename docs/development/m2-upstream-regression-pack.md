@@ -19,3 +19,7 @@ The inventory command now records the upstream Git HEAD revision and rejects dir
 ## Classification rules
 
 Inventory records now distinguish `reference-runner` (under `robot/`), `fixture-dependency` (under `testdata/`, `testresources/` or `resources/`) and `review-required`. These are conservative path-based classifications, **not** statements that tests are converted or runnable natively. Conversion status stays `not-converted` until verified independently. Do not count runner and fixture files as equivalent test cases.
+
+## First differential diagnostic probe
+
+Build `go build -o build/gorobot ./cmd/gorobot` and install `compatibility/requirements.txt`, then run `python3 compatibility/parser_differential.py --gorobot build/gorobot --output build/parser-differential.json compatibility/fixtures/smoke.robot`. This compares only whether the pinned Robot parser and native parser report errors. It does **not** assert AST equality, diagnostic-message equality or execution compatibility. The reference error traversal must be broadened to nested AST nodes before it can serve as an acceptance gate. This probe is intentionally not added to required CI yet.
