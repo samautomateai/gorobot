@@ -70,3 +70,7 @@ Upstream fixture dependencies may contain syntax outside the currently supported
 ## Evidence identity correction
 
 The M1 evidence validator uses fixture basenames, while M2 batch reports retain checkout-relative paths. The default scoped AST report now emits basenames to preserve the existing M1 evidence contract; explicit upstream batch comparisons continue to retain their own relative path identity. This keeps the established CI evidence gate strict rather than weakening validation.
+
+## Settings and variables AST projection (experimental)
+
+A separate `compatibility/ast_declarations.py` projection now extracts semantic setting and variable tokens from the official RF parser and compares them with the native JSON model, retaining source lines and argument order. This is intentionally not yet added to the strict CI parity gate: the upstream corpus must first establish which setting token variants and continuation semantics are supported. The module and its unit tests provide a concrete starting point for closing those gaps without changing the established M1 evidence contract.
