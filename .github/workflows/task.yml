@@ -118,5 +118,18 @@ jobs:
       - name: Audit workflow security
         if: success() || failure()
         run: |
-          export PATH="$(python3 -m site --user-base)/bin:$PATH"
+          user_base="$(python3 -m site --user-base)"
+          export PATH="$user_base/bin:$PATH"
           task ci:audit
+      - name: Collect unfiltered workflow audit evidence
+        if: success() || failure()
+        shell: bash
+        run: |
+          user_base="$(python3 -m site --user-base)"
+          export PATH="$user_base/bin:$PATH"
+          zizmor --offline --format json --no-exit-codes .github/workflows > "$RUNNER_TEMP/zizmor.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: workflow-security-audit
+          path: ${{ runner.temp }}/zizmor.json
