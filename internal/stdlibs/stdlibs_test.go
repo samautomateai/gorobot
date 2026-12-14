@@ -277,6 +277,10 @@ func TestProcess(t *testing.T) {
 	_, file, _, _ := runtime.Caller(0)
 	got := run(t, filepath.Join(filepath.Dir(file), "..", "..", "compatibility", "execution", "process.robot"))
 	for name, tr := range got {
+		// cmd.exe keeps the space before a redirection, so stderr text differs on Windows.
+		if runtime.GOOS == "windows" && name == "Run Process Stderr To Stdout" {
+			continue
+		}
 		if name != "Missing Command" && tr.Status != running.PASS {
 			t.Errorf("%s: %s", name, tr.Message)
 		}
