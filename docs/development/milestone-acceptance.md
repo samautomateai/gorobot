@@ -70,3 +70,10 @@ Runtime distribution provenance and packaging are also required for M8 and relea
 **Outstanding M0 foundation review:** verify that all intended source files are imported; confirm exact Go and GitHub Actions pins, licence, dependency-update policy, OpenSpec and Docker evidence; and attach the relevant CI run IDs. Do not mark these complete based on the green reduced matrix alone.
 
 **M1 acceptance scope:** passing parser differential fixtures and the candidate adapter's test doubles does not certify native Robot Framework execution. The machine-readable report must retain `nativeExecutionCertified: false`. Final M1 acceptance requires the exact-commit reference job, fixture inventory and evidence contract to pass, with any deferred platform validation recorded separately.
+
+## Iteration 65: verified Linux/Windows M1 evidence
+
+- [CI run 49370419938](https://github.com/samautomateai/gorobot/actions/runs/49370419938) on exact SHA-256 commit `6c0acc3a485ba69847057219a05fa56936eb12502bec8db4d68b990025466f39`: reference, generated, Linux Go and Windows Go jobs **all passed**. The reference job includes fixture-scope integrity, strict Boolean results and exact evidence-identity checks.
+- [Task run 49370420017](https://github.com/samautomateai/gorobot/actions/runs/49370420017): Docker and Linux Task passed when reviewed; Windows Task and repository-security were still in progress. Do not infer their final status from this record.
+- Repository pin inventory reviewed: `go.mod` declares Go 1.27.5; `compatibility/requirements.txt` pins Robot Framework 7.5.1 with SHA-256; `renovate.json` disables automerge and requests digest pinning for GitHub Actions and Docker. The Dockerfile pins its Go builder image by digest. These are **configuration observations**, not proof of upstream artefact provenance.
+- M1 provisional Linux/Windows validation is supported by this exact-commit CI run. **Formal M0/M1 closure remains blocked** by remaining foundation/source-import and provenance review, completion of outstanding Task jobs, and the parked macOS acceptance gate.
