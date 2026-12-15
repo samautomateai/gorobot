@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -677,61 +678,101 @@ func convertNode(n syntax.Node) Step {
 	return st
 }
 
-func inlineIf(in syntax.Instruction) Step {
-	st := Step{Kind: "IF", Name: "IF", Line: in.Line, Assign: in.Assignments}
-	args := in.Arguments
-	kind := "IF"
-	for len(args) > 0 || kind != "" {
-		var cond []string
-		if kind != "ELSE" {
-			if len(args) == 0 {
-				return Step{Kind: "ERROR", Line: in.Line, Error: kind + " must have a condition."}
-			}
-			cond, args = args[:1], args[1:]
-		}
-		end := len(args)
-		next := ""
-		for i, a := range args {
-			if a == "ELSE IF" || a == "ELSE" {
-				end, next = i, a
-				break
-			}
-		}
-		call := args[:end]
-		if len(call) == 0 {
-			return Step{Kind: "ERROR", Line: in.Line, Error: kind + " branch cannot be empty."}
-		}
-		// Model validation (_validate_inline_if) runs before execution.
-		var errs []string
-		if len(in.Assignments) > 0 && controlWord(call[0]) {
-			errs = append(errs, "Inline IF with assignment can only contain keyword calls.")
-		}
-		if IsAssignTarget(call[0]) {
-			errs = append(errs, "Inline IF branches cannot contain assignments.")
-		}
-		if call[0] == "IF" {
-			errs = append(errs, "Inline IF cannot be nested.")
-		}
-		if len(errs) > 0 {
-			return Step{Kind: "ERROR", Line: in.Line, Error: formatErrors(errs)}
-		}
-		inner := Step{Kind: "KEYWORD", Name: call[0], Args: call[1:], Assign: in.Assignments, Line: in.Line}
-		switch call[0] {
-		case "RETURN", "BREAK", "CONTINUE", "VAR":
-			inner.Kind = call[0]
-			inner.Assign = nil
-		case "IF", "FOR", "WHILE", "TRY", "END", "ELSE IF", "ELSE":
-			return Step{Kind: "ERROR", Line: in.Line, Error: "Inline IF cannot be nested."}
-		}
-		st.Branches = append(st.Branches, Branch{Kind: kind, Args: cond, Body: []Step{inner}, Line: in.Line})
-		if next == "" {
+type inlineBranch struct {
+	kind    string
+	cond    []string
+	hasCond bool
+	call    []string
+}
+
+// splitInlineIf is InlineIfLexer._split: branches with their condition and
+// body tokens.
+func splitInlineIf(args []string) []inlineBranch {
+	branches := []inlineBranch{{kind: "IF"}}
+	cur := &branches[0]
+	expectCond := true
+	for i, a := range args {
+		if !expectCond && len(cur.call) == 0 && a == "IF" {
+			// A nested inline IF owns the rest of the statement.
+			cur.call = append(cur.call, args[i:]...)
 			break
 		}
-		args = args[end+1:]
-		kind = next
-		if kind == "ELSE" && len(args) == 0 {
-			return Step{Kind: "ERROR", Line: in.Line, Error: "ELSE branch cannot be empty."}
+		switch {
+		case expectCond:
+			cur.cond, cur.hasCond = []string{a}, true
+			expectCond = false
+		case strings.Join(strings.Fields(a), " ") == "ELSE IF":
+			branches = append(branches, inlineBranch{kind: "ELSE IF"})
+			cur = &branches[len(branches)-1]
+			expectCond = true
+		case a == "ELSE":
+			branches = append(branches, inlineBranch{kind: "ELSE"})
+			cur = &branches[len(branches)-1]
+		default:
+			cur.call = append(cur.call, a)
 		}
+	}
+	return branches
+}
+
+func inlineIf(in syntax.Instruction) Step {
+	branches := splitInlineIf(in.Arguments)
+	// Errors in the order the running builder collects them: per branch
+	// the header errors, then the block errors; the first branch also
+	// validates the structure and the inline IF rules.
+	var errs []string
+	for i, br := range branches {
+		if br.kind != "ELSE" && !br.hasCond {
+			errs = append(errs, br.kind+" must have a condition.")
+		}
+		if len(br.call) == 0 {
+			errs = append(errs, br.kind+" branch cannot be empty.")
+		}
+		if i > 0 {
+			continue
+		}
+		elseSeen := false
+		var structure []string
+		for _, o := range branches[1:] {
+			if elseSeen {
+				msg := "ELSE IF not allowed after ELSE."
+				if o.kind == "ELSE" {
+					msg = "Only one ELSE allowed."
+				}
+				if !slices.Contains(structure, msg) {
+					structure = append(structure, msg)
+				}
+			}
+			elseSeen = elseSeen || o.kind == "ELSE"
+		}
+		errs = append(errs, structure...)
+		for _, o := range branches {
+			if len(o.call) == 0 {
+				continue
+			}
+			if len(in.Assignments) > 0 && controlWord(o.call[0]) {
+				errs = append(errs, "Inline IF with assignment can only contain keyword calls.")
+			}
+			if IsAssignTarget(o.call[0]) {
+				errs = append(errs, "Inline IF branches cannot contain assignments.")
+			}
+			if o.call[0] == "IF" {
+				errs = append(errs, "Inline IF cannot be nested.")
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return Step{Kind: "ERROR", Line: in.Line, Error: formatErrors(errs)}
+	}
+	st := Step{Kind: "IF", Name: "IF", Line: in.Line, Assign: in.Assignments}
+	for _, br := range branches {
+		inner := Step{Kind: "KEYWORD", Name: br.call[0], Args: br.call[1:], Assign: in.Assignments, Line: in.Line}
+		switch br.call[0] {
+		case "RETURN", "BREAK", "CONTINUE", "VAR":
+			inner.Kind = br.call[0]
+			inner.Assign = nil
+		}
+		st.Branches = append(st.Branches, Branch{Kind: br.kind, Args: br.cond, Body: []Step{inner}, Line: in.Line})
 	}
 	return st
 }

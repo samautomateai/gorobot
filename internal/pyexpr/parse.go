@@ -584,7 +584,7 @@ func (p *parser) postfix() (node, error) {
 			p.next()
 			t := p.next()
 			if t.kind != tName {
-				return nil, errorf("SyntaxError", "invalid attribute access")
+				return nil, errorf("SyntaxError", "invalid syntax")
 			}
 			n = &attrNode{x: n, name: t.text}
 		default:

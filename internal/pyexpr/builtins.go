@@ -31,6 +31,16 @@ var builtins map[string]any
 
 func init() {
 	builtins = map[string]any{
+		"__import__": fn1("__import__", func(v any) (any, error) {
+			name, ok := v.(string)
+			if !ok {
+				return nil, errorf("TypeError", "__import__() argument 1 must be str, not %s", TypeName(v))
+			}
+			if m, ok := StdModule(name); ok {
+				return m, nil
+			}
+			return nil, errorf("ModuleNotFoundError", "No module named '%s'", name)
+		}),
 		"len": fn1("len", func(v any) (any, error) {
 			n, err := Len(v)
 			return int64(n), err
@@ -809,6 +819,19 @@ func GetAttr(v any, name string) (any, error) {
 		if name == "real" {
 			return x, nil
 		}
+	}
+	switch name {
+	case "__len__":
+		if _, err := Len(v); err == nil {
+			return method(name, func([]any, map[string]any) (any, error) {
+				n, err := Len(v)
+				return int64(n), err
+			}), nil
+		}
+	case "__str__":
+		return method(name, func([]any, map[string]any) (any, error) { return Str(v), nil }), nil
+	case "__repr__":
+		return method(name, func([]any, map[string]any) (any, error) { return Repr(v), nil }), nil
 	}
 	return nil, errorf("AttributeError", "'%s' object has no attribute '%s'", TypeName(v), name)
 }
