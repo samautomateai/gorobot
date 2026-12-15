@@ -186,19 +186,33 @@ func (t *TestResult) setMetadata(name, value string) {
 // SuiteTeardownFailureHandler: output.xml keeps statuses as tests ended, but
 // tests in suites whose teardown failed count as failed unless skipped.
 func (s *SuiteResult) FailedAfterTeardowns() int {
-	return s.failedAfterTeardowns(false)
+	return s.failedAfterTeardowns(nil)
 }
 
-func (s *SuiteResult) failedAfterTeardowns(parentFailed bool) int {
-	failed := parentFailed || s.Teardown != nil && s.Teardown.Status == FAIL
+// failedAfterTeardowns applies suite teardown failures and skips from the
+// innermost suite outwards (the handler visits suites in end order): a
+// failed teardown fails tests that are not skipped, a skipped one skips all.
+func (s *SuiteResult) failedAfterTeardowns(outer []string) int {
+	modes := outer
+	if s.Teardown != nil && (s.Teardown.Status == FAIL || s.Teardown.Status == SKIP) {
+		modes = append([]string{s.Teardown.Status}, outer...)
+	}
 	n := 0
 	for _, t := range s.Tests {
-		if t.Status == FAIL || failed && t.Status != SKIP {
+		status := t.Status
+		for _, m := range modes {
+			if m == SKIP {
+				status = SKIP
+			} else if status != SKIP {
+				status = FAIL
+			}
+		}
+		if status == FAIL {
 			n++
 		}
 	}
 	for _, c := range s.Suites {
-		n += c.failedAfterTeardowns(failed)
+		n += c.failedAfterTeardowns(modes)
 	}
 	return n
 }

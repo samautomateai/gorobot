@@ -79,9 +79,25 @@ func matchName(patterns []string, names ...string) bool {
 func (r *Runner) filter(s *Suite) {
 	o := r.opts
 	if len(o.Include) == 0 && len(o.Exclude) == 0 && len(o.Tests) == 0 && len(o.Suites) == 0 {
+		removeExcludedByTag(s)
 		return
 	}
 	r.filterSuite(s, len(o.Suites) == 0)
+}
+
+// removeExcludedByTag drops tests tagged robot:exclude, which are excluded
+// even without selection options.
+func removeExcludedByTag(s *Suite) {
+	kept := s.Tests[:0:0]
+	for _, t := range s.Tests {
+		if !hasTag(staticTags(s, t), "robot:exclude") {
+			kept = append(kept, t)
+		}
+	}
+	s.Tests = kept
+	for _, c := range s.Suites {
+		removeExcludedByTag(c)
+	}
 }
 
 func (r *Runner) filterSuite(s *Suite, suiteSelected bool) {

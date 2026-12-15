@@ -597,7 +597,7 @@ func TestEdgeCases(t *testing.T) {
 		"Old Return Bad":                   {FAIL, "Variable '${missing}' not found."},
 		"Teardown Pass Execution":          {PASS, ""},
 		"Teardown Skip":                    {SKIP, "td skip"},
-		"Failure Then Teardown Skip":       {FAIL, "body"},
+		"Failure Then Teardown Skip":       {SKIP, "Skipped in teardown:\ntd skip\n\nEarlier message:\nbody"},
 		"Skip Then Teardown Fail":          {SKIP, "skipped\n\nAlso teardown failed:\ntd fail"},
 		"Run Keyword If Timeout Teardown":  {FAIL, "Test timeout 10 milliseconds exceeded."},
 		"Continue In Teardown Keyword":     {FAIL, "Teardown failed:\nSeveral failures occurred:\n\n1) one\n\n2) two"},

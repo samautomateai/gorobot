@@ -69,7 +69,7 @@ func (r *Runner) runChildrenParallel(children []*Suite, parent *SuiteResult, fai
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			results[i] = workers[i].runSuite(c, parent, failure)
+			results[i] = workers[i].runSuite(c, parent, failure, "")
 			workers[i].Close()
 		}(i, c)
 	}

@@ -221,10 +221,10 @@ func (r *Runner) Run(s *Suite) *SuiteResult {
 			r.scopes.Global.Set(nv.Name, nv.Value)
 		}
 	}
-	return r.runSuite(s, nil, "")
+	return r.runSuite(s, nil, "", "")
 }
 
-func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *SuiteResult {
+func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure, parentSkip string) *SuiteResult {
 	res := &SuiteResult{ID: s.ID, Name: s.Name, Source: s.Source, Doc: s.Doc, Metadata: s.Metadata, Parent: parent, RPA: s.RPA, Start: time.Now()}
 	prevSuite, prevModel, prevNS := r.suite, r.suiteModel, r.ns
 	r.suite, r.suiteModel = res, s
@@ -244,16 +244,25 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *
 		l.StartSuite(s, res)
 	}
 	failure := parentFailure
-	skipped := ""
+	skipped := parentSkip
 	anyRun := r.anyTestRun(s)
-	if failure == "" && s.Setup != nil && !r.stopped && anyRun {
+	if failure == "" && skipped == "" && s.Setup != nil && !r.stopped && anyRun {
 		res.Setup = r.runFixture(s.Setup, "SETUP")
 		switch res.Setup.Status {
 		case FAIL:
 			failure = prefixMessage("Parent suite setup failed:\n", res.Setup.Message)
 			res.Message = prefixMessage("Suite setup failed:\n", res.Setup.Message)
 		case SKIP:
-			skipped = "Skipped in parent suite setup:\n" + res.Setup.Message
+			skipped = prefixMessage("Skipped in parent suite setup:\n", res.Setup.Message)
+			res.Message = prefixMessage("Skipped in suite setup:\n", res.Setup.Message)
+		}
+	}
+	if res.Message == "" {
+		// ParentMessage: suites under a failed or skipped parent.
+		if parentFailure != "" {
+			res.Message = parentFailure
+		} else if parentSkip != "" {
+			res.Message = parentSkip
 		}
 	}
 	for _, t := range s.Tests {
@@ -263,19 +272,22 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *
 		res.Suites = append(res.Suites, r.runChildrenParallel(s.Suites, res, failure)...)
 	} else {
 		for _, c := range s.Suites {
-			res.Suites = append(res.Suites, r.runSuite(c, res, failure))
+			res.Suites = append(res.Suites, r.runSuite(c, res, failure, skipped))
 		}
 	}
-	if parentFailure == "" && s.Teardown != nil && anyRun {
+	if parentFailure == "" && parentSkip == "" && s.Teardown != nil && anyRun {
 		r.scopes.SetSuite("SUITE STATUS", suiteStatus(res))
 		r.scopes.SetSuite("SUITE MESSAGE", fullSuiteMessage(res))
 		res.Teardown = r.runFixture(s.Teardown, "TEARDOWN")
-		if res.Teardown.Status == FAIL {
+		switch res.Teardown.Status {
+		case FAIL:
 			if res.Message != "" {
 				res.Message = alsoTeardown(res.Message, "Also suite teardown failed:\n", res.Teardown.Message)
 			} else {
 				res.Message = prefixMessage("Suite teardown failed:\n", res.Teardown.Message)
 			}
+		case SKIP:
+			res.Message = skippedInTeardown(res.Message, "Skipped in suite teardown:\n", "Skipped in suite teardown:\n", res.Teardown.Message)
 		}
 	}
 	res.Status = suiteStatus(res)
@@ -334,6 +346,24 @@ func alsoTeardown(message, prefix, teardown string) string {
 	return message + "\n\n" + prefix + teardown
 }
 
+// skippedInTeardown is Message._get_message_after_teardown for a skipped
+// teardown: an earlier message is kept after the skip message.
+func skippedInTeardown(message, normalPrefix, prefix, teardown string) string {
+	if message == "" {
+		return prefixMessage(normalPrefix, teardown)
+	}
+	switch {
+	case strings.HasPrefix(teardown, "*HTML*"):
+		teardown = strings.TrimLeft(teardown[6:], " \t\n\r\f\v")
+		if !strings.HasPrefix(message, "*HTML*") {
+			message = "*HTML* " + htmlEscape(message)
+		}
+	case strings.HasPrefix(message, "*HTML*"):
+		teardown = htmlEscape(teardown)
+	}
+	return prefix + teardown + "\n\nEarlier message:\n" + message
+}
+
 // fullSuiteMessage is TestSuite.full_message: the message and statistics.
 func fullSuiteMessage(s *SuiteResult) string {
 	st := s.Stats()
@@ -357,6 +387,9 @@ func fullSuiteMessage(s *SuiteResult) string {
 func suiteStatus(s *SuiteResult) string {
 	st := s.Stats()
 	switch {
+	case s.Teardown != nil && s.Teardown.Status == SKIP && st.Total() > 0:
+		// SuiteTeardownFailed(skipped=True) marks all tests skipped.
+		return SKIP
 	case st.Fail > 0:
 		return FAIL
 	case st.Pass == 0 && st.Skip > 0:
@@ -661,9 +694,11 @@ func (r *Runner) execTest(t *Test, res *TestResult, parentFailure, parentSkip st
 				res.Status, res.Message = FAIL, prefixMessage("Teardown failed:\n", res.Teardown.Message)
 			}
 		case SKIP:
-			if res.Status != FAIL {
-				res.Status, res.Message = SKIP, res.Teardown.Message
+			earlier := ""
+			if res.Status != PASS {
+				earlier = res.Message
 			}
+			res.Status, res.Message = SKIP, skippedInTeardown(earlier, "", "Skipped in teardown:\n", res.Teardown.Message)
 		case PASS:
 			// Pass Execution in teardown overrides the message.
 			if res.Teardown.passMessage != "" && res.Status != SKIP {
