@@ -154,3 +154,42 @@ func reflectEqual(a, b []string) bool {
 	}
 	return true
 }
+
+func TestSkipCombinations(t *testing.T) {
+	got := runSource(t, `*** Test Cases ***
+Skip After Continuable
+    Run Keyword And Continue On Failure    Fail    cf
+    Skip    sk
+
+Templated Skips
+    [Template]    Run Keyword If
+    True    Skip    s1
+    True    Skip    s2
+
+Templated Mixed
+    [Template]    Run Keyword If
+    True    Skip    s1
+    True    Fail    f1
+    True    Log    ok
+
+Skip Then Two Failures
+    Run Keyword And Continue On Failure    Fail    a
+    Run Keyword And Continue On Failure    Fail    b
+    Skip    sk
+`, Options{}, nil)
+	want := map[string]struct{ status, msg string }{
+		"Skip After Continuable": {SKIP, "sk\n\nAlso failure occurred:\ncf"},
+		"Templated Skips":        {SKIP, "All iterations skipped."},
+		"Templated Mixed":        {FAIL, "f1"},
+		"Skip Then Two Failures": {SKIP, "sk\n\nAlso failures occurred:\n\n1) a\n\n2) b"},
+	}
+	for name, w := range want {
+		tr := got[name]
+		if tr == nil || tr.Status != w.status || tr.Message != w.msg {
+			t.Errorf("%s: got %+v, want %v", name, tr, w)
+		}
+	}
+	if errs, err := handleSkipWithTemplates([]*ExecError{{Message: "x", Kind: KindSkip}}, []*Result{{Status: SKIP}}); err != nil || len(errs) != 1 {
+		t.Errorf("single iteration keeps errors: %v %v", errs, err)
+	}
+}

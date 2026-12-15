@@ -104,11 +104,20 @@ func (r *Runner) runFor(st Step, cont bool) error {
 			failures = append(failures, e.Errors...)
 			continue
 		}
-		if e.canContinue(r.failureMode(cont)) {
+		if e.canContinueTemplated(r.failureMode(cont), cont) {
 			failures = append(failures, e)
 			continue
 		}
 		return r.finish(res, withEarlierFailures(failures, e))
+	}
+	if cont && len(failures) > 1 {
+		allSkip := true
+		for _, f := range flatErrors(failures) {
+			allSkip = allSkip && f.Kind == KindSkip
+		}
+		if allSkip {
+			return r.finish(res, &ExecError{Message: "All iterations skipped.", Kind: KindSkip})
+		}
 	}
 	if len(iterations) == 0 {
 		it := r.startResult(&Result{Type: "ITERATION", Status: NOTRUN})
@@ -628,7 +637,7 @@ func (r *Runner) runWhile(st Step, cont bool) error {
 			}
 			if e.Kind == KindContinue {
 				failures = append(failures, e.Errors...)
-			} else if e.canContinue(r.failureMode(cont)) {
+			} else if e.canContinueTemplated(r.failureMode(cont), cont) {
 				failures = append(failures, e)
 			} else {
 				return r.finish(res, withEarlierFailures(failures, e))
@@ -868,7 +877,7 @@ func (r *Runner) runTry(st Step, cont bool) error {
 }
 
 func catchable(e *ExecError) bool {
-	return e.Kind == KindFail && !e.Syntax
+	return e.Kind == KindFail && !e.Syntax && !e.KeywordTimeout
 }
 
 // parseExcept is ExceptHeaderLexer: values after AS are the variable and

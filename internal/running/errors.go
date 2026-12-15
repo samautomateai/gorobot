@@ -42,6 +42,10 @@ type ExecError struct {
 	// ReturnValue is ExecutionFailed.return_value: the value a failing
 	// user keyword returned, assigned when execution continues.
 	ReturnValue any
+	// KeywordTimeout marks a user keyword's own timeout seen outside the
+	// keyword: it cannot be caught and stops execution, except in templated
+	// tests and teardowns (where it becomes a normal failure).
+	KeywordTimeout bool
 }
 
 func (e *ExecError) Error() string { return e.Message }
@@ -67,10 +71,20 @@ func (e *ExecError) isFlow() bool {
 
 // canContinue reports whether execution may proceed past this error.
 func (e *ExecError) canContinue(mode bool) bool {
-	if e.Kind != KindFail || e.Exit || e.Syntax || e.Structure {
+	if e.Kind != KindFail || e.Exit || e.Syntax || e.Structure || e.KeywordTimeout {
 		return false
 	}
 	return mode || e.Continuable
+}
+
+// canContinueTemplated is ExecutionFailed.can_continue(templated=...):
+// in templated bodies the continue-on-failure mode alone decides for
+// keyword timeouts.
+func (e *ExecError) canContinueTemplated(mode, templated bool) bool {
+	if templated && (e.Kind == KindFail || e.Kind == KindSkip) && !e.Exit && !e.Syntax && !e.Structure {
+		return mode
+	}
+	return e.canContinue(mode)
 }
 
 func combine(errs []*ExecError) *ExecError {
@@ -88,7 +102,8 @@ func combine(errs []*ExecError) *ExecError {
 			html = "*HTML* "
 		}
 	}
-	cont, structure, exit := true, false, false
+	cont, structure, exit, kwTimeout := true, false, false, false
+	skipIdx := -1
 	for i, e := range errs {
 		messages[i] = e.Message
 		if html != "" {
@@ -97,13 +112,30 @@ func combine(errs []*ExecError) *ExecError {
 		cont = cont && e.Continuable
 		structure = structure || e.Structure
 		exit = exit || e.Exit
+		kwTimeout = kwTimeout || e.KeywordTimeout
+		if e.Kind == KindSkip && skipIdx < 0 {
+			skipIdx = i
+		}
+	}
+	kind := KindFail
+	prefix := "Several failures occurred:"
+	if skipIdx >= 0 {
+		// ExecutionFailures with a skip: the skip message comes first.
+		kind = KindSkip
+		skipMsg := messages[skipIdx]
+		messages = append(append([]string{}, messages[:skipIdx]...), messages[skipIdx+1:]...)
+		if len(messages) == 1 {
+			msg := fmt.Sprintf("%s%s\n\nAlso failure occurred:\n%s", html, skipMsg, messages[0])
+			return &ExecError{Message: cutLongMessage(msg), Kind: kind, Errors: errs, Continuable: cont, Structure: structure, Exit: exit, KeywordTimeout: kwTimeout}
+		}
+		prefix = skipMsg + "\n\nAlso failures occurred:"
 	}
 	var b strings.Builder
-	b.WriteString(html + "Several failures occurred:")
+	b.WriteString(html + prefix)
 	for i, m := range messages {
 		fmt.Fprintf(&b, "\n\n%d) %s", i+1, m)
 	}
-	return &ExecError{Message: cutLongMessage(b.String()), Errors: errs, Continuable: cont, Structure: structure, Exit: exit}
+	return &ExecError{Message: cutLongMessage(b.String()), Kind: kind, Errors: errs, Continuable: cont, Structure: structure, Exit: exit, KeywordTimeout: kwTimeout}
 }
 
 // dataErrorf creates an error carrying a Robot Framework style message

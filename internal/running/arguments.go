@@ -143,10 +143,15 @@ type namedArg struct {
 // &{dict} arguments. Lazy keywords get raw strings unchanged.
 func (r *Runner) expandItems(items []argItem, spec ArgSpec, lazy bool) ([]argItem, error) {
 	if lazy {
+		// Lazy keywords resolve their arguments themselves. Values that are
+		// already resolved are escaped (robot.utils.escape) so that they are
+		// not resolved again and are not taken as control words.
 		out := make([]argItem, len(items))
 		for i, it := range items {
 			if it.lazy {
 				it = argItem{value: it.raw}
+			} else if s, ok := it.value.(string); ok {
+				it = argItem{value: escapeItem(s)}
 			}
 			out[i] = it
 		}
@@ -483,4 +488,16 @@ func UserSpec(args []string) (ArgSpec, error) {
 		return s, dataErrorf("Invalid argument specification: %s", formatErrors(errs))
 	}
 	return s, nil
+}
+
+// escapeItem is robot.utils.escape.
+func escapeItem(s string) string {
+	switch s {
+	case "ELSE", "ELSE IF", "AND", "WITH NAME", "AS":
+		return "\\" + s
+	}
+	for _, seq := range []string{"\\", "${", "@{", "%{", "&{", "*{", "="} {
+		s = strings.ReplaceAll(s, seq, "\\"+seq)
+	}
+	return s
 }

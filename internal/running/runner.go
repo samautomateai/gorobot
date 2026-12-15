@@ -715,23 +715,67 @@ func (r *Runner) runFixture(f *Fixture, kind string) *Result {
 // where execution continues after failures by default.
 func (r *Runner) runSteps(steps []Step, cont bool) error {
 	var failures []*ExecError
+	var parent *Result
+	start := 0
+	if cont && len(r.stack) > 0 {
+		parent = r.stack[len(r.stack)-1]
+		start = len(parent.Children())
+	}
 	for i, st := range steps {
 		err := r.runStep(st, cont)
 		if err == nil {
 			continue
 		}
 		e := asExec(err)
-		if e.canContinue(r.failureMode(cont)) {
+		if e.canContinueTemplated(r.failureMode(cont), cont) {
 			failures = append(failures, e)
 			continue
 		}
 		r.notRun(steps[i+1:])
-		return withEarlierFailures(failures, e)
+		if e.Kind != KindFail && e.Kind != KindSkip {
+			return withEarlierFailures(failures, e)
+		}
+		failures = append(failures, e)
+		break
+	}
+	if len(failures) > 0 && parent != nil {
+		var err error
+		failures, err = handleSkipWithTemplates(flatErrors(failures), parent.Children()[start:])
+		if err != nil {
+			return err
+		}
 	}
 	if len(failures) > 0 {
 		return combine(failures)
 	}
 	return nil
+}
+
+// handleSkipWithTemplates is BodyRunner._handle_skip_with_templates: with
+// several templated iterations, skipped ones are ignored unless all were
+// skipped.
+func handleSkipWithTemplates(errs []*ExecError, iterations []*Result) ([]*ExecError, error) {
+	anySkip := false
+	for _, e := range errs {
+		anySkip = anySkip || e.Kind == KindSkip
+	}
+	if len(iterations) < 2 || !anySkip {
+		return errs, nil
+	}
+	allSkipped := true
+	for _, it := range iterations {
+		allSkipped = allSkipped && it.Status == SKIP
+	}
+	if allSkipped {
+		return nil, &ExecError{Message: "All iterations skipped.", Kind: KindSkip}
+	}
+	var out []*ExecError
+	for _, e := range errs {
+		if e.Kind != KindSkip {
+			out = append(out, e)
+		}
+	}
+	return out, nil
 }
 
 func (r *Runner) notRun(steps []Step) {
@@ -1304,9 +1348,10 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 		}
 	}
 	if bodyErr != nil && bodyErr.Kind == KindTimeout && r.ctx != prevCtx && r.ctx.Err() != nil && prevCtx.Err() == nil {
-		// The keyword's own timeout: outside the keyword it is a normal
-		// failure, so parents may continue (e.g. teardowns, templates).
-		bodyErr = &ExecError{Message: bodyErr.Message}
+		// The keyword's own timeout: outside the keyword it is a failure
+		// that only teardowns (where it is a normal failure) and templated
+		// tests continue after.
+		bodyErr = &ExecError{Message: bodyErr.Message, KeywordTimeout: !r.inTeardown()}
 	}
 	if bodyErr == nil && !returned && len(k.Return) > 0 {
 		vals, listRet, err := r.returnValues(k.Return)
