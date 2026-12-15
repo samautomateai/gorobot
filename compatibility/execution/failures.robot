@@ -84,3 +84,15 @@ Broken Keyword
     IF    True
         No Operation
     Fail    not executed
+
+Missing Keywords Are Normal Failures
+    [Documentation]    FAIL Several failures occurred: ...
+    Run Keyword And Ignore Error    Missing keyword
+    Run Keyword And Expect Error    No keyword with name 'Missing keyword' found.    Missing keyword
+    TRY
+        Missing keyword
+    EXCEPT    No keyword*    type=glob
+        No Operation
+    END
+    Run Keyword And Continue On Failure    Missing keyword
+    Fail    after

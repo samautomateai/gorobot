@@ -191,9 +191,9 @@ func (r *Runner) forIterations(flavor string, vars, raw []string, opts map[strin
 	if r.isDictIteration(raw) {
 		switch flavor {
 		case "IN RANGE":
-			return nil, dataErrorf("FOR IN RANGE loops do not support iterating over dictionaries.")
+			return nil, syntaxErrorf("FOR IN RANGE loops do not support iterating over dictionaries.")
 		case "IN ZIP":
-			return nil, dataErrorf("FOR IN ZIP loops do not support iterating over dictionaries.")
+			return nil, syntaxErrorf("FOR IN ZIP loops do not support iterating over dictionaries.")
 		}
 		items, err := r.forDictItems(raw)
 		if err != nil {
@@ -202,12 +202,12 @@ func (r *Runner) forIterations(flavor string, vars, raw []string, opts map[strin
 		switch flavor {
 		case "IN":
 			if perRound > 2 {
-				return nil, dataErrorf("Number of FOR loop variables must be 1 or 2 when iterating over dictionaries, got %d.", perRound)
+				return nil, syntaxErrorf("Number of FOR loop variables must be 1 or 2 when iterating over dictionaries, got %d.", perRound)
 			}
 			rounds = items
 		case "IN ENUMERATE":
 			if perRound > 3 {
-				return nil, dataErrorf("Number of FOR IN ENUMERATE loop variables must be 1-3 when iterating over dictionaries, got %d.", perRound)
+				return nil, syntaxErrorf("Number of FOR IN ENUMERATE loop variables must be 1-3 when iterating over dictionaries, got %d.", perRound)
 			}
 			for i, kv := range items {
 				idx := start + int64(i)
@@ -230,7 +230,7 @@ func (r *Runner) forIterations(flavor string, vars, raw []string, opts map[strin
 			}
 		case "IN RANGE":
 			if len(values) < 1 || len(values) > 3 {
-				return nil, dataErrorf("FOR IN RANGE expected 1-3 values, got %d.", len(values))
+				return nil, syntaxErrorf("FOR IN RANGE expected 1-3 values, got %d.", len(values))
 			}
 			nums := make([]any, len(values))
 			for i, v := range values {
@@ -413,7 +413,7 @@ func (r *Runner) forDictItems(raw []string) ([][]any, error) {
 		}
 		k, val, ok := splitFromEquals(item)
 		if !ok {
-			return nil, dataErrorf("Invalid FOR loop value '%s'. When iterating over dictionaries, values must be '&{dict}' variables or use 'key=value' syntax.", item)
+			return nil, syntaxErrorf("Invalid FOR loop value '%s'. When iterating over dictionaries, values must be '&{dict}' variables or use 'key=value' syntax.", item)
 		}
 		key, err := r.res.ReplaceScalar(k)
 		if err != nil {
@@ -925,13 +925,13 @@ func (r *Runner) exceptMatches(msg string, patterns []string, ptype string) (boo
 		case "REGEXP":
 			re, err := pyexpr.CompileRegexp(`\A(?:`+pv+`)\z`, 16)
 			if err != nil {
-				return false, &ExecError{Message: fmt.Sprintf("Invalid regular expression '%s': %v", pv, err), Syntax: true}
+				return false, &ExecError{Message: fmt.Sprintf("Invalid regular expression '%s': %v", pv, err)}
 			}
 			if re.MatchString(msg) {
 				return true, nil
 			}
 		default:
-			return false, &ExecError{Message: fmt.Sprintf("Invalid EXCEPT pattern type '%s'. Valid values are 'GLOB', 'REGEXP', 'START' and 'LITERAL'.", given), Syntax: true}
+			return false, &ExecError{Message: fmt.Sprintf("Invalid EXCEPT pattern type '%s'. Valid values are 'GLOB', 'REGEXP', 'START' and 'LITERAL'.", given)}
 		}
 	}
 	return false, nil

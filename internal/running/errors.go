@@ -67,13 +67,7 @@ func (e *ExecError) isFlow() bool {
 
 // canContinue reports whether execution may proceed past this error.
 func (e *ExecError) canContinue(mode bool) bool {
-	if e.Structure && e.Kind == KindFail {
-		return false
-	}
-	if e.Kind != KindFail || e.Exit || e.Syntax && !mode {
-		if e.Kind == KindFail && e.Syntax && mode {
-			return true
-		}
+	if e.Kind != KindFail || e.Exit || e.Syntax || e.Structure {
 		return false
 	}
 	return mode || e.Continuable
@@ -114,7 +108,15 @@ func combine(errs []*ExecError) *ExecError {
 
 // dataErrorf creates an error carrying a Robot Framework style message
 // (capitalised and punctuated, as users see it).
+// dataErrorf is a DataError raised during execution: a normal failure that
+// can be caught (TRY, Run Keyword And Ignore Error) and continued after.
 func dataErrorf(format string, args ...any) error {
+	return &ExecError{Message: fmt.Sprintf(format, args...)}
+}
+
+// syntaxErrorf is DataError(syntax=True): invalid data that is never
+// continued after or caught.
+func syntaxErrorf(format string, args ...any) error {
 	return &ExecError{Message: fmt.Sprintf(format, args...), Syntax: true}
 }
 

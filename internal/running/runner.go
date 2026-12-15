@@ -911,14 +911,14 @@ func (r *Runner) runTemplated(st Step) error {
 func (r *Runner) runKeywordStep(st Step) error {
 	res := r.startResult(&Result{Type: "KEYWORD", Name: st.Name, Args: st.Args, Assign: normalizeAssign(st.Assign)})
 	if r.depth >= maxDepth {
-		return r.finish(res, &ExecError{Message: "Recursive execution stopped.", Syntax: true})
+		return r.finish(res, &ExecError{Message: "Recursive execution stopped."})
 	}
 	h, err := r.lookup(st.Name)
 	if err != nil {
 		return r.finish(res, err)
 	}
 	if h == nil {
-		return r.finish(res, &ExecError{Message: r.noKeywordMessage(st.Name), Syntax: true})
+		return r.finish(res, &ExecError{Message: r.noKeywordMessage(st.Name)})
 	}
 	r.describe(res, h)
 	if err := checkAssign(st.Assign); err != nil {
@@ -1068,7 +1068,7 @@ func valueItems(values []any) []argItem {
 func (r *Runner) invoke(h *handler, items []argItem, res *Result) (any, error) {
 	if h.lib != nil {
 		if h.lib.embErr != "" {
-			return nil, &ExecError{Message: h.lib.embErr, Syntax: true}
+			return nil, &ExecError{Message: h.lib.embErr}
 		}
 		spec := h.lib.Spec
 		spec.Name = h.fullName()
@@ -1106,11 +1106,11 @@ func (r *Runner) invoke(h *handler, items []argItem, res *Result) (any, error) {
 func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, error) {
 	k := h.user
 	if k.Error != "" {
-		return nil, &ExecError{Message: k.Error, Syntax: true}
+		return nil, &ExecError{Message: k.Error}
 	}
 	spec, err := UserSpec(k.Args)
 	if err != nil {
-		return nil, &ExecError{Message: err.Error(), Syntax: true}
+		return nil, &ExecError{Message: err.Error()}
 	}
 	spec.Name = k.Name
 	// Normal arguments are resolved before embedded ones, as in
@@ -1145,7 +1145,7 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 		}
 	}
 	if len(k.Body) == 0 && len(k.Return) == 0 {
-		return nil, &ExecError{Message: "User keyword cannot be empty.", Syntax: true}
+		return nil, &ExecError{Message: "User keyword cannot be empty."}
 	}
 	r.scopes.StartKeyword()
 	defer r.scopes.EndKeyword()
@@ -1489,7 +1489,7 @@ func (r *Runner) RunKeywordItems(name string, items []argItem) (any, error) {
 		}
 	}
 	if r.depth >= maxDepth {
-		return nil, r.finish(res, &ExecError{Message: "Recursive execution stopped.", Syntax: true})
+		return nil, r.finish(res, &ExecError{Message: "Recursive execution stopped."})
 	}
 	if err := r.checkTimeout(); err != nil {
 		return nil, r.finish(res, err)
@@ -1499,7 +1499,7 @@ func (r *Runner) RunKeywordItems(name string, items []argItem) (any, error) {
 		return nil, r.finish(res, err)
 	}
 	if h == nil {
-		return nil, r.finish(res, &ExecError{Message: r.noKeywordMessage(name), Syntax: true})
+		return nil, r.finish(res, &ExecError{Message: r.noKeywordMessage(name)})
 	}
 	r.describe(res, h)
 	r.keywordEvent(res, true)
