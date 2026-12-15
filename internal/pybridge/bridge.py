@@ -234,7 +234,15 @@ def encode(value):
 def _encode_ref(value):
     ref = str(id(value))
     _REFS[ref] = value
-    return {"__ref__": ref, "repr": _safe_str(value), "type": type(value).__name__, "pyrepr": _safe_repr(value)}
+    encoded = {"__ref__": ref, "repr": _safe_str(value), "type": type(value).__name__, "pyrepr": _safe_repr(value)}
+    try:
+        encoded["mapping"] = _is_dict_like(value)
+        encoded["getitem"] = hasattr(value, "__getitem__")
+        encoded["setitem"] = callable(getattr(value, "__setitem__", None))
+        encoded["rftype"] = _type_name(value)
+    except Exception:  # noqa: BLE001
+        pass
+    return encoded
 
 
 def _safe_repr(value):
@@ -270,6 +278,8 @@ def _encode(value):
 
 
 def decode(value):
+    if isinstance(value, dict) and "__slice__" in value:
+        return slice(*[decode(v) for v in value["__slice__"]])
     if isinstance(value, list):
         return [decode(v) for v in value]
     if isinstance(value, dict):
@@ -963,6 +973,9 @@ def _dispatch(request):
             response["result"] = None
         elif method == "getattr":
             response["result"] = encode(getattr(_REFS[request["ref"]], request["name"]))
+        elif method == "setitem":
+            _REFS[request["ref"]][decode(request["key"])] = decode(request["value"])
+            response["result"] = None
         elif method == "getitem":
             response["result"] = encode(_REFS[request["ref"]][decode(request["key"])])
         elif method == "as_list":

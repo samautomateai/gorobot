@@ -406,7 +406,7 @@ func (r *Resolver) Resolve(m Match) (any, error) {
 		}
 		name += "[" + raw + "]"
 	}
-	if len(m.Items) == 0 {
+	{
 		switch m.Identifier {
 		case '@':
 			// Replacer._validate_value returns list(value): a new list.
@@ -451,52 +451,160 @@ func (r *Resolver) Resolve(m Match) (any, error) {
 	return v, nil
 }
 
+// itemAccess ports VariableReplacer._get_variable_item for one item: item
+// is the resolved item and raw its unresolved text.
 func itemAccess(v, item any, raw, name string) (any, error) {
-	switch x := v.(type) {
-	case *pyexpr.Dict:
-		res, ok := x.Get(item)
-		if !ok {
-			return nil, errf("Dictionary '%s' has no key '%s'.", name, pyexpr.Str(item))
+	if isDictLike(v) {
+		if isUnhashable(item) {
+			return nil, errf("Dictionary '%s' used with invalid key: unhashable type: '%s'", name, pyexpr.TypeName(item))
 		}
-		return res, nil
-	case *pyexpr.List, string:
-		if s, ok := item.(string); ok && strings.Contains(s, ":") {
-			var parts [3]any
-			for i, p := range strings.SplitN(s, ":", 3) {
-				if strings.TrimSpace(p) == "" {
-					continue
-				}
-				n, err := strconv.ParseInt(strings.TrimSpace(p), 10, 64)
-				if err != nil {
-					return nil, errf("%s '%s' used with invalid index '%s'. To use '[%s]' as a literal value, it needs to be escaped like '\\[%s]'.", kind(v), name, raw, raw, raw)
-				}
-				parts[i] = n
-			}
-			return pyexpr.Slice(v, parts[0], parts[1], parts[2])
-		}
-		idx, ok := item.(int64)
-		if !ok {
-			s, isStr := item.(string)
-			n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
-			if !isStr || err != nil {
-				return nil, errf("%s '%s' used with invalid index '%s'. To use '[%s]' as a literal value, it needs to be escaped like '\\[%s]'.", kind(v), name, raw, raw, raw)
-			}
-			idx = n
-		}
-		res, err := pyexpr.Index(v, idx)
+		res, err := pyexpr.Index(v, item)
 		if err != nil {
-			return nil, errf("%s '%s' has no item in index %d.", kind(v), name, idx)
+			if pe, ok := err.(*pyexpr.Error); ok && pe.Type == "KeyError" || isKeyError(err) {
+				return nil, errf("Dictionary '%s' has no key '%s'.", name, pyexpr.Str(item))
+			}
+			return nil, errf("Dictionary '%s' used with invalid key: %s", name, errorMessage(err))
 		}
 		return res, nil
 	}
-	return nil, errf("Variable '%s' is %s, which is not subscriptable, and thus accessing item '%s' from it is not possible. To use '[%s]' as a literal value, it needs to be escaped like '\\[%s]'.", name, pyexpr.TypeName(v), raw, raw, raw)
+	if !isSubscriptable(v) {
+		return nil, errf("Variable '%s' is %s, which is not subscriptable, and thus accessing item '%s' from it is not possible. To use '[%s]' as a literal value, it needs to be escaped like '\\[%s]'.", name, rfTypeName(v), raw, raw, raw)
+	}
+	vt := capitalize(rfTypeName(v))
+	index, ok := parseSequenceIndex(item)
+	if !ok {
+		res, err := pyexpr.Index(v, item)
+		if err == nil {
+			return res, nil
+		}
+		if pe, isPy := err.(*pyexpr.Error); isPy && pe.Type == "TypeError" || isTypeError(err) {
+			s := pyexpr.Str(item)
+			return nil, errf("%s '%s' used with invalid index '%s'. To use '[%s]' as a literal value, it needs to be escaped like '\\[%s]'.", vt, name, s, s, s)
+		}
+		return nil, errf("Accessing '%s[%s]' failed: %s", name, pyexpr.Str(item), errorMessage(err))
+	}
+	res, err := pyexpr.Index(v, index)
+	if err != nil {
+		if pe, isPy := err.(*pyexpr.Error); isPy && pe.Type == "IndexError" || strings.HasPrefix(err.Error(), "IndexError") {
+			return nil, errf("%s '%s' has no item in index %s.", vt, name, pyexpr.Str(index))
+		}
+		return nil, errf("Accessing '%s[%s]' failed: %s", name, pyexpr.Str(index), errorMessage(err))
+	}
+	return res, nil
 }
 
-func kind(v any) string {
-	if _, ok := v.(string); ok {
-		return "String"
+// parseSequenceIndex is _parse_sequence_variable_index.
+func parseSequenceIndex(item any) (any, bool) {
+	switch x := item.(type) {
+	case int64, *pyexpr.SliceValue:
+		return x, true
+	case bool:
+		return nil, false
+	case string:
+		if !strings.Contains(x, ":") {
+			n, err := pyInt(x)
+			return n, err == nil
+		}
+		if strings.Count(x, ":") > 2 {
+			return nil, false
+		}
+		sl := &pyexpr.SliceValue{}
+		parts := []*any{&sl.Lo, &sl.Hi, &sl.Step}
+		for i, p := range strings.Split(x, ":") {
+			if p == "" {
+				continue
+			}
+			n, err := pyInt(p)
+			if err != nil {
+				return nil, false
+			}
+			*parts[i] = n
+		}
+		return sl, true
 	}
-	return "List"
+	return nil, false
+}
+
+// pyInt is int(str): surrounding whitespace and underscores between digits
+// are accepted.
+func pyInt(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	if strings.Contains(s, "__") || strings.HasPrefix(s, "_") || strings.HasSuffix(s, "_") {
+		return 0, fmt.Errorf("invalid")
+	}
+	return strconv.ParseInt(strings.ReplaceAll(s, "_", ""), 10, 64)
+}
+
+func isDictLike(v any) bool {
+	switch x := v.(type) {
+	case *pyexpr.Dict:
+		return true
+	case interface{ IsMapping() bool }:
+		return x.IsMapping()
+	}
+	return false
+}
+
+func isSubscriptable(v any) bool {
+	switch x := v.(type) {
+	case *pyexpr.List, string, []byte:
+		return true
+	case interface{ HasGetItem() bool }:
+		return x.HasGetItem()
+	}
+	return false
+}
+
+func isUnhashable(v any) bool {
+	switch x := v.(type) {
+	case *pyexpr.Dict:
+		return true
+	case *pyexpr.List:
+		return !x.Tuple
+	}
+	return false
+}
+
+func isKeyError(err error) bool  { return strings.HasPrefix(err.Error(), "KeyError") }
+func isTypeError(err error) bool { return strings.HasPrefix(err.Error(), "TypeError") }
+
+// errorMessage is utils.get_error_message: generic exception names are
+// left out.
+func errorMessage(err error) string {
+	msg := err.Error()
+	for _, generic := range []string{"AssertionError: ", "RuntimeError: ", "Exception: ", "Error: "} {
+		msg = strings.TrimPrefix(msg, generic)
+	}
+	return msg
+}
+
+// rfTypeName is robot.utils.type_name.
+func rfTypeName(v any) string {
+	switch x := v.(type) {
+	case string:
+		return "string"
+	case int64:
+		return "integer"
+	case bool:
+		return "boolean"
+	case nil:
+		return "None"
+	case *pyexpr.Dict:
+		if x.Dot {
+			return "DotDict"
+		}
+		return "dictionary"
+	case interface{ RFTypeName() string }:
+		return x.RFTypeName()
+	}
+	return strings.Trim(pyexpr.TypeName(v), "_")
+}
+
+func capitalize(s string) string {
+	if s == "" || strings.ToLower(s) != s {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // ReplaceScalar returns the object value when s is a single variable,

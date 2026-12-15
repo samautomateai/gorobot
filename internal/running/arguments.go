@@ -123,12 +123,12 @@ func (s ArgSpec) errorf(format string, args ...any) error {
 
 func isDictVariable(s string) bool {
 	m, ok := variables.Search(s, 0)
-	return ok && m.Start == 0 && m.End == len(s) && m.Identifier == '&' && len(m.Items) == 0
+	return ok && m.Start == 0 && m.End == len(s) && m.Identifier == '&'
 }
 
 func isListVariable(s string) bool {
 	m, ok := variables.Search(s, 0)
-	return ok && m.Start == 0 && m.End == len(s) && m.Identifier == '@' && len(m.Items) == 0
+	return ok && m.Start == 0 && m.End == len(s) && m.Identifier == '@'
 }
 
 type namedArg struct {

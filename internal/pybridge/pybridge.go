@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/samautomateai/gorobot/internal/pyexpr"
 )
@@ -29,8 +30,38 @@ type Ref struct {
 	Repr     string
 	Type     string
 	pyRepr   string
+	mapping  bool
+	getItem  bool
+	setItem  bool
+	rfType   string
 	provider *Provider
 }
+
+// HasSetItem tells whether obj[key] = value is supported.
+func (r *Ref) HasSetItem() bool { return r.setItem }
+
+// RFTypeName is robot.utils.type_name of the object.
+func (r *Ref) RFTypeName() string {
+	if r.rfType == "" {
+		return strings.Trim(r.Type, "_")
+	}
+	return r.rfType
+}
+
+// SetItem is obj[key] = value.
+func (r *Ref) SetItem(key, value any) error {
+	if r.provider == nil {
+		return &pyexpr.Error{Type: "TypeError", Message: fmt.Sprintf("'%s' object does not support item assignment", r.Type)}
+	}
+	_, err := r.provider.simple(map[string]any{"method": "setitem", "ref": r.ID, "key": Encode(key), "value": Encode(value)})
+	return err
+}
+
+// IsMapping tells whether the object is a collections.abc.Mapping.
+func (r *Ref) IsMapping() bool { return r.mapping }
+
+// HasGetItem tells whether the object supports obj[item].
+func (r *Ref) HasGetItem() bool { return r.getItem }
 
 // PyRepr is repr() of the Python object.
 func (r *Ref) PyRepr() string {
@@ -463,6 +494,8 @@ func Encode(v any) any {
 		return map[string]any{"__dict__": pairs}
 	case *Ref:
 		return map[string]any{"__ref__": x.ID}
+	case *pyexpr.SliceValue:
+		return map[string]any{"__slice__": []any{Encode(x.Lo), Encode(x.Hi), Encode(x.Step)}}
 	}
 	return pyexpr.Str(v)
 }
@@ -490,6 +523,10 @@ func Decode(v any) any {
 			if pr, ok := x["pyrepr"].(string); ok {
 				r.pyRepr = pr
 			}
+			r.mapping, _ = x["mapping"].(bool)
+			r.getItem, _ = x["getitem"].(bool)
+			r.setItem, _ = x["setitem"].(bool)
+			r.rfType, _ = x["rftype"].(string)
 			return r
 		}
 		if b, ok := x["__bytes__"]; ok {

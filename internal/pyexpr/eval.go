@@ -725,11 +725,29 @@ type PyRepresented interface {
 	PyRepr() string
 }
 
+// SliceValue is a Python slice object.
+type SliceValue struct{ Lo, Hi, Step any }
+
 func Index(v, idx any) (any, error) {
 	if sub, ok := v.(Subscriptable); ok {
 		return sub.GetItem(idx)
 	}
+	if sl, ok := idx.(*SliceValue); ok {
+		if _, isDict := v.(*Dict); !isDict {
+			return Slice(v, sl.Lo, sl.Hi, sl.Step)
+		}
+	}
 	switch x := v.(type) {
+	case []byte:
+		i, ok := asInt(idx)
+		if !ok {
+			return nil, errorf("TypeError", "byte indices must be integers or slices, not %s", TypeName(idx))
+		}
+		j, ok := normIndex(i, len(x))
+		if !ok {
+			return nil, errorf("IndexError", "index out of range")
+		}
+		return int64(x[j]), nil
 	case *List:
 		i, ok := asInt(idx)
 		if !ok {
@@ -817,6 +835,9 @@ func sliceBounds(n int, lo, hi, step any) (int, int, int, error) {
 
 // Slice implements value[lo:hi:step].
 func Slice(v, lo, hi, step any) (any, error) {
+	if sub, ok := v.(Subscriptable); ok {
+		return sub.GetItem(&SliceValue{Lo: lo, Hi: hi, Step: step})
+	}
 	pick := func(n int) ([]int, error) {
 		a, b, st, err := sliceBounds(n, lo, hi, step)
 		if err != nil {
@@ -852,6 +873,16 @@ func Slice(v, lo, hi, step any) (any, error) {
 			b.WriteRune(rs[i])
 		}
 		return b.String(), nil
+	case []byte:
+		idx, err := pick(len(x))
+		if err != nil {
+			return nil, err
+		}
+		out := make([]byte, 0, len(idx))
+		for _, i := range idx {
+			out = append(out, x[i])
+		}
+		return out, nil
 	}
 	return nil, errorf("TypeError", "'%s' object is not subscriptable", TypeName(v))
 }

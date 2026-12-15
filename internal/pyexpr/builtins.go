@@ -1662,6 +1662,19 @@ func extraBuiltins() map[string]any {
 			}
 			return BinaryOp("%", v, args[2])
 		}),
+		"slice": Callable(func(args []any, _ map[string]any) (any, error) {
+			if err := fixedArgs("slice", args, 1, 3); err != nil {
+				return nil, err
+			}
+			if len(args) == 1 {
+				return &SliceValue{Hi: args[0]}, nil
+			}
+			sl := &SliceValue{Lo: args[0], Hi: args[1]}
+			if len(args) == 3 {
+				sl.Step = args[2]
+			}
+			return sl, nil
+		}),
 		"bin": fn1("bin", func(v any) (any, error) { return intPrefix(v, 2, "0b") }),
 		"oct": fn1("oct", func(v any) (any, error) { return intPrefix(v, 8, "0o") }),
 	}

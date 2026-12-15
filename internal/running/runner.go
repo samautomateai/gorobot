@@ -1823,6 +1823,15 @@ func (r *Runner) itemAssign(target string, m variables.Match, value any) error {
 		if ks, isStr := key.(string); isStr && strings.Contains(ks, ":") && strings.Count(ks, ":") <= 2 {
 			return r.assignSlice(c, ks, value, full)
 		}
+		if sl, isSlice := key.(*pyexpr.SliceValue); isSlice && sl.Step == nil {
+			bound := func(v any) string {
+				if v == nil {
+					return ""
+				}
+				return pyexpr.Str(v)
+			}
+			return r.assignSlice(c, bound(sl.Lo)+":"+bound(sl.Hi), value, full)
+		}
 		idx, ok := key.(int64)
 		if !ok {
 			ks, isStr := key.(string)
@@ -1844,6 +1853,20 @@ func (r *Runner) itemAssign(target string, m variables.Match, value any) error {
 		}
 		c.Items[idx] = v
 		value = v
+	case interface {
+		HasSetItem() bool
+		SetItem(key, value any) error
+	}:
+		if !c.HasSetItem() {
+			return failf("Variable '%s' is %s and does not support item assignment.", full, typeNameRF(base))
+		}
+		v, herr := handleListAndDict(value, m.Identifier)
+		if herr != nil {
+			return fail(errorText(herr))
+		}
+		if err := c.SetItem(key, v); err != nil {
+			return fail(errorText(err))
+		}
 	default:
 		return failf("Variable '%s' is %s and does not support item assignment.", full, typeNameRF(base))
 	}
@@ -2301,7 +2324,7 @@ func (r *Runner) returnValues(raw []string) ([]any, bool, error) {
 
 // typeNameRF is robot.utils.type_name used in assignment errors.
 func typeNameRF(v any) string {
-	switch v.(type) {
+	switch x := v.(type) {
 	case string:
 		return "string"
 	case int64:
@@ -2313,7 +2336,12 @@ func typeNameRF(v any) string {
 	case nil:
 		return "None"
 	case *pyexpr.Dict:
+		if x.Dot {
+			return "DotDict"
+		}
 		return "dictionary"
+	case interface{ RFTypeName() string }:
+		return x.RFTypeName()
 	}
 	return strings.Trim(pyexpr.TypeName(v), "_")
 }

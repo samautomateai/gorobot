@@ -182,6 +182,8 @@ func TypeName(v any) string {
 	switch x := v.(type) {
 	case nil:
 		return "NoneType"
+	case *SliceValue:
+		return "slice"
 	case *Generator:
 		if x.kind != "" {
 			return x.kind
@@ -290,6 +292,8 @@ func Repr(v any) string {
 	switch x := v.(type) {
 	case nil:
 		return "None"
+	case *SliceValue:
+		return fmt.Sprintf("slice(%s, %s, %s)", Repr(x.Lo), Repr(x.Hi), Repr(x.Step))
 	case *Generator:
 		if x.kind != "" {
 			return fmt.Sprintf("<%s object at %p>", x.kind, x)
