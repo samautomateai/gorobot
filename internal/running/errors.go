@@ -30,6 +30,9 @@ type ExecError struct {
 	HTML       bool
 	// Exit marks an error raised with ROBOT_EXIT_ON_FAILURE semantics.
 	Exit bool
+	// Structure marks invalid data such as a missing END (RF syntax=True):
+	// execution never continues after it, not even in teardowns.
+	Structure bool
 	// Returned marks continuable failures of a body that also executed
 	// RETURN; Returns and ListReturn then hold the returned values.
 	Returned bool
@@ -61,6 +64,9 @@ func (e *ExecError) isFlow() bool {
 
 // canContinue reports whether execution may proceed past this error.
 func (e *ExecError) canContinue(mode bool) bool {
+	if e.Structure && e.Kind == KindFail {
+		return false
+	}
 	if e.Kind != KindFail || e.Exit || e.Syntax && !mode {
 		if e.Kind == KindFail && e.Syntax && mode {
 			return true
@@ -76,18 +82,47 @@ func combine(errs []*ExecError) *ExecError {
 	if len(errs) == 1 {
 		return errs[0]
 	}
-	var b strings.Builder
-	b.WriteString("Several failures occurred:")
-	cont := true
-	for i, e := range errs {
-		fmt.Fprintf(&b, "\n\n%d) %s", i+1, e.Message)
-		cont = cont && e.Continuable
+	// ExecutionFailures._format_message: HTML messages make the whole
+	// message HTML and other messages are escaped.
+	messages := make([]string, len(errs))
+	html := ""
+	for _, e := range errs {
+		if strings.HasPrefix(e.Message, "*HTML*") {
+			html = "*HTML* "
+		}
 	}
-	return &ExecError{Message: b.String(), Errors: errs, Continuable: cont}
+	cont, structure, exit := true, false, false
+	for i, e := range errs {
+		messages[i] = e.Message
+		if html != "" {
+			messages[i] = htmlFormat(e.Message)
+		}
+		cont = cont && e.Continuable
+		structure = structure || e.Structure
+		exit = exit || e.Exit
+	}
+	var b strings.Builder
+	b.WriteString(html + "Several failures occurred:")
+	for i, m := range messages {
+		fmt.Fprintf(&b, "\n\n%d) %s", i+1, m)
+	}
+	return &ExecError{Message: b.String(), Errors: errs, Continuable: cont, Structure: structure, Exit: exit}
 }
 
 // dataErrorf creates an error carrying a Robot Framework style message
 // (capitalised and punctuated, as users see it).
 func dataErrorf(format string, args ...any) error {
 	return &ExecError{Message: fmt.Sprintf(format, args...), Syntax: true}
+}
+
+func htmlFormat(msg string) string {
+	if strings.HasPrefix(msg, "*HTML*") {
+		return strings.TrimLeft(msg[6:], " \t\n\r\f\v")
+	}
+	return htmlEscape(msg)
+}
+
+// htmlEscape is robot.utils.html_escape.
+func htmlEscape(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
 }

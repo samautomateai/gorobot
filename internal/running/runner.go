@@ -247,8 +247,8 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *
 		res.Setup = r.runFixture(s.Setup, "SETUP")
 		switch res.Setup.Status {
 		case FAIL:
-			failure = "Parent suite setup failed:\n" + res.Setup.Message
-			res.Message = "Suite setup failed:\n" + res.Setup.Message
+			failure = prefixMessage("Parent suite setup failed:\n", res.Setup.Message)
+			res.Message = prefixMessage("Suite setup failed:\n", res.Setup.Message)
 		case SKIP:
 			skipped = "Skipped in parent suite setup:\n" + res.Setup.Message
 		}
@@ -269,9 +269,9 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *
 		res.Teardown = r.runFixture(s.Teardown, "TEARDOWN")
 		if res.Teardown.Status == FAIL {
 			if res.Message != "" {
-				res.Message += "\n\nAlso suite teardown failed:\n" + res.Teardown.Message
+				res.Message = alsoTeardown(res.Message, "Also suite teardown failed:\n", res.Teardown.Message)
 			} else {
-				res.Message = "Suite teardown failed:\n" + res.Teardown.Message
+				res.Message = prefixMessage("Suite teardown failed:\n", res.Teardown.Message)
 			}
 		}
 	}
@@ -305,6 +305,29 @@ func (r *Runner) anyTestRun(s *Suite) bool {
 		}
 	}
 	return false
+}
+
+// prefixMessage is _format_setup_or_teardown_message: an HTML message
+// makes the prefixed message HTML.
+func prefixMessage(prefix, msg string) string {
+	if strings.HasPrefix(msg, "*HTML*") {
+		return "*HTML* " + prefix + strings.TrimLeft(msg[6:], " \t\n\r\f\v")
+	}
+	return prefix + msg
+}
+
+// alsoTeardown is _format_message_with_teardown_message.
+func alsoTeardown(message, prefix, teardown string) string {
+	switch {
+	case strings.HasPrefix(teardown, "*HTML*"):
+		teardown = strings.TrimLeft(teardown[6:], " \t\n\r\f\v")
+		if !strings.HasPrefix(message, "*HTML*") {
+			message = "*HTML* " + htmlEscape(message)
+		}
+	case strings.HasPrefix(message, "*HTML*"):
+		teardown = htmlEscape(teardown)
+	}
+	return message + "\n\n" + prefix + teardown
 }
 
 // fullSuiteMessage is TestSuite.full_message: the message and statistics.
@@ -507,6 +530,7 @@ func (r *Runner) execTest(t *Test, res *TestResult, parentFailure, parentSkip st
 		return
 	case r.fatal || r.stopped:
 		res.Status, res.Message = FAIL, "Test execution stopped due to a fatal error."
+		res.Tags = AddTag(res.Tags, "robot:exit")
 		return
 	case hasTag(res.Tags, "robot:skip"):
 		res.Status, res.Message = SKIP, "Test skipped using 'robot:skip' tag."
@@ -559,7 +583,7 @@ func (r *Runner) execTest(t *Test, res *TestResult, parentFailure, parentSkip st
 		res.Setup = r.runFixture(setup, "SETUP")
 		switch res.Setup.Status {
 		case FAIL:
-			failure = &ExecError{Message: "Setup failed:\n" + res.Setup.Message}
+			failure = &ExecError{Message: prefixMessage("Setup failed:\n", res.Setup.Message)}
 		case SKIP:
 			failure = &ExecError{Message: res.Setup.Message, Kind: KindSkip}
 		}
@@ -615,11 +639,11 @@ func (r *Runner) execTest(t *Test, res *TestResult, parentFailure, parentSkip st
 		switch res.Teardown.Status {
 		case FAIL:
 			if res.Status == FAIL {
-				res.Message += "\n\nAlso teardown failed:\n" + res.Teardown.Message
+				res.Message = alsoTeardown(res.Message, "Also teardown failed:\n", res.Teardown.Message)
 			} else if res.Status == SKIP {
-				res.Message += "\n\nAlso teardown failed:\n" + res.Teardown.Message
+				res.Message = alsoTeardown(res.Message, "Also teardown failed:\n", res.Teardown.Message)
 			} else {
-				res.Status, res.Message = FAIL, "Teardown failed:\n"+res.Teardown.Message
+				res.Status, res.Message = FAIL, prefixMessage("Teardown failed:\n", res.Teardown.Message)
 			}
 		case SKIP:
 			if res.Status != FAIL {
@@ -769,7 +793,7 @@ func (r *Runner) runStep(st Step, cont bool) error {
 		return r.runFlow(st)
 	}
 	res := r.startResult(&Result{Type: "ERROR", Values: append([]string{st.Name}, st.Args...)})
-	return r.finish(res, &ExecError{Message: st.Error, Syntax: true})
+	return r.finish(res, &ExecError{Message: st.Error, Syntax: true, Structure: true})
 }
 
 func (r *Runner) startResult(res *Result) *Result {
@@ -1254,6 +1278,11 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 				}
 			}
 		}
+	}
+	if bodyErr != nil && bodyErr.Kind == KindTimeout && r.ctx != prevCtx && r.ctx.Err() != nil && prevCtx.Err() == nil {
+		// The keyword's own timeout: outside the keyword it is a normal
+		// failure, so parents may continue (e.g. teardowns, templates).
+		bodyErr = &ExecError{Message: bodyErr.Message}
 	}
 	if bodyErr == nil && !returned && len(k.Return) > 0 {
 		vals, listRet, err := r.returnValues(k.Return)
