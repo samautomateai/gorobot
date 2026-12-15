@@ -1771,7 +1771,7 @@ func newBuiltIn() *Library {
 				_, err := r.runNested(group, 0)
 				if err != nil {
 					e := asExec(err)
-					if e.canContinue(r.teardown > 0) {
+					if e.canContinue(r.failureMode(false)) {
 						failures = append(failures, e)
 						continue
 					}

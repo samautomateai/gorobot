@@ -30,6 +30,12 @@ type ExecError struct {
 	HTML       bool
 	// Exit marks an error raised with ROBOT_EXIT_ON_FAILURE semantics.
 	Exit bool
+	// Returned marks continuable failures of a body that also executed
+	// RETURN; Returns and ListReturn then hold the returned values.
+	Returned bool
+	// ReturnValue is ExecutionFailed.return_value: the value a failing
+	// user keyword returned, assigned when execution continues.
+	ReturnValue any
 }
 
 func (e *ExecError) Error() string { return e.Message }

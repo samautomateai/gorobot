@@ -242,7 +242,8 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *
 	}
 	failure := parentFailure
 	skipped := ""
-	if failure == "" && s.Setup != nil && !r.stopped {
+	anyRun := r.anyTestRun(s)
+	if failure == "" && s.Setup != nil && !r.stopped && anyRun {
 		res.Setup = r.runFixture(s.Setup, "SETUP")
 		switch res.Setup.Status {
 		case FAIL:
@@ -262,7 +263,7 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *
 			res.Suites = append(res.Suites, r.runSuite(c, res, failure))
 		}
 	}
-	if parentFailure == "" && s.Teardown != nil {
+	if parentFailure == "" && s.Teardown != nil && anyRun {
 		r.scopes.SetSuite("SUITE STATUS", suiteStatus(res))
 		r.scopes.SetSuite("SUITE MESSAGE", fullSuiteMessage(res))
 		res.Teardown = r.runFixture(s.Teardown, "TEARDOWN")
@@ -287,6 +288,23 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *
 	r.scopes.EndSuite()
 	r.suite, r.suiteModel, r.ns = prevSuite, prevModel, prevNS
 	return res
+}
+
+// anyTestRun is SuiteRunner._any_test_run: setups and teardowns run only
+// when some test is not skipped or excluded by tags.
+func (r *Runner) anyTestRun(s *Suite) bool {
+	for _, t := range s.Tests {
+		tags := staticTags(s, t)
+		if !anyTag(tags, r.opts.Skip) && !hasTag(tags, "robot:skip") && !hasTag(tags, "robot:exclude") {
+			return true
+		}
+	}
+	for _, c := range s.Suites {
+		if r.anyTestRun(c) {
+			return true
+		}
+	}
+	return false
 }
 
 // fullSuiteMessage is TestSuite.full_message: the message and statistics.
@@ -554,8 +572,7 @@ func (r *Runner) execTest(t *Test, res *TestResult, parentFailure, parentSkip st
 		r.template = template
 		root := &Result{Type: "BODY"}
 		r.stack = append(r.stack, root)
-		cont := hasTag(res.Tags, "robot:continue-on-failure") || hasTag(res.Tags, "robot:recursive-continue-on-failure") || template != ""
-		err := r.runSteps(t.Body, cont)
+		err := r.runSteps(t.Body, template != "")
 		r.stack = r.stack[:len(r.stack)-1]
 		r.template = ""
 		res.Body = root.Children()
@@ -643,7 +660,8 @@ func (r *Runner) runFixture(f *Fixture, kind string) *Result {
 	return res
 }
 
-// runSteps executes a body; cont enables continue-on-failure at this level.
+// runSteps executes a body. cont marks a templated test body (or dry run),
+// where execution continues after failures by default.
 func (r *Runner) runSteps(steps []Step, cont bool) error {
 	var failures []*ExecError
 	for i, st := range steps {
@@ -652,7 +670,7 @@ func (r *Runner) runSteps(steps []Step, cont bool) error {
 			continue
 		}
 		e := asExec(err)
-		if e.canContinue(cont || r.teardown > 0) {
+		if e.canContinue(r.failureMode(cont)) {
 			failures = append(failures, e)
 			continue
 		}
@@ -661,7 +679,14 @@ func (r *Runner) runSteps(steps []Step, cont bool) error {
 			return combine(append(failures, e))
 		}
 		if len(failures) > 0 && e.isFlow() {
-			return combine(failures)
+			c := combine(failures)
+			if e.Kind == KindReturn {
+				c = &ExecError{Message: c.Message, Errors: c.Errors, Continuable: c.Continuable, Syntax: c.Syntax, Returned: true, Returns: e.Returns, ListReturn: e.ListReturn}
+				if len(c.Errors) == 0 {
+					c.Errors = failures
+				}
+			}
+			return c
 		}
 		return e
 	}
@@ -865,7 +890,14 @@ func (r *Runner) runKeywordStep(st Step) error {
 	r.depth++
 	value, err := r.invoke(h, rawItems(st.Args), res)
 	r.depth--
-	if err == nil && len(st.Assign) > 0 {
+	if err != nil && len(st.Assign) > 0 {
+		// VariableAssigner.__exit__: continuable failures still assign.
+		if e := asExec(err); e.Kind == KindFail && e.canContinue(r.failureMode(r.template != "" && len(r.kwStack) == 0)) {
+			if aerr := r.assign(st.Assign, e.ReturnValue); aerr != nil {
+				err = combine([]*ExecError{e, asExec(aerr)})
+			}
+		}
+	} else if err == nil && len(st.Assign) > 0 {
 		err = r.assign(st.Assign, value)
 	}
 	r.stack = r.stack[:len(r.stack)-1]
@@ -1200,17 +1232,16 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 	var returns []any
 	returned, listReturn := false, false
 	if bodyErr == nil {
-		cont := hasTag(k.Tags, "robot:continue-on-failure") || r.recursiveContinue()
-		if hasTag(k.Tags, "robot:stop-on-failure") {
-			cont = false
-		}
-		err := r.runSteps(k.Body, cont)
+		err := r.runSteps(k.Body, false)
 		if err != nil {
 			e := asExec(err)
 			if e.Kind == KindReturn {
 				returns, returned, listReturn = e.Returns, true, e.ListReturn
 			} else {
 				bodyErr = e
+				if e.Returned {
+					returns, returned, listReturn = e.Returns, true, e.ListReturn
+				}
 			}
 		}
 	}
@@ -1239,34 +1270,64 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 			}
 		}
 	}
+	var value any
+	switch {
+	case !returned:
+	case listReturn:
+		value = pyexpr.NewList(returns...)
+	case len(returns) == 1:
+		value = returns[0]
+	case len(returns) > 1:
+		value = pyexpr.NewList(returns...)
+	}
 	if bodyErr != nil {
+		if returned {
+			bodyErr.ReturnValue = value
+		}
 		return nil, bodyErr
 	}
-	if !returned {
-		return nil, nil
-	}
-	if listReturn {
-		return pyexpr.NewList(returns...), nil
-	}
-	switch len(returns) {
-	case 0:
-		return nil, nil
-	case 1:
-		return returns[0], nil
-	}
-	return pyexpr.NewList(returns...), nil
+	return value, nil
 }
 
-func (r *Runner) recursiveContinue() bool {
-	if r.test != nil && hasTag(r.test.Tags, "robot:recursive-continue-on-failure") {
-		return true
+// failureMode tells whether execution continues after a failure; cont is
+// set for templated test bodies and dry run.
+func (r *Runner) failureMode(cont bool) bool {
+	if r.opts.DryRun {
+		return cont
 	}
-	for _, k := range r.kwStack[:len(r.kwStack)-1] {
-		if hasTag(k.Tags, "robot:recursive-continue-on-failure") {
+	return r.continueOnFailure(cont)
+}
+
+// continueOnFailure is ExecutionContext.continue_on_failure: the closest
+// user keyword and then the test decide with their robot:*-on-failure tags;
+// recursive tags also apply to nested keywords. Teardowns continue by default.
+func (r *Runner) continueOnFailure(def bool) bool {
+	var parents [][]string
+	for i := len(r.kwStack) - 1; i >= 0; i-- {
+		tags := make([]string, len(r.kwStack[i].Tags))
+		for j, t := range r.kwStack[i].Tags {
+			tags[j] = r.res.ReplaceStringIgnoreErrors(t)
+		}
+		parents = append(parents, tags)
+	}
+	if r.test != nil {
+		parents = append(parents, r.test.Tags)
+	}
+	for i, tags := range parents {
+		if i == 0 && hasTag(tags, "robot:stop-on-failure") {
+			return false
+		}
+		if i == 0 && hasTag(tags, "robot:continue-on-failure") {
+			return true
+		}
+		if hasTag(tags, "robot:recursive-stop-on-failure") {
+			return false
+		}
+		if hasTag(tags, "robot:recursive-continue-on-failure") {
 			return true
 		}
 	}
-	return false
+	return def || r.teardown > 0
 }
 
 // RunKeyword executes a keyword by name with already resolved arguments.

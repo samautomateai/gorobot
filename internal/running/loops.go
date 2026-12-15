@@ -100,7 +100,7 @@ func (r *Runner) runFor(st Step, cont bool) error {
 		case KindContinue:
 			continue
 		}
-		if e.canContinue(cont || r.teardown > 0) {
+		if e.canContinue(r.failureMode(cont)) {
 			failures = append(failures, e)
 			continue
 		}
@@ -552,7 +552,7 @@ func (r *Runner) runWhile(st Step, cont bool) error {
 		if e.Kind == KindContinue {
 			continue
 		}
-		if e.canContinue(cont || r.teardown > 0) {
+		if e.canContinue(r.failureMode(cont)) {
 			failures = append(failures, e)
 			continue
 		}

@@ -179,3 +179,24 @@ func (t *TestResult) setMetadata(name, value string) {
 	}
 	t.Metadata = append(t.Metadata, [2]string{name, value})
 }
+
+// FailedAfterTeardowns is statistics.failed of the result model after
+// SuiteTeardownFailureHandler: output.xml keeps statuses as tests ended, but
+// tests in suites whose teardown failed count as failed unless skipped.
+func (s *SuiteResult) FailedAfterTeardowns() int {
+	return s.failedAfterTeardowns(false)
+}
+
+func (s *SuiteResult) failedAfterTeardowns(parentFailed bool) int {
+	failed := parentFailed || s.Teardown != nil && s.Teardown.Status == FAIL
+	n := 0
+	for _, t := range s.Tests {
+		if t.Status == FAIL || failed && t.Status != SKIP {
+			n++
+		}
+	}
+	for _, c := range s.Suites {
+		n += c.failedAfterTeardowns(failed)
+	}
+	return n
+}
