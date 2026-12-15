@@ -2000,15 +2000,31 @@ func newBuiltIn() *Library {
 }
 
 func strCmp(name, delim string, negate bool, f func(string, string) bool) *LibKeyword {
-	arg := map[bool]string{false: "str1, str2"}[false]
-	return kw(name, arg+", msg=None, values=True, ignore_case=False, strip_spaces=False, collapse_spaces=False", "", func(r *Runner, a *Bound) (any, error) {
+	return kw(name, "str1, str2, msg=None, values=True, ignore_case=False, strip_spaces=False, collapse_spaces=False", "", func(r *Runner, a *Bound) (any, error) {
 		ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
-		s1 := normalizeStr(a.Str("str1"), ic, strip, coll)
-		s2 := normalizeStr(a.Str("str2"), ic, strip, coll)
-		if f(s1, s2) != negate {
+		v1, v2 := a.Get("str1"), a.Get("str2")
+		v2, err := ensureBytes(v1, v2)
+		if err != nil {
+			return nil, err
+		}
+		if normalizerActive(ic, strip, coll) {
+			v1, v2 = normalizeValue(v1, ic, strip, coll), normalizeValue(v2, ic, strip, coll)
+		}
+		b1, isBytes1 := v1.([]byte)
+		b2, isBytes2 := v2.([]byte)
+		var ok bool
+		switch {
+		case isBytes1 && isBytes2:
+			ok = f(string(b1), string(b2))
+		case isBytes1 || isBytes2:
+			return nil, failf("TypeError: a bytes-like object is required, not 'str'")
+		default:
+			ok = f(pyexpr.Str(v1), pyexpr.Str(v2))
+		}
+		if ok != negate {
 			return nil, nil
 		}
-		return nil, stringMsg(a.Get("str1"), a.Get("str2"), a.Get("msg"), a.Get("values"), delim, true, true)
+		return nil, getMsg(v1, v2, a.Get("msg"), a.Get("values"), delim, true, true)
 	})
 }
 
