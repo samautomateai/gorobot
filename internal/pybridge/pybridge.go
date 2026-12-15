@@ -229,7 +229,9 @@ type Log struct {
 
 // Failure is an exception raised by a Python keyword.
 type Failure struct {
-	Message     string `json:"message"`
+	Message string `json:"message"`
+	// Plain errors are reported as they are, without context prefixes.
+	Plain       bool   `json:"plain"`
 	Continuable bool   `json:"continuable"`
 	Fatal       bool   `json:"fatal"`
 	Skip        bool   `json:"skip"`

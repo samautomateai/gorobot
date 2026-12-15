@@ -623,18 +623,110 @@ def _static_entry(name, kw_name, attr):
             _keyword_spec(attr)
         except gorobot_typeconv.DataError as err:
             error = str(err)
+        except Exception:  # signature not available: conversion is skipped
+            pass
     if error:
         entry["error"] = error
     return entry
 
 
+class _DynamicError(Exception):
+    """robot.errors.DataError raised by dynamic API handling."""
+
+
+class _PlainError(Exception):
+    """Library errors reported as is (no 'Importing library failed' prefix)."""
+    GOROBOT_PLAIN = True
+    ROBOT_SUPPRESS_NAME = True
+
+
+def _dynamic_method(lib, underscore_name):
+    """DynamicMethod._get_method: snake_case or camelCase variant."""
+    tokens = underscore_name.split("_")
+    camel = "".join([tokens[0]] + [t.capitalize() for t in tokens[1:]])
+    for name in (underscore_name, camel):
+        try:
+            method = getattr(lib, name, None)
+        except Exception:
+            method = None
+        if callable(method):
+            return method
+    return None
+
+
+def _call_dynamic(method, *args):
+    try:
+        result = method(*args)
+        if inspect.iscoroutine(result) and not _loop_running():
+            result = _run_async(result)
+        return result
+    except Exception as err:
+        raise _DynamicError(f"Calling dynamic method '{method.__name__}' failed: {_error(err)['message']}")
+
+
+def _to_string(method, value, allow_tuple=False, allow_none=False):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bytes):
+        try:
+            return value.decode("UTF-8")
+        except UnicodeError as err:
+            raise _DynamicError(f"Calling dynamic method '{method.__name__}' failed: {_error_message(err)}")
+    if allow_tuple and _is_list_like(value) and len(value) > 0:
+        return tuple(value)
+    if allow_none and value is None:
+        return value
+    allowed = "a string or a non-empty tuple" if allow_tuple else "a string"
+    raise _DynamicError(f"Calling dynamic method '{method.__name__}' failed: "
+                        f"Return value must be {allowed}, got {_type_name(value)}.")
+
+
+def _to_list_of_strings(method, value, allow_tuples=False):
+    items = () if value is None else value
+    if not _is_list_like(items):
+        items = None
+    result = []
+    for item in items or ():
+        if isinstance(item, (str, bytes)) or (allow_tuples and _is_list_like(item) and len(item) > 0):
+            result.append(_to_string(method, item, allow_tuples))
+        else:
+            items = None
+            break
+    if items is None:
+        allowed = "strings or non-empty tuples" if allow_tuples else "strings"
+        raise _DynamicError(f"Calling dynamic method '{method.__name__}' failed: "
+                            f"Return value must be a list of {allowed}, got {_type_name(value)}.")
+    return result
+
+
+def _library_name(lib):
+    return lib.__name__ if inspect.ismodule(lib) else type(lib).__name__
+
+
+def _keyword_names(lib, getter):
+    """GetKeywordNames with DynamicKeywordCreator.get_keyword_names errors."""
+    try:
+        names = _to_list_of_strings(getter, _call_dynamic(getter))
+    except _DynamicError as err:
+        raise _PlainError(f"Getting keyword names from library '{_library_name(lib)}' failed: {err}")
+    return list(dict.fromkeys(names))
+
+
+def _supports_named_args(runner):
+    try:
+        return len([p for p in inspect.signature(runner).parameters.values()
+                    if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]) == 3
+    except (TypeError, ValueError):
+        return False
+
+
 def _keywords(lib):
-    getter = getattr(lib, "get_keyword_names", None)
-    runner = getattr(lib, "run_keyword", None)
+    getter = _dynamic_method(lib, "get_keyword_names")
+    runner = _dynamic_method(lib, "run_keyword")
     result = []
     if callable(getter) and not callable(runner):
         # Hybrid library: names come from get_keyword_names, methods are normal.
-        for name in dict.fromkeys(getter()):
+        for name in _keyword_names(lib, getter):
             try:
                 attr = getattr(lib, name)
             except Exception:
@@ -645,31 +737,35 @@ def _keywords(lib):
             result.append(_static_entry(name, kw_name, attr))
         return result
     if callable(getter) and callable(runner):
-        # RunKeyword.supports_named_args: run_keyword(name, args, kwargs).
-        try:
-            named_support = len([p for p in inspect.signature(runner).parameters.values()
-                                 if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]) == 3
-        except (TypeError, ValueError):
-            named_support = False
-        for name in dict.fromkeys(getter()):
-            arg_getter = getattr(lib, "get_keyword_arguments", None)
-            args = arg_getter(name) if callable(arg_getter) else None
-            if args is None:
-                args = ["*varargs", "**kwargs"] if named_support else ["*varargs"]
-            spec = _dynamic_spec(args)
-            if not named_support and (spec["named_only"] or spec["kwargs"]):
-                continue  # Too few 'run_keyword' method parameters (keyword not created).
-            doc_getter = getattr(lib, "get_keyword_documentation", None)
-            doc = doc_getter(name) if callable(doc_getter) else ""
+        named_support = _supports_named_args(runner)
+        for name in _keyword_names(lib, getter):
             entry = {"name": _printable_name(name, code_style=True), "method": "__dynamic__:" + name,
-                     "spec": spec, "doc": doc or "", "tags": [],
+                     "spec": _dynamic_spec(["*varargs"]), "doc": "", "tags": [],
                      "dynamic": True, "named_support": named_support}
             try:
-                _dynamic_keyword_spec(lib, name)
-            except gorobot_typeconv.DataError as err:
+                arg_getter = _dynamic_method(lib, "get_keyword_arguments")
+                args = _call_dynamic(arg_getter, name) if arg_getter else None
+                if args is None:
+                    args = ["*varargs", "**kwargs"] if named_support else ["*varargs"]
+                else:
+                    args = _to_list_of_strings(arg_getter, args, allow_tuples=True)
+                spec = _dynamic_spec(args, strict=True)
+                if not named_support:
+                    prefix = f"Too few '{runner.__name__}' method parameters to support "
+                    if spec["named_only"]:
+                        raise _DynamicError(prefix + "named-only arguments.")
+                    if spec["kwargs"]:
+                        raise _DynamicError(prefix + "free named arguments.")
+                entry["spec"] = spec
+                _dynamic_keyword_spec(lib, name, args)
+                tag_getter = _dynamic_method(lib, "get_keyword_tags")
+                if tag_getter:
+                    entry["tags"] = _to_list_of_strings(tag_getter, _call_dynamic(tag_getter, name))
+                doc_getter = _dynamic_method(lib, "get_keyword_documentation")
+                if doc_getter:
+                    entry["doc"] = _to_string(doc_getter, _call_dynamic(doc_getter, name) or "")
+            except (_DynamicError, gorobot_typeconv.DataError) as err:
                 entry["error"] = str(err)
-            except Exception:
-                pass
             result.append(entry)
         return result
     for name in dir(lib):
@@ -697,8 +793,10 @@ def _keywords(lib):
     return result
 
 
-def _dynamic_spec(args):
-    """DynamicArgumentParser.parse (errors make the spec accept anything)."""
+def _dynamic_spec(args, strict=False):
+    """DynamicArgumentParser.parse; with strict, invalid specs raise errors."""
+    if strict:
+        _validate_dynamic_spec(args)
     spec = {"positional": [], "defaults": [], "varargs": "", "kwargs": "", "named_only": [], "types": {},
             "positional_only": 0}
     named_only_seen = False
@@ -731,6 +829,45 @@ def _dynamic_spec(args):
 
 
 _NOT_SET = object()
+
+
+def _validate_dynamic_spec(arguments):
+    """ArgumentSpecParser.parse validation for DynamicArgumentParser."""
+    def error(message):
+        raise _DynamicError(f"Invalid argument specification: {message}")
+    var_named = False
+    named_only_seen = positional_only_seen = False
+    defaults = False
+    for arg in arguments:
+        default = _NOT_SET
+        if isinstance(arg, tuple):
+            if not (len(arg) in (1, 2) and isinstance(arg[0], str)
+                    and not (arg[0].startswith("*") and len(arg) == 2)):
+                error(f'Invalid argument "{arg}".')
+            if len(arg) == 2:
+                default = arg[1]
+            arg = arg[0]
+        elif "=" in arg:
+            arg, default = arg.split("=", 1)
+        if var_named:
+            error("Only last argument can be kwargs.")
+        elif arg == "/":
+            if positional_only_seen:
+                error("Too many positional-only separators.")
+            if named_only_seen:
+                error("Positional-only separator must be before named-only arguments.")
+            positional_only_seen = True
+            defaults = False
+        elif default is not _NOT_SET:
+            defaults = True
+        elif arg[:2] == "**":
+            var_named = True
+        elif arg[:1] == "*":
+            if named_only_seen:
+                error("Cannot have multiple varargs.")
+            named_only_seen = True
+        elif defaults and not named_only_seen:
+            error("Non-default argument after default arguments.")
 
 
 class _EvaluationNamespace(dict):
@@ -784,13 +921,14 @@ def _evaluate(expression, store, namespace):
 _DYNAMIC_SPECS = {}
 
 
-def _dynamic_keyword_spec(lib, name):
+def _dynamic_keyword_spec(lib, name, args=None):
     """ArgumentSpec with type information for a dynamic library keyword."""
     key = (lib if inspect.ismodule(lib) else type(lib), name)
     if key in _DYNAMIC_SPECS:
         return _DYNAMIC_SPECS[key]
-    arg_getter = getattr(lib, "get_keyword_arguments", None)
-    args = arg_getter(name) if callable(arg_getter) else None
+    if args is None:
+        arg_getter = _dynamic_method(lib, "get_keyword_arguments")
+        args = _call_dynamic(arg_getter, name) if arg_getter else None
     if args is None:
         args = ["*varargs", "**kwargs"]
     raw = _dynamic_spec(args)
@@ -803,8 +941,8 @@ def _dynamic_keyword_spec(lib, name):
             defaults[n] = d
     spec = gorobot_typeconv.ArgumentSpec(raw["positional"], raw["varargs"] or None, raw["named_only"],
                                          raw["kwargs"] or None, defaults, raw["positional_only"])
-    types_getter = getattr(lib, "get_keyword_types", None)
-    spec.set_types(types_getter(name) if callable(types_getter) else {})
+    types_getter = _dynamic_method(lib, "get_keyword_types")
+    spec.set_types(_call_dynamic(types_getter, name) if types_getter else {})
     _DYNAMIC_SPECS[key] = spec
     return spec
 
@@ -819,7 +957,13 @@ def _keyword_spec(func):
         return _SPECS[key]
     except (KeyError, TypeError):
         pass
-    spec = gorobot_typeconv.ArgumentSpec.from_function(func)
+    try:
+        spec = gorobot_typeconv.ArgumentSpec.from_function(func)
+    except gorobot_typeconv.DataError:
+        raise
+    except Exception:
+        spec = gorobot_typeconv.ArgumentSpec(var_positional="args", var_named="kwargs")
+        spec.types = None
     try:
         _SPECS[key] = spec
     except TypeError:
@@ -977,7 +1121,8 @@ def _error(exc):
         text = message or name
     else:
         text = "%s: %s" % (name, message) if message else name
-    return {"message": text, "continuable": bool(getattr(exc, "ROBOT_CONTINUE_ON_FAILURE", False)),
+    return {"message": text, "plain": bool(getattr(exc, "GOROBOT_PLAIN", False)),
+            "continuable": bool(getattr(exc, "ROBOT_CONTINUE_ON_FAILURE", False)),
             "fatal": bool(getattr(exc, "ROBOT_EXIT_ON_FAILURE", False)), "skip": bool(getattr(exc, "ROBOT_SKIP_EXECUTION", False)),
             "traceback": traceback.format_exc()}
 
@@ -1069,10 +1214,11 @@ def _dispatch(request):
                 args, kwargs = gorobot_typeconv.convert_arguments(
                     spec, args, kwargs, _custom_converters(request["handle"]))
                 # RunKeyword.__call__ passes positional arguments as a tuple.
+                run_keyword = _dynamic_method(lib, "run_keyword")
                 if request.get("named_support"):
-                    value = lib.run_keyword(method_name[len("__dynamic__:"):], tuple(args), kwargs)
+                    value = run_keyword(method_name[len("__dynamic__:"):], tuple(args), kwargs)
                 else:
-                    value = lib.run_keyword(method_name[len("__dynamic__:"):], tuple(args))
+                    value = run_keyword(method_name[len("__dynamic__:"):], tuple(args))
             else:
                 func = getattr(lib, method_name)
                 args, kwargs = _convert(func, args, kwargs, request["handle"])

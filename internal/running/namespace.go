@@ -262,6 +262,9 @@ func (r *Runner) importLibrary(ns *Namespace, name string, args []any, alias str
 		} else {
 			lib, err = r.pythonLibrary(resolved, args)
 			if err != nil {
+				if f, ok := err.(*pybridge.Failure); ok && f.Plain {
+					return dataErrorf("%s", f.Message)
+				}
 				return dataErrorf("Importing library '%s' failed: %v", name, err)
 			}
 			if r.pyLibCache == nil {
