@@ -98,8 +98,8 @@ type Runner struct {
 	// reservedVariables are unresolved Variables section names that
 	// variable files must not override.
 	reservedVariables map[string]bool
-	inTestTeardown   bool
-	python           *pybridge.Provider
+	inTestTeardown    bool
+	python            *pybridge.Provider
 	// extraListeners are listeners loaded from --listener (Python).
 	extraListeners []Listener
 	inListener     bool
