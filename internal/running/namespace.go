@@ -206,8 +206,9 @@ func (r *Runner) importOne(ns *Namespace, res *ResourceFile, imp Import, resolve
 			return err
 		}
 		ns.resources = append(ns.resources, rf)
-		r.setVariableSection(rf.Variables, rf.Source, true)
+		pending := r.resolveVariableSection(rf.Variables, rf.Source, true, false)
 		r.handleImports(ns, rf)
+		r.resolveVariableSection(pending, rf.Source, true, true)
 		return nil
 	case "Variables":
 		path := resolvePath(name, res.Source)
@@ -302,6 +303,12 @@ func (r *Runner) importVariableFile(path, name string, args []any, overwrite boo
 	}
 	for _, nv := range vars {
 		if _, exists := r.scopes.Global.Get(nv.Name); exists && !overwrite {
+			continue
+		}
+		if !overwrite && r.reservedVariables[normName(variableDeclBase(nv.Name))] {
+			continue
+		}
+		if _, exists := r.scopes.Suite().Get(nv.Name); exists && !overwrite {
 			continue
 		}
 		r.scopes.Suite().Set(nv.Name, nv.Value)
@@ -838,6 +845,22 @@ func multipleError(name string, found []*handler, implicit bool) error {
 // Global variables (for example from the command line) always win; resource
 // variables never overwrite existing suite variables.
 func (r *Runner) setVariableSection(vars []syntax.Instruction, source string, isResource bool) {
+	r.resolveVariableSection(vars, source, isResource, true)
+}
+
+// pendingVariables are Variables section entries that could not be resolved
+// before imports: like Robot Framework's delayed variable table values they
+// are resolved after imports (VariableStore.resolve_delayed).
+type pendingVariables struct {
+	vars       []syntax.Instruction
+	source     string
+	isResource bool
+}
+
+// resolveVariableSection resolves entries until no more can be resolved.
+// Unresolved entries are reported when report is set and returned otherwise
+// (their names are reserved so that variable files do not override them).
+func (r *Runner) resolveVariableSection(vars []syntax.Instruction, source string, isResource, report bool) []syntax.Instruction {
 	pending := append([]syntax.Instruction(nil), vars...)
 	for len(pending) > 0 {
 		var failed []syntax.Instruction
@@ -849,6 +872,7 @@ func (r *Runner) setVariableSection(vars []syntax.Instruction, source string, is
 				errs = append(errs, err)
 				continue
 			}
+			delete(r.reservedVariables, normName(name))
 			if _, exists := r.scopes.Global.Get(name); exists {
 				continue
 			}
@@ -858,13 +882,33 @@ func (r *Runner) setVariableSection(vars []syntax.Instruction, source string, is
 			r.scopes.Suite().Set(name, value)
 		}
 		if len(failed) == len(pending) {
+			if !report {
+				for _, v := range failed {
+					if r.reservedVariables == nil {
+						r.reservedVariables = map[string]bool{}
+					}
+					r.reservedVariables[normName(variableDeclBase(v.Name))] = true
+				}
+				return failed
+			}
 			for i, v := range failed {
+				delete(r.reservedVariables, normName(variableDeclBase(v.Name)))
 				r.reportError(fmt.Sprintf("Error in file '%s' on line %d: Setting variable '%s' failed: %v", source, v.Line, v.Name, errs[i]))
 			}
-			return
+			return nil
 		}
 		pending = failed
 	}
+	return nil
+}
+
+func variableDeclBase(decl string) string {
+	name := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(decl), "="))
+	if !variables.IsVariable(name) {
+		return name
+	}
+	base, _ := splitTyped(name[2 : len(name)-1])
+	return base
 }
 
 func (r *Runner) resolveVariableDecl(v syntax.Instruction) (string, any, error) {

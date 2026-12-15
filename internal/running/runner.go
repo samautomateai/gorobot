@@ -95,6 +95,9 @@ type Runner struct {
 	template         string
 	testMessage      *string
 	pyLibCache       map[string]*Library
+	// reservedVariables are unresolved Variables section names that
+	// variable files must not override.
+	reservedVariables map[string]bool
 	inTestTeardown   bool
 	python           *pybridge.Provider
 	// extraListeners are listeners loaded from --listener (Python).
@@ -231,8 +234,9 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure, parentSk
 	r.scopes.StartSuite()
 	r.ns = r.newNamespace(s)
 	r.setSuiteVariables(s, res)
-	r.setVariableSection(s.Resource.Variables, s.Source, false)
+	pending := r.resolveVariableSection(s.Resource.Variables, s.Source, false, false)
 	r.handleImports(r.ns, s.Resource)
+	r.resolveVariableSection(pending, s.Source, false, true)
 	res.Doc = r.res.ReplaceStringIgnoreErrors(s.Doc)
 	resolved := make([][2]string, len(res.Metadata))
 	for i, m := range res.Metadata {
