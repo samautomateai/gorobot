@@ -138,7 +138,7 @@ func TestCutLongMessage(t *testing.T) {
 		t.Fatal("cutting disabled")
 	}
 	MaxErrorLines = old
-	if !reflectEqual(splitLinesPy("a\rb\r\nc\x85d"), []string{"a", "b", "c", "d"}) {
+	if !reflectEqual(splitLinesPy("a\rb\r\nc\u0085d"), []string{"a", "b", "c", "d"}) {
 		t.Fatal("splitlines")
 	}
 }
