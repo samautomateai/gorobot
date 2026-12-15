@@ -37,14 +37,9 @@ func (r *Runner) pythonLibrary(name string, args []any) (*Library, error) {
 	if err := r.ensurePython(); err != nil {
 		return nil, err
 	}
+	// Like Robot Framework, module names are searched from the module search
+	// path (--pythonpath and the current directory), not the suite directory.
 	paths := append([]string{}, r.opts.PythonPath...)
-	if r.suiteModel != nil && r.suiteModel.Source != "" {
-		dir := r.suiteModel.Source
-		if st, err := os.Stat(dir); err == nil && !st.IsDir() {
-			dir = filepath.Dir(dir)
-		}
-		paths = append(paths, dir)
-	}
 	if wd, err := os.Getwd(); err == nil {
 		paths = append(paths, wd)
 	}

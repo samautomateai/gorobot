@@ -189,7 +189,13 @@ func (r *Runner) importOne(ns *Namespace, res *ResourceFile, imp Import, resolve
 		if err != nil {
 			return err
 		}
-		return r.importLibrary(ns, name, args, imp.Alias)
+		alias := imp.Alias
+		if !resolved && alias != "" {
+			if alias, err = r.res.ReplaceString(alias); err != nil {
+				return err
+			}
+		}
+		return r.importLibrary(ns, name, args, alias)
 	case "Resource":
 		path := resolvePath(name, res.Source)
 		key := "resource:" + path
@@ -247,12 +253,14 @@ func (r *Runner) importLibrary(ns *Namespace, name string, args []any, alias str
 	if strings.HasSuffix(strings.ToLower(base), ".py") {
 		base = strings.TrimSuffix(filepath.Base(base), filepath.Ext(base))
 	}
-	if normName(base) == "builtin" {
-		return nil
-	}
 	var lib *Library
 	var err error
-	if f, ok := libraryRegistry[normName(base)]; ok {
+	if normName(base) == "builtin" {
+		if alias == "" {
+			return nil
+		}
+		lib = r.builtin
+	} else if f, ok := libraryRegistry[normName(base)]; ok {
 		lib, err = f(r, args)
 	} else {
 		resolved := resolveLibraryPath(name, ns)
@@ -625,9 +633,13 @@ func (r *Runner) fromLibraries(name string) (*handler, error) {
 		if len(found) > 1 {
 			found = selectBestMatches(found)
 			if len(found) > 1 {
-				found = filterStdlib(found)
+				var warning string
+				found, warning = filterStdlibWarning(found)
 				if len(found) > 1 {
 					return nil, multipleError(name, found, true)
+				}
+				if warning != "" {
+					r.Log("WARN", warning, false)
 				}
 			}
 		}
@@ -815,17 +827,59 @@ func (r *Runner) prioritizeSameFileOrPublic(found []*handler) []*handler {
 // filterStdlib is KeywordStore._filter_stdlib_handler: with exactly two
 // matches, a custom library keyword wins over a standard library one.
 func filterStdlib(found []*handler) []*handler {
+	kept, _ := filterStdlibWarning(found)
+	return kept
+}
+
+// builtinRunKeywords are the BuiltIn keywords registered with
+// run_keyword_variant (RUN_KW_REGISTER).
+var builtinRunKeywords = map[string]bool{}
+
+func init() {
+	for _, n := range []string{"create_dictionary", "get_variable_value", "variable_should_exist", "variable_should_not_exist",
+		"set_local_variable", "set_test_variable", "set_task_variable", "set_suite_variable", "set_global_variable",
+		"run_keyword", "run_keywords", "run_keyword_if", "run_keyword_unless", "run_keyword_and_ignore_error",
+		"run_keyword_and_warn_on_failure", "run_keyword_and_return_status", "run_keyword_and_continue_on_failure",
+		"run_keyword_and_expect_error", "repeat_keyword", "wait_until_keyword_succeeds", "set_variable_if",
+		"run_keyword_if_test_failed", "run_keyword_if_test_passed", "run_keyword_if_timeout_occurred",
+		"run_keyword_if_all_tests_passed", "run_keyword_if_any_tests_failed", "return_from_keyword",
+		"return_from_keyword_if", "run_keyword_and_return", "run_keyword_and_return_if", "pass_execution_if",
+		"log_many", "comment", "import_library", "import_variables", "import_resource"} {
+		builtinRunKeywords[normName(n)] = true
+	}
+}
+
+// filterStdlibWarning is KeywordStore._filter_stdlib_handler: with exactly
+// two matches and one from a standard library, the other one wins. The
+// returned warning is the conflict warning (empty for run keyword variants).
+func filterStdlibWarning(found []*handler) ([]*handler, string) {
 	if len(found) != 2 {
-		return found
+		return found, ""
 	}
 	std := func(h *handler) bool { return h.library.Standard && !strings.EqualFold(h.library.RealName(), "Remote") }
+	var custom, standard *handler
 	switch {
-	case std(found[0]) && !std(found[1]):
-		return found[1:]
-	case std(found[1]) && !std(found[0]):
-		return found[:1]
+	case std(found[0]):
+		standard, custom = found[0], found[1]
+	case std(found[1]):
+		custom, standard = found[0], found[1]
+	default:
+		return found, ""
 	}
-	return found
+	if strings.EqualFold(custom.library.RealName(), "BuiltIn") && builtinRunKeywords[normName(custom.lib.Name)] {
+		return []*handler{custom}, ""
+	}
+	withName := func(l *Library) string {
+		if l.Name != l.RealName() {
+			return fmt.Sprintf(" imported as '%s'", l.Name)
+		}
+		return ""
+	}
+	warning := fmt.Sprintf("Keyword '%s' found both from a custom library '%s'%s and a standard library '%s'%s. "+
+		"The custom keyword is used. To select explicitly, and to get rid of this warning, use either '%s.%s' or '%s.%s'.",
+		standard.lib.Name, custom.library.RealName(), withName(custom.library), standard.library.RealName(), withName(standard.library),
+		custom.library.Name, custom.lib.Name, standard.library.Name, standard.lib.Name)
+	return []*handler{custom}, warning
 }
 
 // multipleError is KeywordStore._raise_multiple_keywords_found.

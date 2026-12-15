@@ -34,6 +34,7 @@ func runSource(t *testing.T, src string, opts Options, extra map[string]string) 
 	}
 	var buf bytes.Buffer
 	opts.Console = &buf
+	opts.PythonPath = append(opts.PythonPath, dir) // module libraries next to the suite
 	r := NewRunner(opts)
 	res := r.Run(s)
 	out := map[string]*TestResult{}

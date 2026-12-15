@@ -20,6 +20,45 @@ func kw(name, spec, doc string, run func(r *Runner, a *Bound) (any, error)) *Lib
 	return &LibKeyword{Name: name, Spec: ParseLibSpec(spec), Doc: doc, Run: run}
 }
 
+// importLibraryKeyword is BuiltIn.Import Library: a run keyword variant
+// (resolve=0) so that AS / WITH NAME coming from variables is not an alias.
+func importLibraryKeyword() *LibKeyword {
+	k := lazy("Import Library", "Imports a library with the given name and optional arguments.", func(r *Runner, raw []string) (any, error) {
+		if len(raw) == 0 {
+			return nil, failf("Keyword 'BuiltIn.Import Library' expected at least 1 argument, got 0.")
+		}
+		rawArgs := raw[1:]
+		rawAlias := ""
+		if n := len(rawArgs); n > 1 {
+			m := strings.Map(func(c rune) rune {
+				if unicode.IsSpace(c) {
+					return ' '
+				}
+				return c
+			}, rawArgs[n-2])
+			if m == "WITH NAME" || m == "AS" {
+				rawAlias, rawArgs = rawArgs[n-1], rawArgs[:n-2]
+			}
+		}
+		name, err := r.res.ReplaceString(raw[0])
+		if err != nil {
+			return nil, err
+		}
+		args, err := r.res.ReplaceList(rawArgs)
+		if err != nil {
+			return nil, err
+		}
+		alias := ""
+		if rawAlias != "" {
+			if alias, err = r.res.ReplaceString(rawAlias); err != nil {
+				return nil, err
+			}
+		}
+		return nil, r.importLibrary(r.ns, name, args, alias)
+	})
+	return k
+}
+
 func lazy(name, doc string, run func(r *Runner, raw []string) (any, error)) *LibKeyword {
 	return &LibKeyword{Name: name, Spec: ParseLibSpec("*args"), Doc: doc, Lazy: true, Run: func(r *Runner, a *Bound) (any, error) {
 		raw := make([]string, len(a.VarArgs))
@@ -1822,15 +1861,7 @@ func newBuiltIn() *Library {
 			from := r.suiteModel.Source
 			return nil, r.importOne(r.ns, &ResourceFile{Source: from}, Import{Kind: "Resource", Name: a.Str("path")}, true)
 		}),
-		kw("Import Library", "name, *args", "Imports a library with the given name and optional arguments.", func(r *Runner, a *Bound) (any, error) {
-			args := a.VarArgs
-			alias := ""
-			if len(args) >= 2 && (pyexpr.Str(args[len(args)-2]) == "AS" || pyexpr.Str(args[len(args)-2]) == "WITH NAME") {
-				alias = pyexpr.Str(args[len(args)-1])
-				args = args[:len(args)-2]
-			}
-			return nil, r.importLibrary(r.ns, a.Str("name"), args, alias)
-		}),
+		importLibraryKeyword(),
 		kw("Import Variables", "path, *args", "Imports a variable file with the given path and optional arguments.", func(r *Runner, a *Bound) (any, error) {
 			return nil, r.importVariableFile(resolvePath(a.Str("path"), r.suiteModel.Source), a.Str("path"), a.VarArgs, true)
 		}),
