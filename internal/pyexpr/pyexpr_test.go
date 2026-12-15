@@ -732,3 +732,55 @@ func TestNormalizedDictPyexpr(t *testing.T) {
 		t.Errorf("get %v", v)
 	}
 }
+
+func TestMoreCoverage(t *testing.T) {
+	cases := map[string]string{
+		"[1, 2].__len__()":                  "2",
+		"(1).__str__(), 'a'.__repr__()":     "('1', \"'a'\")",
+		"{}.fromkeys('ab', 1)":              "{'a': 1, 'b': 1}",
+		"{'a': 1}.copy()":                   "{'a': 1}",
+		"b'a\\\\b\\'\\t\\n\\r\\x00'":        "b\"a\\\\b'\\t\\n\\r\\x00\"",
+		"(5).real":                          "5",
+		"divmod(-7, 2)":                     "(-4, 1)",
+		"getattr([], 'nope', None) is None": "True",
+		"callable(dict), callable('x')":     "(True, False)",
+		"list(map(str, (1, 2)))":            "['1', '2']",
+		"list(filter(None, 'a b'.split()))": "['a', 'b']",
+		"oct(0), bin(0)":                    "('0o0', '0b0')",
+	}
+	for src, want := range cases {
+		v, err := Evaluate(src, nil)
+		if err != nil {
+			t.Errorf("%s: %v", src, err)
+			continue
+		}
+		if got := Repr(v); got != want {
+			t.Errorf("%s = %s, want %s", src, got, want)
+		}
+	}
+	errs := []string{"{}.fromkeys()", "{}.fromkeys(1)", "divmod(1)", "divmod('a', 1)", "pow(1)", "pow('a', 2)", "pow(2, 2, 'x')",
+		"list(map(len, 1))", "list(filter(len, 1))", "list(filter(lambda: 1, [1]))", "list(map(lambda: 1, [1]))", "oct('a')", "hasattr(1)"}
+	for _, src := range errs {
+		if _, err := Evaluate(src, nil); err == nil {
+			t.Errorf("%s should fail", src)
+		}
+	}
+	d := NewDict()
+	inner := NewDict()
+	inner.Set("x", int64(1))
+	d.Set("a", inner)
+	d.Set("l", NewList(NewDict()))
+	dot := ToDotDict(d)
+	if !dot.Dot {
+		t.Fatal("not a DotDict")
+	}
+	if v, _ := dot.Get("a"); !v.(*Dict).Dot {
+		t.Errorf("nested dict is not a DotDict")
+	}
+	if v, _ := dot.Get("l"); !v.(*List).Items[0].(*Dict).Dot {
+		t.Errorf("dict in list is not a DotDict")
+	}
+	if ToDotDict(dot).Len() != 2 {
+		t.Errorf("copy length")
+	}
+}
