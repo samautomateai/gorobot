@@ -46,6 +46,7 @@ type Fixture struct {
 type Test struct {
 	Name     string
 	Doc      string
+	Metadata [][2]string
 	Tags     []string
 	Setup    *Fixture
 	Teardown *Fixture
@@ -400,6 +401,9 @@ func parseFile(path, source, kind string) (*Suite, error) {
 	if err != nil {
 		return nil, dataErrorf("Parsing '%s' failed: %v", path, err)
 	}
+	for _, e := range doc.Errors {
+		suite.Resource.Errors = append(suite.Resource.Errors, fmt.Sprintf("Error in file '%s' on line %d: %s", path, e.Line, e.Message))
+	}
 	applySettings(suite, model.Settings, kind)
 	suite.Resource.Variables = model.Variables
 	for _, def := range model.Keywords {
@@ -411,10 +415,6 @@ func parseFile(path, source, kind string) (*Suite, error) {
 	return suite, nil
 }
 
-func normSetting(name string) string {
-	return strings.ToLower(strings.Join(strings.Fields(name), " "))
-}
-
 func fixture(args []string, line int) *Fixture {
 	if len(args) == 0 || strings.EqualFold(args[0], "NONE") || args[0] == "" {
 		return nil
@@ -423,9 +423,15 @@ func fixture(args []string, line int) *Fixture {
 }
 
 func applySettings(s *Suite, settings []syntax.Instruction, kind string) {
+	checker := newSettingChecker(fileSettingsContext(kind))
 	for _, in := range settings {
 		args := in.Arguments
-		switch normSetting(in.Name) {
+		name, msg := checker.check(in)
+		if msg != "" {
+			s.Resource.Errors = append(s.Resource.Errors, fmt.Sprintf("Error in file '%s' on line %d: %s", s.Source, in.Line, msg))
+			continue
+		}
+		switch strings.ToLower(name) {
 		case "documentation":
 			s.Doc = joinDoc(args, in.RowBreaks)
 			s.Resource.Doc = s.Doc
@@ -460,7 +466,7 @@ func applySettings(s *Suite, settings []syntax.Instruction, kind string) {
 		case "keyword tags":
 			s.KeywordTags = append(s.KeywordTags, args...)
 		case "library", "resource", "variables":
-			imp := Import{Kind: title(normSetting(in.Name)), Line: in.Line}
+			imp := Import{Kind: name, Line: in.Line}
 			if len(args) == 0 {
 				s.Resource.Errors = append(s.Resource.Errors, fmt.Sprintf("Error in file '%s' on line %d: %s setting requires value.", s.Source, in.Line, imp.Kind))
 				continue
@@ -473,27 +479,35 @@ func applySettings(s *Suite, settings []syntax.Instruction, kind string) {
 			}
 			imp.Args = rest
 			s.Resource.Imports = append(s.Resource.Imports, imp)
-		default:
-			s.Resource.Errors = append(s.Resource.Errors, fmt.Sprintf("Error in file '%s' on line %d: Non-existing setting '%s'.", s.Source, in.Line, in.Name))
 		}
 	}
-	_ = kind
 }
 
-func settingName(in syntax.Instruction) string {
-	return normSetting(strings.TrimSuffix(strings.TrimPrefix(in.Name, "["), "]"))
+// settingStep is the ERROR step Robot Framework creates for an invalid
+// setting in a test or keyword body.
+func settingStep(in syntax.Instruction, msg string) Step {
+	return Step{Kind: "ERROR", Name: in.Name, Args: in.Arguments, Line: in.Line, Error: msg}
 }
 
 func buildTest(def syntax.Definition) *Test {
 	t := &Test{Name: def.Name, Line: def.Line}
-	var body []syntax.Node
+	checker := newSettingChecker(testSettings)
 	for _, n := range def.Tree {
 		in := n.Instruction
 		if in.Kind != "setting" {
-			body = append(body, n)
+			t.Body = append(t.Body, convertNode(n))
 			continue
 		}
-		switch settingName(in) {
+		name, msg := checker.check(in)
+		if msg != "" {
+			t.Body = append(t.Body, settingStep(in, msg))
+			continue
+		}
+		switch strings.ToLower(name) {
+		case "metadata":
+			if len(in.Arguments) > 0 {
+				t.Metadata = append(t.Metadata, [2]string{in.Arguments[0], strings.Join(in.Arguments[1:], " ")})
+			}
 		case "documentation":
 			t.Doc = joinDoc(in.Arguments, in.RowBreaks)
 		case "tags":
@@ -514,11 +528,8 @@ func buildTest(def syntax.Definition) *Test {
 			if len(in.Arguments) > 0 {
 				t.Timeout = in.Arguments[0]
 			}
-		default:
-			t.Error = fmt.Sprintf("Non-existing setting '%s'.", strings.Trim(in.Name, "[]"))
 		}
 	}
-	t.Body = convertBody(body)
 	return t
 }
 
@@ -526,14 +537,19 @@ var embeddedRe = regexp.MustCompile(`\$\{([^}:]+)(?::((?:[^{}]|\{[^{}]*\})*))?\}
 
 func buildKeyword(def syntax.Definition, source, owner string) *UserKeyword {
 	k := &UserKeyword{Name: def.Name, Line: def.Line, Source: source, Owner: owner}
-	var body []syntax.Node
+	checker := newSettingChecker(keywordSettings)
 	for _, n := range def.Tree {
 		in := n.Instruction
 		if in.Kind != "setting" {
-			body = append(body, n)
+			k.Body = append(k.Body, convertNode(n))
 			continue
 		}
-		switch settingName(in) {
+		name, msg := checker.check(in)
+		if msg != "" {
+			k.Body = append(k.Body, settingStep(in, msg))
+			continue
+		}
+		switch strings.ToLower(name) {
 		case "documentation":
 			k.Doc = joinDoc(in.Arguments, in.RowBreaks)
 		case "arguments":
@@ -550,11 +566,8 @@ func buildKeyword(def syntax.Definition, source, owner string) *UserKeyword {
 			if len(in.Arguments) > 0 {
 				k.Timeout = in.Arguments[0]
 			}
-		default:
-			k.Error = fmt.Sprintf("Non-existing setting '%s'.", strings.Trim(in.Name, "[]"))
 		}
 	}
-	k.Body = convertBody(body)
 	if embeddedRe.MatchString(k.Name) {
 		k.compileEmbedded()
 	}

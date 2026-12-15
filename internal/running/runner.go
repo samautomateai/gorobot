@@ -373,6 +373,16 @@ func (r *Runner) runTest(t *Test, suite *SuiteResult, parentFailure, parentSkip 
 	if v, err := r.res.ReplaceString(t.Doc); err == nil {
 		res.Doc = v
 	}
+	for _, m := range t.Metadata {
+		name, value := m[0], m[1]
+		if v, err := r.res.ReplaceString(name); err == nil {
+			name = v
+		}
+		if v, err := r.res.ReplaceString(value); err == nil {
+			value = v
+		}
+		res.setMetadata(name, value)
+	}
 	r.setTestVariables(res)
 	for _, l := range r.listeners() {
 		l.StartTest(t, res)
@@ -795,7 +805,7 @@ func (r *Runner) runKeywordStep(st Step) error {
 		return r.finish(res, err)
 	}
 	if h == nil {
-		return r.finish(res, &ExecError{Message: fmt.Sprintf("No keyword with name '%s' found.", st.Name), Syntax: true})
+		return r.finish(res, &ExecError{Message: r.noKeywordMessage(st.Name), Syntax: true})
 	}
 	r.describe(res, h)
 	if err := checkAssign(st.Assign); err != nil {
@@ -1204,7 +1214,7 @@ func (r *Runner) RunKeywordItems(name string, items []argItem) (any, error) {
 		return nil, r.finish(res, err)
 	}
 	if h == nil {
-		return nil, r.finish(res, &ExecError{Message: fmt.Sprintf("No keyword with name '%s' found.", name), Syntax: true})
+		return nil, r.finish(res, &ExecError{Message: r.noKeywordMessage(name), Syntax: true})
 	}
 	r.describe(res, h)
 	r.keywordEvent(res, true)

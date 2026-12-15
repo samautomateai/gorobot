@@ -95,7 +95,7 @@ func (r *Runner) dryKeyword(st Step) error {
 		if strings.Contains(st.Name, "${") {
 			return r.finish(res, nil)
 		}
-		return r.finish(res, &ExecError{Message: fmt.Sprintf("No keyword with name '%s' found.", st.Name), Syntax: true})
+		return r.finish(res, &ExecError{Message: r.noKeywordMessage(st.Name), Syntax: true})
 	}
 	r.describe(res, h)
 	if err := checkAssign(st.Assign); err != nil {

@@ -18,12 +18,34 @@ type Section struct {
 type Document struct {
 	Preamble []Row
 	Sections []Section
+	// Errors are non-fatal problems such as invalid language configuration.
+	Errors []DocError
+}
+
+// DocError is a non-fatal parsing error tied to a line.
+type DocError struct {
+	Line    int
+	Message string
 }
 
 func sectionKind(s string) string {
 	s = strings.TrimSpace(s)
 	if !strings.HasPrefix(s, "***") || !strings.HasSuffix(s, "***") {
 		return ""
+	}
+	switch Active.Header(s) {
+	case "Settings":
+		return "settings"
+	case "Variables":
+		return "variables"
+	case "Test Cases":
+		return "tests"
+	case "Tasks":
+		return "tasks"
+	case "Keywords":
+		return "keywords"
+	case "Comments":
+		return "comments"
 	}
 	switch strings.ToLower(strings.TrimSpace(strings.Trim(s, "*"))) {
 	case "settings", "setting":
@@ -64,6 +86,7 @@ func Parse(source string) (Document, error) {
 		}
 		if len(doc.Sections) == 0 {
 			doc.Preamble = append(doc.Preamble, row)
+			configureLanguage(&doc, row)
 			continue
 		}
 		s := &doc.Sections[len(doc.Sections)-1]
@@ -89,4 +112,23 @@ func Parse(source string) (Document, error) {
 		s.Statements = append(s.Statements, Statement{Rows: []Row{row}})
 	}
 	return doc, nil
+}
+
+// configureLanguage handles "language: X" rows before the first section.
+func configureLanguage(doc *Document, row Row) {
+	if !strings.Contains(row.Cells[0].Text, ":") {
+		return
+	}
+	texts := make([]string, len(row.Cells))
+	for i, c := range row.Cells {
+		texts[i] = c.Text
+	}
+	config, value, _ := strings.Cut(strings.Join(texts, " "), ":")
+	if strings.ToLower(config) != "language" {
+		return
+	}
+	value = strings.TrimSpace(value)
+	if err := Active.Add(value); err != nil {
+		doc.Errors = append(doc.Errors, DocError{Line: row.Line, Message: fmt.Sprintf("Invalid language configuration: Language '%s' not found nor importable as a language module.", value)})
+	}
 }

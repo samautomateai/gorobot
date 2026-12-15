@@ -29,6 +29,8 @@ type Instruction struct {
 	// RowBreaks lists argument indexes that start a new physical row
 	// (continuation lines); documentation joins such rows with newlines.
 	RowBreaks []int `json:"-"`
+	// Orig is the setting name as written, before translation.
+	Orig string `json:"-"`
 }
 
 // statementCellsRows returns cell values and the value indexes where each
@@ -85,9 +87,15 @@ func instruction(cells []string, line int, kind string) (Instruction, error) {
 	}
 	out.Name = cells[0]
 	out.Arguments = cells[1:]
+	if kind == "setting" {
+		out.Orig = out.Name
+		out.Name = Active.Setting(out.Name)
+	}
 	if kind == "call" {
 		if strings.HasPrefix(out.Name, "[") && strings.HasSuffix(out.Name, "]") {
 			out.Kind = "setting"
+			out.Orig = strings.TrimSpace(out.Name[1 : len(out.Name)-1])
+			out.Name = "[" + Active.Setting(out.Orig) + "]"
 		}
 		switch out.Name {
 		case "IF", "ELSE IF", "ELSE", "END", "FOR", "WHILE", "TRY", "EXCEPT", "FINALLY", "RETURN", "BREAK", "CONTINUE", "VAR", "GROUP":

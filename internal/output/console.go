@@ -88,8 +88,8 @@ func (c *Console) EndSuite(s *running.Suite, r *running.SuiteResult) {
 	if c.Mode != "" && c.Mode != "verbose" {
 		if c.depth == 0 && c.Mode == "dotted" {
 			st := r.Stats()
-			fmt.Fprintf(c.Out, "\nRun suite '%s' with %d test%s in %s.\n\n%s\n%d test%s, %d passed, %d failed, %d skipped\n\n",
-				r.Name, st.Total(), plural(st.Total()), fmtElapsed(r.Elapsed), r.Status, st.Total(), plural(st.Total()), st.Pass, st.Fail, st.Skip)
+			fmt.Fprintf(c.Out, "\nRun suite '%s' with %d test%s in %s.\n\n%s\n%s\n\n",
+				r.Name, st.Total(), plural(st.Total()), fmtElapsed(r.Elapsed), r.Status, statsMessage(st, "test"))
 		}
 		return
 	}
@@ -99,7 +99,7 @@ func (c *Console) EndSuite(s *running.Suite, r *running.SuiteResult) {
 	if r.RPA {
 		what = "task"
 	}
-	fmt.Fprintf(c.Out, "%d %s%s, %d passed, %d failed, %d skipped\n", st.Total(), what, plural(st.Total()), st.Pass, st.Fail, st.Skip)
+	fmt.Fprintln(c.Out, statsMessage(st, what))
 	if r.Message != "" {
 		fmt.Fprintln(c.Out, r.Message)
 	}
@@ -143,4 +143,14 @@ func (c *Console) Message(m running.Message) {
 		return
 	}
 	fmt.Fprintf(c.Err, "[ %s ] %s\n", m.Level, m.Text)
+}
+
+// statsMessage mirrors TotalStatistics.message: skipped is shown only when
+// some tests were skipped.
+func statsMessage(st running.Stats, what string) string {
+	msg := fmt.Sprintf("%d %s%s, %d passed, %d failed", st.Total(), what, plural(st.Total()), st.Pass, st.Fail)
+	if st.Skip > 0 {
+		msg += fmt.Sprintf(", %d skipped", st.Skip)
+	}
+	return msg
 }

@@ -168,3 +168,14 @@ func (s *SuiteResult) AllTests() []*TestResult {
 
 // Errors are WARN/ERROR level execution messages.
 type Errors []Message
+
+// setMetadata sets test metadata; names are matched like NormalizedDict keys.
+func (t *TestResult) setMetadata(name, value string) {
+	for i, m := range t.Metadata {
+		if normName(m[0]) == normName(name) {
+			t.Metadata[i][1] = value
+			return
+		}
+	}
+	t.Metadata = append(t.Metadata, [2]string{name, value})
+}

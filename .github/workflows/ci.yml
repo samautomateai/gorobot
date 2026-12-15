@@ -154,7 +154,15 @@ jobs:
             compatibility/execution/variable_files.robot \
             compatibility/execution/probes.robot \
             compatibility/execution/xml.robot \
+            compatibility/execution/localisation.robot \
+            compatibility/execution/settings_validation.robot \
+            compatibility/execution/recommendations.robot \
             compatibility/execution/tree
+      - name: M14 localisation table matches reference Robot Framework
+        if: always()
+        run: |
+          python compatibility/generate_languages.py "$RUNNER_TEMP/languages.json"
+          diff -u internal/syntax/languages.json "$RUNNER_TEMP/languages.json"
       - name: M5 dry-run differential gate
         if: always()
         run: |

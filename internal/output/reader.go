@@ -168,6 +168,9 @@ func readTest(n *xnode, parent *running.SuiteResult) *running.TestResult {
 		t.Timeout = to.attrs["value"]
 	}
 	for _, c := range n.children {
+		if c.name == "meta" {
+			t.Metadata = append(t.Metadata, [2]string{c.attrs["name"], c.text.String()})
+		}
 		if _, ok := resultTags[c.name]; !ok {
 			continue
 		}

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/samautomateai/gorobot/internal/pyexpr"
 	"github.com/samautomateai/gorobot/internal/syntax"
@@ -308,18 +309,29 @@ func FromJSON(v any) any {
 	return v
 }
 
-var bddPrefixes = []string{"given ", "when ", "then ", "and ", "but "}
-
 // findKeyword resolves a keyword name in the namespace.
 func (r *Runner) findKeyword(name string) (*handler, error) {
 	h, err := r.findKeywordExact(name)
 	if h != nil || err != nil {
 		return h, err
 	}
-	low := strings.ToLower(name)
-	for _, p := range bddPrefixes {
-		if strings.HasPrefix(low, p) {
-			return r.findKeywordExact(strings.TrimSpace(name[len(p):]))
+	// Mirrors Namespace._get_bdd_style_runner: try the longest matching
+	// prefix first, then every matching prefix individually.
+	norm := syntax.PyTitle(strings.Join(strings.Fields(name), " "))
+	for _, p := range syntax.Active.BDDPrefixes() {
+		if rest, ok := bddRest(name, p); ok {
+			h, err := r.findKeywordExact(rest)
+			if h != nil || err != nil {
+				return h, err
+			}
+			for _, q := range syntax.Active.BDDPrefixes() {
+				if strings.HasPrefix(norm, q+" ") {
+					if h, err := r.findKeywordExact(norm[len(q)+1:]); h != nil || err != nil {
+						return h, err
+					}
+				}
+			}
+			return nil, nil
 		}
 	}
 	return nil, nil
@@ -602,4 +614,28 @@ func resolveLibraryPath(name string, ns *Namespace) string {
 		return name
 	}
 	return resolvePath(name, ns.suite.Source)
+}
+
+// bddRest matches prefix p (spaces matching any whitespace character)
+// case-insensitively at the start of name, followed by one whitespace.
+func bddRest(name, p string) (string, bool) {
+	nr, pr := []rune(name), []rune(p)
+	if len(nr) <= len(pr) {
+		return "", false
+	}
+	for i, c := range pr {
+		if c == ' ' {
+			if !unicode.IsSpace(nr[i]) {
+				return "", false
+			}
+			continue
+		}
+		if !strings.EqualFold(string(nr[i]), string(c)) {
+			return "", false
+		}
+	}
+	if !unicode.IsSpace(nr[len(pr)]) {
+		return "", false
+	}
+	return string(nr[len(pr)+1:]), true
 }

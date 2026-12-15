@@ -104,10 +104,10 @@ func TestBuiltinLoggingAndFatal(t *testing.T) {
 	got := runSource(t, builtinSuite, Options{}, nil)
 	check(t, got, map[string]outcome{
 		"Log Variants":      {PASS, ""},
-		"Bad Log Level":     {FAIL, "Invalid log level 'bogus'."},
+		"Bad Log Level":     {FAIL, "ValueError: Argument 'level' got value 'bogus' that cannot be converted to 'TRACE', 'DEBUG', 'INFO', 'CONSOLE', 'HTML', 'WARN' or 'ERROR'."},
 		"Bad Formatter":     {FAIL, "Invalid formatter 'bogus'."},
 		"Set Log Level":     {PASS, ""},
-		"Bad Set Log Level": {FAIL, "Invalid log level 'nope'."},
+		"Bad Set Log Level": {FAIL, "ValueError: Argument 'level' got value 'nope' that cannot be converted to 'TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR' or 'NONE'."},
 		"Fatal":             {FAIL, "stop all"},
 		"After Fatal":       {FAIL, "Test execution stopped due to a fatal error."},
 	})

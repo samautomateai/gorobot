@@ -28,7 +28,14 @@ the full list.
   `WHILE`, `IF`/inline `IF`, `TRY`/`EXCEPT`, `VAR`, `GROUP`, `RETURN`, `BREAK`,
   `CONTINUE`, setups/teardowns, templates, timeouts, skip and continue-on-failure.
 - Native libraries: BuiltIn, Collections, String, OperatingSystem, DateTime,
-  Process and Remote.
+  Process, XML and Remote; `gorobot libdoc` for native, Python and resource
+  libraries.
+- Localisation: all 26 Robot Framework languages via `Language:` lines and
+  `--language` (headers, settings, BDD prefixes), with the translation table
+  generated from Robot Framework and checked in CI.
+- Robot Framework's setting validation and "Did you mean" recommendations for
+  settings and keywords (a port of Python's difflib).
+- Parallel suite execution with `--processes`.
 - Python keyword libraries, Python/YAML variable files and Python listeners run
   through a JSON-lines provider bridge (no Robot Framework installation needed).
 - Every change is checked by the `execution-parity` CI job, which runs the
@@ -37,8 +44,8 @@ the full list.
 
 Not yet available: Robot Framework's own log/report HTML format (native
 log/report are GoRobot designs; `rebot` from Robot Framework accepts GoRobot's
-output.xml), the XML/Telnet/Screenshot/Dialogs libraries, JavaScript/TypeScript
-providers, localisation, parallel execution and the execution server. See
+output.xml), the Telnet/Screenshot/Dialogs libraries, JavaScript/TypeScript
+providers, custom language modules and the execution server. See
 `docs/development/native-execution.md` and `engineering/data/progress.json`.
 
 ## Licence

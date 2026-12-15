@@ -563,8 +563,8 @@ func newBuiltIn() *Library {
 				text = pyexpr.Repr(msg)
 			}
 			level := strings.ToUpper(a.Str("level"))
-			if _, ok := levels[level]; !ok && level != "HTML" && level != "CONSOLE" {
-				return nil, failf("Invalid log level '%s'.", a.Str("level"))
+			if _, ok := levels[level]; (!ok || level == "NONE") && level != "HTML" && level != "CONSOLE" {
+				return nil, failf("ValueError: Argument 'level' got value '%s' that cannot be converted to 'TRACE', 'DEBUG', 'INFO', 'CONSOLE', 'HTML', 'WARN' or 'ERROR'.", a.Str("level"))
 			}
 			if level == "CONSOLE" {
 				level = "INFO"
@@ -618,7 +618,7 @@ func newBuiltIn() *Library {
 			lvl := strings.ToUpper(a.Str("level"))
 			n, ok := levels[lvl]
 			if !ok {
-				return nil, failf("Invalid log level '%s'.", a.Str("level"))
+				return nil, failf("ValueError: Argument 'level' got value '%s' that cannot be converted to 'TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR' or 'NONE'.", a.Str("level"))
 			}
 			old := levelName(r.threshold)
 			r.threshold = n
@@ -2079,15 +2079,11 @@ func (r *Runner) setTestMetadata(a *Bound) error {
 		return failf("'Set Test Metadata' keyword cannot be used in suite setup or teardown.")
 	}
 	name, value := a.Str("name"), a.Str("value")
-	for i, m := range r.test.Metadata {
-		if normName(m[0]) == normName(name) {
-			if a.Bool("append") && m[1] != "" {
-				value = m[1] + a.Str("separator") + value
-			}
-			r.test.Metadata[i][1] = value
-			return nil
+	for _, m := range r.test.Metadata {
+		if normName(m[0]) == normName(name) && a.Bool("append") && m[1] != "" {
+			value = m[1] + a.Str("separator") + value
 		}
 	}
-	r.test.Metadata = append(r.test.Metadata, [2]string{name, value})
+	r.test.setMetadata(name, value)
 	return nil
 }

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/samautomateai/gorobot/internal/syntax"
 )
 
 func TestRun(t *testing.T) {
@@ -255,5 +257,25 @@ func TestLibdocCommand(t *testing.T) {
 	os.WriteFile(bad, []byte("*** Test Cases ***\nT\n    No Operation\n"), 0o600)
 	if rc := run([]string{"libdoc", bad, filepath.Join(dir, "b.json")}, &out, &errOut); rc != 252 {
 		t.Fatal("invalid resource accepted")
+	}
+}
+
+func TestLanguageOption(t *testing.T) {
+	dir := t.TempDir()
+	suite := filepath.Join(dir, "de.robot")
+	if err := os.WriteFile(suite, []byte("*** Testfälle ***\nT\n    Angenommen Log    x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	defer func() { _ = syntax.Active.Reset() }()
+	if rc := run([]string{"run", "--language", "de", "-o", "NONE", "-l", "NONE", "-r", "NONE", suite}, &out, &errOut); rc != 0 {
+		t.Fatalf("rc=%d out=%s err=%s", rc, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "1 test, 1 passed, 0 failed") || strings.Contains(out.String(), "skipped") {
+		t.Fatalf("summary: %s", out.String())
+	}
+	errOut.Reset()
+	if rc := run([]string{"run", "--language", "xx", suite}, &out, &errOut); rc != 252 || !strings.Contains(errOut.String(), "Invalid value for option '--language'") {
+		t.Fatalf("rc=%d err=%s", rc, errOut.String())
 	}
 }

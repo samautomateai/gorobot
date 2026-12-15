@@ -165,6 +165,9 @@ func (x *xmlWriter) test(t *running.TestResult) {
 	if t.Doc != "" {
 		x.element("doc", t.Doc)
 	}
+	for _, m := range t.Metadata {
+		x.element("meta", m[1], "name", m[0])
+	}
 	for _, tag := range t.Tags {
 		x.element("tag", tag)
 	}
