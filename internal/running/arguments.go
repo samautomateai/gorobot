@@ -443,6 +443,11 @@ func UserSpec(args []string) (ArgSpec, error) {
 			}
 			continue
 		}
+		if _, typ := splitTyped(m.Base); typ != "" {
+			if _, err := TypeFromVariable('$', typ); err != nil {
+				report(fmt.Sprintf("Invalid argument '%s': %s", arg, err.Error()))
+			}
+		}
 		if hasDef && arg[0] != '$' {
 			kind := "dictionary"
 			if arg[0] == '@' {

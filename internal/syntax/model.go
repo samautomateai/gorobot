@@ -70,7 +70,9 @@ func assignment(s string) bool { return variables.IsAssign(s, true) }
 
 func instruction(cells []string, line int, kind string) (Instruction, error) {
 	out := Instruction{Kind: kind, Line: line}
-	if kind == "call" {
+	// TestCaseSettingLexer looks at the first cell only, before assignments.
+	isSetting := kind == "call" && len(cells) > 0 && strings.HasPrefix(cells[0], "[") && strings.HasSuffix(cells[0], "]")
+	if kind == "call" && !isSetting {
 		for len(cells) > 0 && assignment(cells[0]) {
 			out.Assignments = append(out.Assignments, cells[0])
 			cells = cells[1:]
@@ -86,7 +88,7 @@ func instruction(cells []string, line int, kind string) (Instruction, error) {
 		out.Name = Active.Setting(out.Name)
 	}
 	if kind == "call" {
-		if strings.HasPrefix(out.Name, "[") && strings.HasSuffix(out.Name, "]") {
+		if isSetting {
 			out.Kind = "setting"
 			out.Orig = strings.TrimSpace(out.Name[1 : len(out.Name)-1])
 			out.Name = "[" + Active.Setting(out.Orig) + "]"

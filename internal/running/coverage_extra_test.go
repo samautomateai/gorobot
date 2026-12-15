@@ -26,7 +26,7 @@ func TestTypedConversions(t *testing.T) {
 		{"2", "Literal[1, 2]", int64(2)},
 		{"True", "Literal[True]", true},
 		{"none", "Literal[None]", nil},
-		{"7", "int | str", int64(7)},
+		{"7", "int | str", "7"},
 		{"abc", "int | str", "abc"},
 	} {
 		got, err := convertTyped(c.value, c.typ)
@@ -39,7 +39,7 @@ func TestTypedConversions(t *testing.T) {
 			t.Errorf("%s accepted zzz", typ)
 		}
 	}
-	if _, err := convertLiteral("a_b", []any{"a-b", "ab"}); err == nil {
+	if _, err := convertTyped("a_b", "Literal['a-b', 'ab']"); err == nil {
 		t.Error("ambiguous literal accepted")
 	}
 	if got := typeDisplay("Literal['book', 'bottle']"); got != "'book' or 'bottle'" {
@@ -51,16 +51,16 @@ func TestTypedConversions(t *testing.T) {
 	if got := typeDisplay("int | float | str"); got != "integer, float or string" {
 		t.Error(got)
 	}
-	if _, ok := literalValues("Literal[oops"); ok {
+	if _, err := ParseType("Literal[oops"); err == nil {
 		t.Error("bad literal parsed")
 	}
-	if _, ok := literalValues("Literal[undefined_name]"); ok {
+	if _, err := ParseType("Literal[1 +]"); err == nil {
 		t.Error("unparseable literal parsed")
 	}
 	if n, typ := splitTyped("x: int"); n != "x" || typ != "int" {
 		t.Error(n, typ)
 	}
-	if n, typ := splitTyped("x: not valid!"); n != "x: not valid!" || typ != "" {
+	if n, typ := splitTyped("x: not valid!"); n != "x" || typ != "not valid!" {
 		t.Error(n, typ)
 	}
 	if n, _ := splitTyped(": int"); n != ": int" {

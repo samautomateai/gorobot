@@ -759,13 +759,22 @@ func TestRunnerAPIs(t *testing.T) {
 	if v, _ := ToNumber(true, nil); v != 1 {
 		t.Fatal("bool number")
 	}
-	for _, typ := range []string{"int", "float", "str", "bool", "list", "dict", "other"} {
-		if _, err := convertType("1", typ); err != nil && typ != "list" && typ != "dict" {
-			t.Fatalf("convertType %s: %v", typ, err)
+	for _, c := range [][3]string{{"1", "int", ""}, {"1", "float", ""}, {"x", "str", ""}, {"[1]", "list", ""}, {"{}", "dict", ""}} {
+		if _, _, err := typeConvertCompare(c[0], c[0], "", c[1], false, true); err != nil {
+			t.Errorf("types=%s: %v", c[1], err)
 		}
 	}
-	if v, _ := convertType(pyexpr.NewList(), "list"); v == nil {
-		t.Fatal("convertType list passthrough")
+	if _, _, err := typeConvertCompare("1", "1", "int", "", true, false); err == nil {
+		t.Error("type=int accepted a string first value")
+	}
+	if _, _, err := typeConvertCompare(int64(1), "1", "AUTO", "", true, false); err != nil {
+		t.Error(err)
+	}
+	if _, _, err := typeConvertCompare(1, 1, "int", "int", true, true); err == nil {
+		t.Error("both type and types accepted")
+	}
+	if _, _, err := typeConvertCompare(1, 1, "bad", "", true, false); err == nil {
+		t.Error("bad type accepted")
 	}
 	if !includeValues(true) || includeValues("no values") {
 		t.Fatal("includeValues")

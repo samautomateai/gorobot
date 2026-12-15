@@ -748,9 +748,23 @@ func (r *Runner) resolveVariableDecl(v syntax.Instruction) (string, any, error) 
 	if !variables.IsVariable(name) || name[0] == '%' {
 		return "", nil, dataErrorf("Invalid variable name '%s'.", v.Name)
 	}
-	base := name[2 : len(name)-1]
+	base, typ := splitTyped(name[2 : len(name)-1])
+	var info *TypeInfo
+	if typ != "" {
+		var err error
+		if info, err = TypeFromVariable(name[0], typ); err != nil {
+			return "", nil, dataErrorf("Invalid variable '%s': %s", name, err.Error())
+		}
+	}
 	value, err := r.variableValue(name[0], v.Arguments)
-	return base, value, err
+	if err != nil || info == nil {
+		return base, value, err
+	}
+	converted, cerr := info.Convert(value, nil, "Value")
+	if cerr != nil {
+		return "", nil, dataErrorf("%s", cerr.Error())
+	}
+	return base, converted, nil
 }
 
 // variableValue builds a value for ${}, @{} or &{} declarations (also used by VAR).

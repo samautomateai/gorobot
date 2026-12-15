@@ -979,9 +979,13 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 				return nil, err
 			}
 			if typ := k.emb.Types[i]; typ != "" {
-				converted, err := convertTyped(v, typ)
+				info, err := TypeFromVariable('$', typ)
 				if err != nil {
-					return nil, failf("ValueError: Argument '%s' got value '%s' that cannot be converted to %s.", k.emb.Args[i], pyexpr.Str(v), typeDisplay(typ))
+					return nil, &ExecError{Message: "Invalid embedded argument '${" + k.emb.Args[i] + ": " + typ + "}': " + err.Error(), Syntax: true}
+				}
+				converted, err := convertNamed(info, v, &k.emb.Args[i], "Argument")
+				if err != nil {
+					return nil, err
 				}
 				v = converted
 			}
@@ -996,49 +1000,85 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 	for i, v := range embedVals {
 		r.scopes.SetLocal(k.emb.Args[i], v)
 	}
-	setArg := func(p string, v any) error {
+	// Argument types use TypeInfo.from_variable(handle_list_and_dict=False):
+	// @{args: int} converts each item and &{kwargs: int} each value.
+	typeOf := func(p string) (*TypeInfo, string, error) {
 		name, typ := splitTyped(p)
-		if typ != "" {
-			converted, err := convertTyped(v, typ)
-			if err != nil {
-				return failf("ValueError: Argument '%s' got value '%s' that cannot be converted to %s.", name, pyexpr.Str(v), typeDisplay(typ))
+		if typ == "" {
+			return nil, name, nil
+		}
+		info, err := TypeFromVariable('$', typ)
+		return info, name, err
+	}
+	setArg := func(p string, v any, kind string) error {
+		info, name, err := typeOf(p)
+		if err != nil {
+			return err
+		}
+		if info != nil {
+			if v, err = convertNamed(info, v, &name, kind); err != nil {
+				return err
 			}
-			v = converted
 		}
 		r.scopes.SetLocal(name, v)
 		return nil
 	}
-	for _, p := range spec.Positional {
-		v, ok := b.Values[p]
-		if !ok {
-			dv, err := r.res.ReplaceScalar(spec.Defaults[p].(string))
-			if err != nil {
-				return nil, failf("Resolving argument default values failed: %s", err.Error())
-			}
-			v = dv
+	defaultValue := func(p string) (any, error) {
+		dv, err := r.res.ReplaceScalar(spec.Defaults[p].(string))
+		if err != nil {
+			return nil, failf("Resolving argument default values failed: %s", err.Error())
 		}
-		if err := setArg(p, v); err != nil {
-			return nil, err
-		}
+		return dv, nil
 	}
-	if spec.VarArgs != "" {
-		r.scopes.SetLocal(spec.VarArgs, pyexpr.NewList(b.VarArgs...))
-	}
-	for _, p := range spec.NamedOnly {
-		v, ok := b.Values[p]
-		if !ok {
-			dv, err := r.res.ReplaceScalar(spec.Defaults[p].(string))
+	for _, list := range [][]string{spec.Positional, nil, spec.NamedOnly} {
+		if list == nil && spec.VarArgs != "" {
+			info, name, err := typeOf(spec.VarArgs)
 			if err != nil {
-				return nil, failf("Resolving argument default values failed: %s", err.Error())
+				return nil, err
 			}
-			v = dv
+			items := append([]any{}, b.VarArgs...)
+			if info != nil {
+				for i, it := range items {
+					if items[i], err = convertNamed(info, it, &name, "Argument"); err != nil {
+						return nil, err
+					}
+				}
+			}
+			r.scopes.SetLocal(name, pyexpr.NewList(items...))
 		}
-		if err := setArg(p, v); err != nil {
-			return nil, err
+		for _, p := range list {
+			v, ok := b.Values[p]
+			kind := "Argument"
+			if !ok {
+				dv, err := defaultValue(p)
+				if err != nil {
+					return nil, err
+				}
+				v, kind = dv, "Default value for argument"
+			}
+			if err := setArg(p, v, kind); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if spec.KwArgs != "" {
-		r.scopes.SetLocal(spec.KwArgs, b.KwArgs)
+		info, name, err := typeOf(spec.KwArgs)
+		if err != nil {
+			return nil, err
+		}
+		kw := b.KwArgs
+		if info != nil {
+			kw = pyexpr.NewDict()
+			for _, key := range b.KwArgs.Keys() {
+				val, _ := b.KwArgs.Get(key)
+				keyName := pyexpr.Str(key)
+				if val, err = convertNamed(info, val, &keyName, "Argument"); err != nil {
+					return nil, err
+				}
+				kw.Set(key, val)
+			}
+		}
+		r.scopes.SetLocal(name, kw)
 	}
 	r.kwStack = append(r.kwStack, k)
 	prevTemplate := r.template
@@ -1276,15 +1316,25 @@ func (r *Runner) assignOne(target string, value any) error {
 		r.Log("INFO", fmt.Sprintf("%s = %s", target, pyexpr.Str(value)), false)
 		return nil
 	}
-	name, err := r.res.ReplaceString(m.Base)
+	// The type is split before variables in the name are resolved, so it can
+	// never come from a variable (search_variable(parse_type=True)).
+	rawBase, rawType := splitTyped(m.Base)
+	name, err := r.res.ReplaceString(rawBase)
 	if err != nil {
 		return err
 	}
+	if rawType != "" {
+		name += ": " + rawType
+	}
 	// ReturnValueResolver converts typed values before (extended) assignment.
 	if base, typ := splitTyped(name); typ != "" {
-		converted, cerr := convertVariableTyped(m.Identifier, value, typ)
+		info, terr := TypeFromVariable(m.Identifier, typ)
+		if terr != nil {
+			return failf("%s", terr.Error())
+		}
+		converted, cerr := convertNamed(info, value, nil, "Return value")
 		if cerr != nil {
-			return failf("Setting variable '%s' failed: %s", target, cerr.Error())
+			return cerr
 		}
 		name, value = base, converted
 	}
@@ -1525,16 +1575,21 @@ func (r *Runner) runVar(st Step) error {
 	if err != nil {
 		return r.finish(res, err)
 	}
-	base, err := r.res.ReplaceString(name[2 : len(name)-1])
+	rawBase, rawType := splitTyped(name[2 : len(name)-1])
+	base, err := r.res.ReplaceString(rawBase)
 	if err != nil {
 		return r.finish(res, err)
 	}
-	if b, typ := splitTyped(base); typ != "" {
-		converted, cerr := convertTyped(value, typ)
+	if rawType != "" {
+		info, terr := TypeFromVariable(name[0], rawType)
+		if terr != nil {
+			return r.finish(res, &ExecError{Message: fmt.Sprintf("Invalid variable '%s': %s", name, terr.Error()), Syntax: true})
+		}
+		converted, cerr := info.Convert(value, nil, "Value")
 		if cerr != nil {
 			return r.finish(res, failf("Setting variable '%s' failed: %s", name, cerr.Error()))
 		}
-		base, value = b, converted
+		value = converted
 	}
 	switch scope {
 	case "LOCAL":
@@ -1716,55 +1771,6 @@ func errorText(err error) string {
 		return f.Text()
 	}
 	return err.Error()
-}
-
-// convertVariableTyped applies a variable type: @{x: T} converts items and
-// &{x: K=V} (or &{x: V}) converts keys and values, like
-// TypeInfo.from_variable(handle_list_and_dict=True).
-func convertVariableTyped(identifier byte, value any, typ string) (any, error) {
-	switch identifier {
-	case '@':
-		items, err := listLike(value)
-		if err != nil {
-			return convertTyped(value, typ)
-		}
-		out := make([]any, len(items))
-		for i, it := range items {
-			c, err := convertTyped(it, typ)
-			if err != nil {
-				return nil, err
-			}
-			out[i] = c
-		}
-		return pyexpr.NewList(out...), nil
-	case '&':
-		d, ok := value.(*pyexpr.Dict)
-		if !ok {
-			return convertTyped(value, typ)
-		}
-		keyType, valType, hasKey := strings.Cut(typ, "=")
-		if !hasKey {
-			keyType, valType = "", typ
-		}
-		out := pyexpr.NewDict()
-		for _, k := range d.Keys() {
-			v, _ := d.Get(k)
-			if keyType != "" {
-				ck, err := convertTyped(k, strings.TrimSpace(keyType))
-				if err != nil {
-					return nil, err
-				}
-				k = ck
-			}
-			cv, err := convertTyped(v, strings.TrimSpace(valType))
-			if err != nil {
-				return nil, err
-			}
-			out.Set(k, cv)
-		}
-		return out, nil
-	}
-	return convertTyped(value, typ)
 }
 
 // assignSlice implements ${list}[start:end] = values.

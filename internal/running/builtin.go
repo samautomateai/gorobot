@@ -744,18 +744,17 @@ func newBuiltIn() *Library {
 		}),
 		kw("Should Be Equal", "first, second, msg=None, values=True, ignore_case=False, formatter=str, strip_spaces=False, collapse_spaces=False, type=None, types=None", "Fails if the given objects are unequal.", func(r *Runner, a *Bound) (any, error) {
 			first, second := a.Get("first"), a.Get("second")
-			if t, ok := optString(a.Get("type")); ok {
+			typ, hasType := typeSpecArg(a.Get("type"))
+			types, hasTypes := typeSpecArg(a.Get("types"))
+			hasType, hasTypes = hasType && typ != "", hasTypes && types != ""
+			if hasType || hasTypes {
 				var err error
-				if first, err = convertType(first, t); err != nil {
+				if first, second, err = typeConvertCompare(first, second, typ, types, hasType, hasTypes); err != nil {
 					return nil, err
 				}
-				if second, err = convertType(second, t); err != nil {
-					return nil, err
-				}
-			} else if t, ok := optString(a.Get("types")); ok {
-				var err error
-				if second, err = convertType(second, t); err != nil {
-					return nil, err
+			} else if _, isBytes := first.([]byte); isBytes {
+				if conv, err := newTypeInfo("bytes").Convert(second, nil, "Argument"); err == nil {
+					second = conv
 				}
 			}
 			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
@@ -1897,28 +1896,47 @@ func convertBase(a *Bound, base int) (any, error) {
 	return s, nil
 }
 
-func convertType(v any, t string) (any, error) {
-	switch strings.ToLower(t) {
-	case "int", "integer":
-		return ToInteger(v, nil)
-	case "float", "number":
-		return ToNumber(v, nil)
-	case "str", "string":
-		return pyexpr.Str(v), nil
-	case "bool", "boolean":
-		return toBoolean(v), nil
-	case "list":
-		if s, ok := v.(string); ok {
-			return pyexpr.Evaluate(s, nil)
-		}
-		return v, nil
-	case "dict", "dictionary":
-		if s, ok := v.(string); ok {
-			return pyexpr.Evaluate(s, nil)
-		}
-		return v, nil
+// typeConvertCompare is BuiltIn._type_convert used by Should Be Equal.
+func typeConvertCompare(first, second any, typ, types string, hasType, hasTypes bool) (any, any, error) {
+	if hasType && hasTypes {
+		return nil, nil, failf("TypeError: Cannot use both 'type' and 'types' arguments.")
 	}
-	return v, nil
+	spec := typ
+	if hasTypes {
+		spec = types
+	} else if strings.EqualFold(typ, "AUTO") {
+		spec = autoTypeName(first)
+	}
+	info, err := ParseType(spec)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := info.validateVarType(); err != nil {
+		return nil, nil, failf("TypeError: %s", err.Error())
+	}
+	firstName, secondName := "first", "second"
+	if hasTypes {
+		if first, err = convertNamed(info, first, &firstName, "Argument"); err != nil {
+			return nil, nil, err
+		}
+	} else if !info.noConversionNeeded(first) {
+		return nil, nil, failf("ValueError: Argument 'first' got value %s that does not match type %s.", pyexpr.Repr(first), pyexpr.Repr(typ))
+	}
+	if second, err = convertNamed(info, second, &secondName, "Argument"); err != nil {
+		return nil, nil, err
+	}
+	return first, second, nil
+}
+
+// autoTypeName maps a value to the type used by type=AUTO.
+func autoTypeName(v any) string {
+	switch pyexpr.TypeName(v) {
+	case "NoneType":
+		return "None"
+	case "builtin_function_or_method":
+		return "Any"
+	}
+	return pyexpr.TypeName(v)
 }
 
 func getTime(format, when string) (any, error) {
@@ -2293,4 +2311,15 @@ func optionalInts(a *Bound, names ...string) error {
 		a.Values[n] = i
 	}
 	return nil
+}
+
+// typeSpecArg accepts a type given as a string or as a type object.
+func typeSpecArg(v any) (string, bool) {
+	if t, ok := v.(*pyexpr.Type); ok {
+		if t.Name == "NoneType" {
+			return "None", true
+		}
+		return t.Name, true
+	}
+	return optString(v)
 }

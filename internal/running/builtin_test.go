@@ -569,7 +569,7 @@ func TestBuiltinKeywordsBroad(t *testing.T) {
 	got := runSource(t, builtinSuite3, Options{}, extra)
 	check(t, got, map[string]outcome{
 		"Conversions":                                {PASS, ""},
-		"Bad Bytes Type":                             {FAIL, "Invalid input type 'nope'."},
+		"Bad Bytes Type":                             {FAIL, "ValueError: Argument 'input_type' got value 'nope' that cannot be converted to 'text', 'int', 'hex' or 'bin'."},
 		"Bad Bytes Int":                              {FAIL, "Creating bytes failed"},
 		"Bad Base":                                   {FAIL, "ValueError: Argument 'base' got value 'x' that cannot be converted to integer or None."},
 		"Dictionaries":                               {PASS, ""},

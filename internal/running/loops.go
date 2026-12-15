@@ -44,6 +44,18 @@ func (r *Runner) runFor(st Step, cont bool) error {
 			res.Fill = v
 		}
 	}
+	// Typed loop variables: ${x: int} (TypeInfo.from_variable).
+	types := make([]*TypeInfo, len(vars))
+	for i, v := range vars {
+		name := strings.TrimSpace(strings.TrimSuffix(v, "="))
+		if _, typ := splitTyped(name[2 : len(name)-1]); typ != "" {
+			info, terr := TypeFromVariable('$', typ)
+			if terr != nil {
+				return r.finish(res, &ExecError{Message: fmt.Sprintf("Invalid FOR loop variable '%s': %s", name, terr.Error()), Syntax: true})
+			}
+			types[i] = info
+		}
+	}
 	iterations, err := r.forIterations(flavor, vars, rawValues, opts)
 	if err != nil {
 		return r.finish(res, err)
@@ -59,11 +71,20 @@ func (r *Runner) runFor(st Step, cont bool) error {
 		for i, v := range vars {
 			name := strings.TrimSpace(strings.TrimSuffix(v, "="))
 			it.IterVars = append(it.IterVars, [2]string{name, pyexpr.Str(values[i])})
-			base, rerr := r.res.ReplaceString(name[2 : len(name)-1])
+			rawBase, _ := splitTyped(name[2 : len(name)-1])
+			base, rerr := r.res.ReplaceString(rawBase)
 			if rerr != nil {
 				return r.finish(res, r.finish(it, rerr))
 			}
-			r.scopes.SetLocal(base, values[i])
+			value := values[i]
+			if types[i] != nil {
+				converted, cerr := convertNamed(types[i], value, &name, "FOR loop variable")
+				if cerr != nil {
+					return r.finish(res, r.finish(it, cerr))
+				}
+				value = converted
+			}
+			r.scopes.SetLocal(base, value)
 		}
 		r.stack = append(r.stack, it)
 		err := r.runSteps(st.Body, cont)
