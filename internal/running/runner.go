@@ -849,6 +849,9 @@ func (r *Runner) finish(res *Result, err error) error {
 		res.passMessage = e.Message
 	case KindBreak, KindContinue, KindReturn:
 		res.Status = PASS
+		if len(e.Errors) > 0 {
+			res.Status, res.Message = FAIL, combine(e.Errors).Message
+		}
 	default:
 		res.Status = FAIL
 		res.Message = e.Message
@@ -1309,6 +1312,9 @@ func withEarlierFailures(failures []*ExecError, e *ExecError) *ExecError {
 	case e.Kind == KindReturn:
 		c := combine(failures)
 		return &ExecError{Message: c.Message, Errors: flatErrors(failures), Continuable: c.Continuable, Syntax: c.Syntax, Returned: true, Returns: e.Returns, ListReturn: e.ListReturn}
+	case e.Kind == KindBreak, e.Kind == KindContinue:
+		// BreakLoop/ContinueLoop carry the earlier failures to the loop.
+		return &ExecError{Kind: e.Kind, Errors: append(append([]*ExecError{}, failures...), e.Errors...)}
 	case e.isFlow():
 		return combine(failures)
 	case e.Returned:

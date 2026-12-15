@@ -2,7 +2,9 @@ package running
 
 import (
 	"fmt"
+	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -96,8 +98,10 @@ func (r *Runner) runFor(st Step, cont bool) error {
 		e := asExec(ferr)
 		switch e.Kind {
 		case KindBreak:
+			failures = append(failures, e.Errors...)
 			return r.finish(res, failuresOrNil(failures))
 		case KindContinue:
+			failures = append(failures, e.Errors...)
 			continue
 		}
 		if e.canContinue(r.failureMode(cont)) {
@@ -143,222 +147,216 @@ func forOptions(flavor string, values []string) ([]string, map[string]string) {
 	return values, opts
 }
 
+// forIterations ports ForInRunner and its IN RANGE, IN ZIP and IN
+// ENUMERATE variants: it returns the values assigned to the loop variables
+// on each round.
 func (r *Runner) forIterations(flavor string, vars, raw []string, opts map[string]string) ([][]any, error) {
-	n := len(vars)
-	group := func(values []any) ([][]any, error) {
-		if n > 1 && len(values)%n != 0 {
-			return nil, failf("Number of FOR loop values should be multiple of its variables. Got %d variables but %d value%s.", n, len(values), plural1(len(values)))
-		}
-		var out [][]any
-		for i := 0; i+n <= len(values); i += n {
-			out = append(out, values[i:i+n])
-		}
-		return out, nil
-	}
-	unpack := func(items []any) ([][]any, error) {
-		var out [][]any
-		for _, it := range items {
-			if n == 1 {
-				out = append(out, []any{it})
-				continue
-			}
-			parts, err := listLike(it)
-			if err != nil || len(parts) != n {
-				return nil, failf("Number of FOR loop values should be multiple of its variables. Got %d variables but %d value%s.", n, len(parts), plural1(len(parts)))
-			}
-			out = append(out, parts)
-		}
-		return out, nil
-	}
+	perRound := len(vars)
+	var zipMode string
+	var zipFill any
+	start := int64(0)
 	switch flavor {
-	case "IN":
-		if r.isDictIteration(raw) {
-			pairs, err := r.dictPairs(raw)
-			if err != nil {
-				return nil, err
-			}
-			if n > 2 {
-				return nil, failf("Number of FOR loop variables must be 1 or 2 when iterating over dictionaries, got %d.", n)
-			}
-			return unpack(pairs)
-		}
-		values, err := r.res.ReplaceList(raw)
-		if err != nil {
-			return nil, err
-		}
-		return group(values)
-	case "IN RANGE":
-		values, err := r.res.ReplaceList(raw)
-		if err != nil {
-			return nil, err
-		}
-		if len(values) < 1 || len(values) > 3 {
-			return nil, failf("FOR IN RANGE expected 1-3 values, got %d.", len(values))
-		}
-		nums := make([]any, len(values))
-		allInt := true
-		for i, v := range values {
-			num, err := r.toNumber(v)
-			if err != nil {
-				return nil, failf("Converting FOR IN RANGE value '%s' to number failed: %v", pyexpr.Str(v), err)
-			}
-			nums[i] = num
-			if _, isInt := num.(int64); !isInt {
-				allInt = false
-			}
-		}
-		start, stop, step := any(int64(0)), nums[0], any(int64(1))
-		if len(nums) > 1 {
-			start, stop = nums[0], nums[1]
-		}
-		if len(nums) > 2 {
-			step = nums[2]
-		}
-		var items []any
-		if allInt {
-			s, e, st := start.(int64), stop.(int64), step.(int64)
-			if st == 0 {
-				return nil, failf("FOR IN RANGE step cannot be zero.")
-			}
-			for i := s; (st > 0 && i < e) || (st < 0 && i > e); i += st {
-				items = append(items, i)
-			}
-		} else {
-			f := func(v any) float64 { x, _ := pyexpr.ToFloat(v); return x.(float64) }
-			s, e, st := f(start), f(stop), f(step)
-			if st == 0 {
-				return nil, failf("FOR IN RANGE step cannot be zero.")
-			}
-			for i := 0; ; i++ {
-				v := s + float64(i)*st
-				if st > 0 && v >= e || st < 0 && v <= e {
-					break
-				}
-				items = append(items, v)
-			}
-		}
-		return group(items)
-	case "IN ENUMERATE":
-		start := int64(0)
-		if s, ok := opts["start"]; ok {
-			v, err := r.res.ReplaceScalar(s)
-			if err != nil {
-				return nil, err
-			}
-			iv, err := pyexpr.ToInt(v, 10)
-			if err != nil {
-				return nil, failf("Invalid FOR IN ENUMERATE start value '%s'.", s)
-			}
-			start = iv.(int64)
-		}
-		var base [][]any
-		var err error
-		if r.isDictIteration(raw) {
-			pairs, derr := r.dictPairs(raw)
-			if derr != nil {
-				return nil, derr
-			}
-			for _, p := range pairs {
-				base = append(base, p.(*pyexpr.List).Items)
-			}
-		} else {
-			values, rerr := r.res.ReplaceList(raw)
-			if rerr != nil {
-				return nil, rerr
-			}
-			inner := n - 1
-			if inner < 1 {
-				inner = 1
-			}
-			if len(values)%inner != 0 {
-				return nil, failf("Number of FOR loop values should be multiple of its variables (excluding the index). Got %d variables but %d values.", inner, len(values))
-			}
-			for i := 0; i+inner <= len(values); i += inner {
-				base = append(base, values[i:i+inner])
-			}
-		}
-		_ = err
-		var out [][]any
-		for i, b := range base {
-			idx := start + int64(i)
-			if n == 1 {
-				out = append(out, []any{&pyexpr.List{Items: append([]any{idx}, b...), Tuple: true}})
-				continue
-			}
-			row := append([]any{idx}, b...)
-			if len(row) != n {
-				return nil, failf("Number of FOR loop values should be multiple of its variables (excluding the index). Got %d variables but %d values.", n-1, len(b))
-			}
-			out = append(out, row)
-		}
-		return out, nil
 	case "IN ZIP":
-		values, err := r.res.ReplaceList(raw)
-		if err != nil {
-			return nil, err
-		}
-		mode := "SHORTEST"
-		if m, ok := opts["mode"]; ok {
+		if m, ok := opts["mode"]; ok && m != "" {
 			mv, err := r.res.ReplaceString(m)
 			if err != nil {
-				return nil, err
+				return nil, failf("Invalid FOR IN ZIP mode: %s", errorText(err))
 			}
-			mode = strings.ToUpper(mv)
-			if mode != "SHORTEST" && mode != "STRICT" && mode != "LONGEST" {
-				return nil, failf("Invalid FOR IN ZIP mode '%s'. Valid values are 'STRICT', 'SHORTEST' and 'LONGEST'.", mv)
+			zipMode = strings.ToUpper(mv)
+			if zipMode != "STRICT" && zipMode != "SHORTEST" && zipMode != "LONGEST" {
+				return nil, failf("Invalid FOR IN ZIP mode: Value '%s' is not accepted. Valid values are 'STRICT', 'SHORTEST' and 'LONGEST'.", mv)
 			}
 		}
-		var fill any
-		if f, ok := opts["fill"]; ok {
+		if f, ok := opts["fill"]; ok && f != "" {
 			fv, err := r.res.ReplaceScalar(f)
 			if err != nil {
-				return nil, err
+				return nil, failf("Invalid FOR IN ZIP fill value: %s", errorText(err))
 			}
-			fill = fv
+			zipFill = fv
 		}
-		var lists [][]any
-		minLen, maxLen := -1, 0
-		for i, v := range values {
-			items, err := pyexpr.Iterate(v)
+	case "IN ENUMERATE":
+		if sv, ok := opts["start"]; ok && sv != "" {
+			s, err := r.res.ReplaceString(sv)
 			if err != nil {
-				return nil, failf("FOR IN ZIP items must be list-like, but item %d is %s.", i+1, pyexpr.TypeName(v))
+				return nil, failf("Invalid FOR IN ENUMERATE start value: %s", errorText(err))
 			}
-			lists = append(lists, items)
-			if minLen < 0 || len(items) < minLen {
-				minLen = len(items)
+			n, perr := pyIntString(s)
+			if perr != nil {
+				return nil, failf("Invalid FOR IN ENUMERATE start value: Value must be an integer, got '%s'.", s)
 			}
-			if len(items) > maxLen {
-				maxLen = len(items)
+			start = n
+		}
+	}
+	var rounds [][]any
+	if r.isDictIteration(raw) {
+		switch flavor {
+		case "IN RANGE":
+			return nil, dataErrorf("FOR IN RANGE loops do not support iterating over dictionaries.")
+		case "IN ZIP":
+			return nil, dataErrorf("FOR IN ZIP loops do not support iterating over dictionaries.")
+		}
+		items, err := r.forDictItems(raw)
+		if err != nil {
+			return nil, err
+		}
+		switch flavor {
+		case "IN":
+			if perRound > 2 {
+				return nil, dataErrorf("Number of FOR loop variables must be 1 or 2 when iterating over dictionaries, got %d.", perRound)
 			}
-		}
-		if mode == "STRICT" && minLen != maxLen {
-			return nil, failf("FOR IN ZIP items must have equal lengths in the STRICT mode, but lengths are %s.", lengths(lists))
-		}
-		count := minLen
-		if mode == "LONGEST" {
-			count = maxLen
-		}
-		var tuples []any
-		for i := 0; i < count; i++ {
-			row := make([]any, len(lists))
-			for j, l := range lists {
-				if i < len(l) {
-					row[j] = l[i]
+			rounds = items
+		case "IN ENUMERATE":
+			if perRound > 3 {
+				return nil, dataErrorf("Number of FOR IN ENUMERATE loop variables must be 1-3 when iterating over dictionaries, got %d.", perRound)
+			}
+			for i, kv := range items {
+				idx := start + int64(i)
+				if perRound == 2 {
+					rounds = append(rounds, []any{idx, &pyexpr.List{Items: kv, Tuple: true}})
 				} else {
-					row[j] = fill
+					rounds = append(rounds, append([]any{idx}, kv...))
 				}
 			}
-			tuples = append(tuples, &pyexpr.List{Items: row, Tuple: true})
 		}
-		if n == 1 {
-			return group(tuples)
+	} else {
+		values, err := r.res.ReplaceList(raw)
+		if err != nil {
+			return nil, err
 		}
-		if len(lists) != n {
-			return nil, failf("FOR IN ZIP expects an equal number of variables and iterables. Got %d variable%s and %d iterable%s.", n, plural1(n), len(lists), plural1(len(lists)))
+		switch flavor {
+		case "IN":
+			if rounds, err = chunkRounds(values, perRound, false); err != nil {
+				return nil, err
+			}
+		case "IN RANGE":
+			if len(values) < 1 || len(values) > 3 {
+				return nil, dataErrorf("FOR IN RANGE expected 1-3 values, got %d.", len(values))
+			}
+			nums := make([]any, len(values))
+			for i, v := range values {
+				num, err := r.toNumberWithArithmetic(v)
+				if err != nil {
+					return nil, failf("Converting FOR IN RANGE values failed: %s.", err.Error())
+				}
+				nums[i] = num
+			}
+			items, err := frange(nums)
+			if err != nil {
+				return nil, err
+			}
+			if rounds, err = chunkRounds(items, perRound, false); err != nil {
+				return nil, err
+			}
+		case "IN ZIP":
+			rounds, err = zipRounds(values, perRound, zipMode, zipFill, r)
+			if err != nil {
+				return nil, err
+			}
+		case "IN ENUMERATE":
+			chunks, err := chunkRounds(values, max(perRound-1, 1), true)
+			if err != nil {
+				return nil, err
+			}
+			for i, c := range chunks {
+				rounds = append(rounds, append([]any{start + int64(i)}, c...))
+			}
+		default:
+			return nil, failf("Invalid FOR loop type '%s'.", flavor)
 		}
-		return unpack(tuples)
 	}
-	return nil, failf("Invalid FOR loop type '%s'.", flavor)
+	// _run_one_round: a single variable gets all values of a round as a
+	// tuple; otherwise values are zipped to variables.
+	out := make([][]any, len(rounds))
+	for i, round := range rounds {
+		switch {
+		case perRound == 1 && len(round) != 1:
+			out[i] = []any{&pyexpr.List{Items: round, Tuple: true}}
+		case len(round) > perRound:
+			out[i] = round[:perRound]
+		default:
+			out[i] = round
+		}
+	}
+	return out, nil
+}
+
+// chunkRounds is ForInRunner._map_values_to_rounds.
+func chunkRounds(values []any, perRound int, enumerate bool) ([][]any, error) {
+	if len(values)%perRound != 0 {
+		if enumerate {
+			return nil, failf("Number of FOR IN ENUMERATE loop values should be multiple of its variables (excluding the index). Got %d variables but %d value%s.", perRound, len(values), plural1(len(values)))
+		}
+		return nil, failf("Number of FOR loop values should be multiple of its variables. Got %d variables but %d value%s.", perRound, len(values), plural1(len(values)))
+	}
+	var out [][]any
+	for i := 0; i < len(values); i += perRound {
+		out = append(out, values[i:i+perRound])
+	}
+	return out, nil
+}
+
+// zipRounds is ForInZipRunner._map_values_to_rounds.
+func zipRounds(values []any, perRound int, mode string, fill any, r *Runner) ([][]any, error) {
+	lists := make([][]any, len(values))
+	for i, v := range values {
+		items, ok := listLikeItems(v)
+		if !ok {
+			return nil, failf("FOR IN ZIP items must be list-like, but item %d is %s.", i+1, typeNameRF(v))
+		}
+		lists[i] = items
+	}
+	if len(values)%perRound != 0 {
+		return nil, failf("Number of FOR loop values should be multiple of its variables. Got %d variables but %d value%s.", perRound, len(values), plural1(len(values)))
+	}
+	minLen, maxLen := -1, 0
+	for _, l := range lists {
+		if minLen < 0 || len(l) < minLen {
+			minLen = len(l)
+		}
+		maxLen = max(maxLen, len(l))
+	}
+	if minLen < 0 {
+		minLen = 0
+	}
+	if minLen != maxLen {
+		msg := fmt.Sprintf("FOR IN ZIP items must have equal lengths in the STRICT mode, but lengths are %s.", lengths(lists))
+		switch mode {
+		case "STRICT":
+			return nil, failf("%s", msg)
+		case "":
+			r.Log("WARN", "FOR IN ZIP default mode will be changed from SHORTEST to STRICT in Robot Framework 8.0. Use 'mode=SHORTEST' to keep using the SHORTEST mode. If the mode is not changed, execution will fail like this in the future: "+msg, false)
+		}
+	}
+	count := minLen
+	if mode == "LONGEST" {
+		count = maxLen
+	}
+	rounds := make([][]any, count)
+	for i := range rounds {
+		row := make([]any, len(lists))
+		for j, l := range lists {
+			if i < len(l) {
+				row[j] = l[i]
+			} else {
+				row[j] = fill
+			}
+		}
+		rounds[i] = row
+	}
+	return rounds, nil
+}
+
+// listLikeItems is is_list_like followed by list(value).
+func listLikeItems(v any) ([]any, bool) {
+	switch x := v.(type) {
+	case string, []byte:
+		return nil, false
+	case *pyexpr.List:
+		return x.Items, true
+	case *pyexpr.Dict:
+		return x.Keys(), true
+	}
+	return nil, false
 }
 
 func lengths(lists [][]any) string {
@@ -379,63 +377,181 @@ func plural1(n int) string {
 	return "s"
 }
 
+// isDictIteration is ForInRunner._is_dict_iteration.
 func (r *Runner) isDictIteration(raw []string) bool {
-	if len(raw) == 0 {
-		return false
-	}
-	sawDict := false
+	allNameValue := true
 	for _, a := range raw {
-		if m, ok := variables.Search(a, 0); ok && m.Start == 0 && m.End == len(a) && m.Identifier == '&' && len(m.Items) == 0 {
-			sawDict = true
-			continue
+		if isDictVariable(a) {
+			return true
 		}
-		if _, _, ok := splitNamed(a); ok {
-			continue
+		if _, _, ok := splitFromEquals(a); !ok {
+			allNameValue = false
 		}
-		return false
 	}
-	return sawDict
+	if allNameValue && len(raw) > 0 {
+		name, value, _ := splitFromEquals(raw[0])
+		r.Log("WARN", fmt.Sprintf("FOR loop iteration over values that are all in 'name=value' format like '%s' is deprecated. In the future this syntax will mean iterating over names and values separately like when iterating over '&{dict} variables. Escape at least one of the values like '%s\\=%s' to use normal FOR loop iteration and to disable this warning.", raw[0], name, value), false)
+	}
+	return false
 }
 
-func (r *Runner) dictPairs(raw []string) ([]any, error) {
-	d, err := r.variableValue('&', raw)
+// forDictItems is ForInRunner._resolve_dict_values: key/value pairs.
+func (r *Runner) forDictItems(raw []string) ([][]any, error) {
+	d := pyexpr.NewDict()
+	for _, item := range raw {
+		if isDictVariable(item) {
+			v, err := r.res.ReplaceScalar(item)
+			if err != nil {
+				return nil, err
+			}
+			src := v.(*pyexpr.Dict)
+			for _, k := range src.Keys() {
+				val, _ := src.Get(k)
+				d.Set(k, val)
+			}
+			continue
+		}
+		k, val, ok := splitFromEquals(item)
+		if !ok {
+			return nil, dataErrorf("Invalid FOR loop value '%s'. When iterating over dictionaries, values must be '&{dict}' variables or use 'key=value' syntax.", item)
+		}
+		key, err := r.res.ReplaceScalar(k)
+		if err != nil {
+			return nil, err
+		}
+		value, err := r.res.ReplaceScalar(val)
+		if err != nil {
+			return nil, err
+		}
+		if !hashable(key) {
+			return nil, failf("Invalid dictionary item '%s': TypeError: unhashable type: '%s'", item, pyexpr.TypeName(key))
+		}
+		d.Set(key, value)
+	}
+	var items [][]any
+	for _, k := range d.Keys() {
+		v, _ := d.Get(k)
+		items = append(items, []any{k, v})
+	}
+	return items, nil
+}
+
+// toNumberWithArithmetic is ForInRangeRunner._to_number_with_arithmetic.
+func (r *Runner) toNumberWithArithmetic(v any) (any, error) {
+	switch x := v.(type) {
+	case int64, float64:
+		return v, nil
+	case bool:
+		if x {
+			return int64(1), nil
+		}
+		return int64(0), nil
+	}
+	res, err := pyexpr.Evaluate(pyexpr.Str(v), &pyexpr.Env{})
 	if err != nil {
-		return nil, err
+		msg := err.Error()
+		if strings.HasPrefix(msg, "SyntaxError: ") {
+			msg += " (<string>, line 1)"
+		}
+		return nil, fmt.Errorf("%s", msg)
+	}
+	switch res.(type) {
+	case int64, float64, bool:
+		return res, nil
+	}
+	return nil, failf("TypeError: Expected number, got %s.", typeNameRF(v))
+}
+
+// frange is robot.utils.frange: range() that accepts floats.
+func frange(args []any) ([]any, error) {
+	allInt := true
+	for _, a := range args {
+		if _, ok := a.(float64); ok {
+			allInt = false
+		}
+	}
+	toInt := func(a any) int64 {
+		switch x := a.(type) {
+		case bool:
+			if x {
+				return 1
+			}
+			return 0
+		case int64:
+			return x
+		}
+		return 0
+	}
+	toFloat := func(a any) float64 {
+		if f, ok := a.(float64); ok {
+			return f
+		}
+		return float64(toInt(a))
+	}
+	var start, stop, step any = int64(0), args[0], int64(1)
+	if len(args) >= 2 {
+		start, stop = args[0], args[1]
+	}
+	if len(args) == 3 {
+		step = args[2]
+	}
+	if allInt {
+		s, e, st := toInt(start), toInt(stop), toInt(step)
+		if st == 0 {
+			return nil, failf("ValueError: range() arg 3 must not be zero")
+		}
+		var out []any
+		for i := s; st > 0 && i < e || st < 0 && i > e; i += st {
+			out = append(out, i)
+		}
+		return out, nil
+	}
+	digits := max(floatDigits(start), floatDigits(stop), floatDigits(step))
+	factor := math.Pow(10, float64(digits))
+	s := int64(math.RoundToEven(toFloat(start) * factor))
+	e := int64(math.RoundToEven(toFloat(stop) * factor))
+	st := int64(math.RoundToEven(toFloat(step) * factor))
+	if st == 0 {
+		return nil, failf("ValueError: range() arg 3 must not be zero")
 	}
 	var out []any
-	dict := d.(*pyexpr.Dict)
-	for _, k := range dict.Keys() {
-		v, _ := dict.Get(k)
-		out = append(out, &pyexpr.List{Items: []any{k, v}, Tuple: true})
+	for i := s; st > 0 && i < e || st < 0 && i > e; i += st {
+		out = append(out, float64(i)/factor)
 	}
 	return out, nil
 }
 
-func (r *Runner) toNumber(v any) (any, error) {
-	switch v.(type) {
-	case int64, float64:
-		return v, nil
-	case bool:
-		return pyexpr.ToInt(v, 10)
+// floatDigits is frange._digits applied to repr(number).
+func floatDigits(v any) int { return reprDigits(pyexpr.Repr(v)) }
+
+func reprDigits(number string) int {
+	if mantissa, exp, ok := strings.Cut(number, "e"); ok {
+		e, _ := strconv.Atoi(exp)
+		return max(reprDigits(mantissa)-e, 0)
 	}
-	s := pyexpr.Str(v)
-	if n, err := pyexpr.ToInt(s, 10); err == nil {
-		return n, nil
+	if _, frac, ok := strings.Cut(number, "."); ok {
+		if frac == "0" {
+			return 0
+		}
+		return len(frac)
 	}
-	if f, err := pyexpr.ToFloat(s); err == nil {
-		return f, nil
+	return 0
+}
+
+// pyIntString is int(str) for FOR IN ENUMERATE start values.
+func pyIntString(s string) (int64, error) {
+	clean := strings.TrimSpace(s)
+	if digits, ok := pyUnderscoreDigits(clean); ok {
+		return strconv.ParseInt(digits, 10, 64)
 	}
-	res, err := pyexpr.Evaluate(s, r.res.Env())
-	if err != nil {
-		return nil, err
+	return 0, fmt.Errorf("invalid literal")
+}
+
+func pyUnderscoreDigits(s string) (string, bool) {
+	if strings.HasPrefix(s, "_") || strings.HasSuffix(s, "_") || strings.Contains(s, "__") {
+		return "", false
 	}
-	if _, ok := res.(int64); ok {
-		return res, nil
-	}
-	if _, ok := res.(float64); ok {
-		return res, nil
-	}
-	return nil, fmt.Errorf("not a number")
+	return strings.ReplaceAll(s, "_", ""), true
 }
 
 func (r *Runner) runWhile(st Step, cont bool) error {
@@ -544,9 +660,11 @@ func (r *Runner) runWhile(st Step, cont bool) error {
 		}
 		e := asExec(ferr)
 		if e.Kind == KindBreak {
+			failures = append(failures, e.Errors...)
 			break
 		}
 		if e.Kind == KindContinue {
+			failures = append(failures, e.Errors...)
 			continue
 		}
 		if e.canContinue(r.failureMode(cont)) {

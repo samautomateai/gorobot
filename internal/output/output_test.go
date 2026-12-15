@@ -179,7 +179,7 @@ func TestReadXMLRoundTripAndCombine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if back.Stats() != res.Stats() || len(backErrs) != 1 || back.Name != res.Name {
+	if back.Stats() != res.Stats() || len(backErrs) != len(errs) || back.Name != res.Name {
 		t.Fatalf("round trip mismatch: %+v vs %+v", back.Stats(), res.Stats())
 	}
 	var again bytes.Buffer

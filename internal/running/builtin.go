@@ -1756,24 +1756,24 @@ func newBuiltIn() *Library {
 			return nil, &ExecError{Kind: KindReturn, Returns: a.VarArgs}
 		}),
 		kw("Exit For Loop", "", "Stops executing the enclosing FOR loop.", func(r *Runner, a *Bound) (any, error) {
-			return nil, &ExecError{Kind: KindBreak}
+			return nil, r.loopControl("Exit For Loop", KindBreak)
 		}),
 		kw("Exit For Loop If", "condition", "Stops executing the enclosing FOR loop if the condition is true.", func(r *Runner, a *Bound) (any, error) {
 			ok, err := r.isTrue(a.Get("condition"))
 			if err != nil || !ok {
 				return nil, err
 			}
-			return nil, &ExecError{Kind: KindBreak}
+			return nil, r.loopControl("Exit For Loop", KindBreak)
 		}),
 		kw("Continue For Loop", "", "Skips the current FOR loop iteration and continues from the next.", func(r *Runner, a *Bound) (any, error) {
-			return nil, &ExecError{Kind: KindContinue}
+			return nil, r.loopControl("Continue For Loop", KindContinue)
 		}),
 		kw("Continue For Loop If", "condition", "Skips the current FOR loop iteration if the condition is true.", func(r *Runner, a *Bound) (any, error) {
 			ok, err := r.isTrue(a.Get("condition"))
 			if err != nil || !ok {
 				return nil, err
 			}
-			return nil, &ExecError{Kind: KindContinue}
+			return nil, r.loopControl("Continue For Loop", KindContinue)
 		}),
 		lazy("Run Keyword", "Executes the given keyword with the given arguments.", func(r *Runner, raw []string) (any, error) {
 			return r.runNested(raw, 0)
@@ -2208,6 +2208,22 @@ func (r *Runner) refreshTags() {
 		tags[i] = t
 	}
 	r.scopes.SetTest("TEST TAGS", pyexpr.NewList(tags...))
+}
+
+// loopControl implements Exit/Continue For Loop: they are allowed only when
+// the closest enclosing step that is not a BuiltIn keyword is a loop
+// iteration (ExecutionContext.allow_loop_control).
+func (r *Runner) loopControl(name string, kind int) error {
+	for i := len(r.stack) - 1; i >= 0; i-- {
+		res := r.stack[i]
+		if res.Type == "ITERATION" {
+			return &ExecError{Kind: kind}
+		}
+		if res.Type == "KEYWORD" && res.Owner != "BuiltIn" {
+			break
+		}
+	}
+	return failf("'%s' can only be used inside a loop.", name)
 }
 
 // alterTags is BuiltIn._set_and_remove_tags: "-pattern" tags are removed
