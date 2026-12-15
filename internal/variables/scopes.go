@@ -2,7 +2,6 @@ package variables
 
 import (
 	"fmt"
-	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -76,7 +75,6 @@ func NewScopes() *Scopes {
 	g.Set(":", string(os.PathListSeparator))
 	g.Set("\\n", "\n")
 	g.Set("SPACE", " ")
-	g.Set("EMPTY", "")
 	g.Set("True", true)
 	g.Set("False", false)
 	g.Set("None", nil)
@@ -241,91 +239,69 @@ type Resolver struct {
 	Scopes *Scopes
 }
 
-func numberVariable(base string) (any, bool) {
-	b := strings.ReplaceAll(strings.TrimSpace(base), "_", "")
-	if b == "" {
-		return nil, false
-	}
-	low := strings.ToLower(b)
-	if strings.HasPrefix(low, "0x") || strings.HasPrefix(low, "0o") || strings.HasPrefix(low, "0b") {
-		if v, err := pyexpr.ToInt(b, 0); err == nil {
-			return v, true
-		}
-		return nil, false
-	}
-	if n, err := strconv.ParseInt(b, 10, 64); err == nil {
-		return n, true
-	}
-	if strings.ContainsAny(low, "infa") {
-		return nil, false
-	}
-	if f, err := strconv.ParseFloat(b, 64); err == nil && !math.IsInf(f, 0) {
-		return f, true
-	}
-	return nil, false
-}
-
-// lookup resolves the (already variable-replaced) base name of a match.
+// lookup is VariableFinder.find for the (already variable-replaced) base
+// name of a match: stored, number, empty, inline Python, environment and
+// extended variables are tried in that order.
 func (r *Resolver) lookup(ident byte, base string) (any, error) {
+	name := string(ident) + "{" + base + "}"
 	if ident == '%' {
-		name, def, hasDef := strings.Cut(base, "=")
-		if v, ok := os.LookupEnv(name); ok {
+		envName, def, hasDef := strings.Cut(base, "=")
+		if v, ok := os.LookupEnv(envName); ok {
 			return v, nil
 		}
 		if hasDef {
 			return def, nil
 		}
-		return nil, errf("Environment variable '%%{%s}' not found.", name)
-	}
-	if strings.HasPrefix(base, "{") && strings.HasSuffix(base, "}") && len(base) >= 2 {
-		return pyexpr.Evaluate(strings.TrimSpace(base[1:len(base)-1]), r.Env())
-	}
-	if Normalize(base) == "empty" {
-		switch ident {
-		case '@':
-			return pyexpr.NewList(), nil
-		case '&':
-			return pyexpr.ToDotDict(pyexpr.NewDict()), nil
-		}
+		return nil, notFound(name, envVars(), "Environment variable '"+name+"' not found.")
 	}
 	if v, ok := r.Scopes.Get(base); ok {
 		return v, nil
 	}
-	if v, ok := numberVariable(base); ok && ident == '$' {
+	if ident == '$' {
+		if v, ok := findNumber(base); ok {
+			return v, nil
+		}
+	}
+	if strings.EqualFold(strings.ReplaceAll(strings.Join(strings.Fields(base), ""), "_", ""), "empty") {
+		switch ident {
+		case '$':
+			return "", nil
+		case '@':
+			return &pyexpr.List{Tuple: true}, nil
+		case '&':
+			return pyexpr.NewDict(), nil
+		}
+	}
+	if strings.HasPrefix(base, "{") && strings.HasSuffix(base, "}") && len(base) >= 2 {
+		v, err := EvaluateExpression(strings.TrimSpace(base[1:len(base)-1]), r.Env(), r.Scopes.Visible)
+		if err != nil {
+			return nil, errf("Resolving variable '%s' failed: %s", name, err.Error())
+		}
 		return v, nil
 	}
-	if v, ok, err := r.extended(base); ok || err != nil {
-		return v, err
+	if baseName, ext, ok := splitExtended(base); ok {
+		v, err := r.lookup('$', baseName)
+		if err != nil {
+			return nil, errf("Resolving variable '%s' failed: %s", name, err.Error())
+		}
+		env := &pyexpr.Env{Names: map[string]any{"_BASE_VAR_": v}}
+		res, err := pyexpr.Evaluate("_BASE_VAR_"+ext, env)
+		if err != nil {
+			return nil, errf("Resolving variable '%s' failed: %s", name, extendedError(err))
+		}
+		return res, nil
 	}
-	return nil, errf("Variable '%c{%s}' not found.", ident, base)
+	return nil, notFound(name, r.Scopes.Visible(), "")
 }
 
-// extended implements extended variable syntax like ${obj.attr} or ${x * 2}.
-func (r *Resolver) extended(base string) (any, bool, error) {
-	for i := len(base) - 1; i > 0; i-- {
-		c := base[i]
-		if c == ' ' || c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80 {
-			continue
-		}
-		name := strings.TrimSpace(base[:i])
-		v, ok := r.Scopes.Get(name)
-		if !ok {
-			if num, isNum := numberVariable(name); isNum {
-				v, ok = num, true
-			}
-		}
-		if !ok {
-			continue
-		}
-		env := r.Env()
-		env.Names = map[string]any{"RF_EXTENDED_BASE": v}
-		res, err := pyexpr.Evaluate("RF_EXTENDED_BASE"+base[i:], env)
-		if err != nil {
-			return nil, false, errf("Resolving variable '${%s}' failed: %v", base, err)
-		}
-		return res, true, nil
+// extendedError formats an evaluation error like get_error_message():
+// syntax errors carry the "(<string>, line 1)" location of eval().
+func extendedError(err error) string {
+	msg := err.Error()
+	if strings.HasPrefix(msg, "SyntaxError: ") && !strings.HasSuffix(msg, "(<string>, line 1)") {
+		msg += " (<string>, line 1)"
 	}
-	return nil, false, nil
+	return msg
 }
 
 // Env returns an expression environment exposing variables via $name.

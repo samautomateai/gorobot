@@ -1518,22 +1518,13 @@ func (r *Runner) EvaluateCondition(cond string) (bool, error) {
 	return pyexpr.Truthy(val), nil
 }
 
-var bareName = regexp.MustCompile(`name '([^'$]+)' is not defined`)
-
 // Evaluate evaluates a Python expression with Robot variables available as $name.
 func (r *Runner) Evaluate(expr string, names map[string]any) (any, error) {
-	if strings.TrimSpace(expr) == "" {
-		return nil, failf("Evaluating expression '%s' failed: ValueError: Expression cannot be empty.", expr)
-	}
 	env := r.res.Env()
 	env.Names = names
-	v, err := pyexpr.Evaluate(expr, env)
+	v, err := variables.EvaluateExpression(expr, env, r.scopes.Visible)
 	if err != nil {
-		msg := err.Error()
-		if pe, ok := err.(*pyexpr.Error); ok && pe.Type == "NameError" {
-			msg = bareName.ReplaceAllString(msg, "name '$1' is not defined nor importable as module")
-		}
-		return nil, failf("Evaluating expression '%s' failed: %s", expr, msg)
+		return nil, failf("%s", err.Error())
 	}
 	return v, nil
 }

@@ -64,3 +64,24 @@ func TestBytesContains(t *testing.T) {
 		t.Error("expected type error")
 	}
 }
+
+func TestVariableNotFoundError(t *testing.T) {
+	_, err := Evaluate("$nope", &Env{})
+	if e, ok := err.(*VariableNotFound); !ok || e.Name != "nope" || e.Error() != "Variable '$nope' not found." {
+		t.Fatalf("got %#v", err)
+	}
+}
+
+func TestConcatenateErrors(t *testing.T) {
+	for src, want := range map[string]string{
+		"'a' + 1":    `TypeError: can only concatenate str (not "int") to str`,
+		"[1] + 1":    `TypeError: can only concatenate list (not "int") to list`,
+		"(1,) + 1":   `TypeError: can only concatenate tuple (not "int") to tuple`,
+		"[1] + (1,)": `TypeError: can only concatenate list (not "tuple") to list`,
+		"1 + 'a'":    `TypeError: unsupported operand type(s) for +: 'int' and 'str'`,
+	} {
+		if _, err := Evaluate(src, &Env{}); err == nil || err.Error() != want {
+			t.Errorf("%s: got %v, want %s", src, err, want)
+		}
+	}
+}

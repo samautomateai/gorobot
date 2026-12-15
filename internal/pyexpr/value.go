@@ -447,6 +447,13 @@ func SortValues(items []any) error {
 }
 
 // Error is a Python-style exception raised during evaluation.
+// VariableNotFound reports a $name variable that does not exist; callers
+// turn it into Robot Framework's "Variable '$name' not found." error.
+type VariableNotFound struct{ Name string }
+
+func (e *VariableNotFound) Error() string { return "Variable '$" + e.Name + "' not found." }
+
+// Error is a Python exception raised during evaluation.
 type Error struct {
 	Type    string
 	Message string

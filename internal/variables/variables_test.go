@@ -234,14 +234,15 @@ func TestSyntaxHelpers(t *testing.T) {
 	if Normalize("My_Var Name") != "myvarname" {
 		t.Fatal("normalize")
 	}
-	if _, ok := numberVariable(""); ok {
-		t.Fatal("empty number")
+	for _, bad := range []string{"", "0xZZ", "1__0", "_1", "ff", "0x", "1e", "inff"} {
+		if _, ok := findNumber(bad); ok {
+			t.Fatalf("%q is not a number variable", bad)
+		}
 	}
-	if _, ok := numberVariable("0xZZ"); ok {
-		t.Fatal("bad hex")
-	}
-	if _, ok := numberVariable("inf"); ok {
-		t.Fatal("inf is not a number variable")
+	for in, want := range map[string]string{" - 2 ": "-2", "0 X A": "10", "1_000": "1000", "0b1_0": "2", "1e3": "1000.0", "inf": "inf", "-INF": "-inf", ".5": "0.5", "1_000.5": "1000.5", "Infinity": "inf"} {
+		if v, ok := findNumber(in); !ok || pyexpr.Repr(v) != want {
+			t.Errorf("findNumber(%q) = %v %v, want %s", in, v, ok, want)
+		}
 	}
 	if (&Error{Message: "m"}).Error() != "m" {
 		t.Fatal("error")

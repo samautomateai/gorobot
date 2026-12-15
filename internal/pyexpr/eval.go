@@ -96,7 +96,7 @@ func (s *scope) eval(n node) (any, error) {
 				return v, nil
 			}
 		}
-		return nil, errorf("NameError", "name '$%s' is not defined", x.name)
+		return nil, &VariableNotFound{Name: x.name}
 	case *fstrNode:
 		var b strings.Builder
 		for _, part := range x.parts {
@@ -514,6 +514,14 @@ func BinaryOp(op string, l, r any) (any, error) {
 			switch r.(type) {
 			case string, *List:
 				return BinaryOp(op, r, l)
+			}
+		}
+	}
+	if op == "+" {
+		switch l.(type) {
+		case string, *List:
+			if lt, rt := TypeName(l), TypeName(r); lt == "str" || lt == "list" || lt == "tuple" {
+				return nil, errorf("TypeError", "can only concatenate %s (not \"%s\") to %s", lt, rt, lt)
 			}
 		}
 	}

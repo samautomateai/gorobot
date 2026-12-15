@@ -357,7 +357,7 @@ func TestEvaluateErrors(t *testing.T) {
 		"1e":                             "SyntaxError",
 		"[1, 2":                          "SyntaxError",
 		"undefined":                      "NameError",
-		"$nope":                          "NameError",
+		"$nope":                          "",
 		"1 / 0":                          "ZeroDivisionError",
 		"1 // 0":                         "ZeroDivisionError",
 		"1 % 0":                          "ZeroDivisionError",
