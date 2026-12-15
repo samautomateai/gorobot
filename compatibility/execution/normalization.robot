@@ -77,3 +77,20 @@ Multiline Diff Keeps Line Endings
     ...    +'B\\n'
     ...    ${SPACE}'c'
     Should Be Equal    a\r\nb\nc    a\r\nB\nc    formatter=repr
+
+Unclosed Variables
+    [Documentation]    FAIL Several failures occurred:
+    ...
+    ...    1) Variable '${foo y' was not closed properly.
+    ...
+    ...    2) Variable item '${list}[0' was not closed properly.
+    ...
+    ...    3) Variable '${x${y}' was not closed properly.
+    ...
+    ...    4) Variable '%{HOME' was not closed properly.
+    ${list} =    Create List    a
+    Log    \${foo
+    Run Keyword And Continue On Failure    Log    x ${foo y
+    Run Keyword And Continue On Failure    Log    ${list}[0
+    Run Keyword And Continue On Failure    Log    ${x${y}
+    Run Keyword And Continue On Failure    Log    %{HOME

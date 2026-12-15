@@ -75,8 +75,6 @@ func TestReplaceScalar(t *testing.T) {
 		"${list}[0] and ${num}":        "'a and 7'",
 		"@{list}[0]":                   "'a'",
 		"plain":                        "'plain'",
-		"${unclosed":                   "'${unclosed'",
-		"${list}[0":                    "\"['a', 'b', 'c'][0\"",
 		"\\[x]":                        "'[x]'",
 	}
 	r := newResolver()
@@ -110,6 +108,9 @@ func TestReplaceErrors(t *testing.T) {
 		"${{ 1 / 0 }}":         "ZeroDivisionError",
 		"${${missing}}":        "Variable '${missing}' not found.",
 		"${list}[${missing}]":  "Variable '${missing}' not found.",
+		"${list}[0":            "Variable item '${list}[0' was not closed properly.",
+		"x ${foo":              "Variable '${foo' was not closed properly.",
+		"${str} ${b":           "Variable '${b' was not closed properly.",
 	}
 	r := newResolver()
 	for in, want := range cases {

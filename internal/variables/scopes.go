@@ -225,6 +225,15 @@ type Error struct{ Message string }
 
 func (e *Error) Error() string { return e.Message }
 
+// searchErr is SearchStrict with unclosed variables reported as *Error.
+func searchErr(s string, pos int) (Match, bool, error) {
+	m, ok, err := SearchStrict(s, pos)
+	if err != nil {
+		return m, false, &Error{Message: err.Error()}
+	}
+	return m, ok, nil
+}
+
 func errf(format string, args ...any) error { return &Error{Message: fmt.Sprintf(format, args...)} }
 
 // Resolver replaces variables using scopes.
@@ -427,7 +436,10 @@ func kind(v any) string {
 // ReplaceScalar returns the object value when s is a single variable,
 // otherwise the string with all variables replaced and escapes removed.
 func (r *Resolver) ReplaceScalar(s string) (any, error) {
-	m, ok := Search(s, 0)
+	m, ok, err := searchErr(s, 0)
+	if err != nil {
+		return nil, err
+	}
 	if ok && m.Start == 0 && m.End == len(s) {
 		return r.Resolve(m)
 	}
@@ -438,13 +450,19 @@ func (r *Resolver) ReplaceScalar(s string) (any, error) {
 // variable: when every part is bytes the result is bytes, otherwise parts are
 // joined with safe_str.
 func (r *Resolver) replaceParts(s string) (any, error) {
-	if _, ok := Search(s, 0); !ok {
+	if _, ok, err := searchErr(s, 0); err != nil || !ok {
+		if err != nil {
+			return nil, err
+		}
 		return Unescape(s), nil
 	}
 	var parts []any
 	pos := 0
 	for {
-		m, ok := Search(s, pos)
+		m, ok, err := searchErr(s, pos)
+		if err != nil {
+			return nil, err
+		}
 		if !ok {
 			if pos < len(s) {
 				parts = append(parts, Unescape(s[pos:]))
@@ -550,7 +568,10 @@ func (r *Resolver) replaceBase(s string) (string, error) {
 	var b strings.Builder
 	pos := 0
 	for {
-		m, ok := Search(s, pos)
+		m, ok, err := searchErr(s, pos)
+		if err != nil {
+			return "", err
+		}
 		if !ok {
 			b.WriteString(UnescapeVariableSyntax(s[pos:]))
 			return b.String(), nil

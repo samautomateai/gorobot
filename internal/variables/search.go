@@ -35,69 +35,83 @@ func escaped(s string, i int) bool {
 }
 
 // Search returns the first variable match at or after start, or ok=false.
+// Like search_variable(..., ignore_errors=True), an unclosed variable ends
+// the search without a match.
 func Search(s string, start int) (Match, bool) {
-	for i := start; i+1 < len(s); i++ {
+	m, ok, _ := SearchStrict(s, start)
+	return m, ok
+}
+
+// UnclosedError is the VariableError raised for unclosed variable syntax.
+type UnclosedError struct {
+	Incomplete string
+	Item       bool
+}
+
+func (e *UnclosedError) Error() string {
+	if e.Item {
+		return "Variable item '" + e.Incomplete + "' was not closed properly."
+	}
+	return "Variable '" + e.Incomplete + "' was not closed properly."
+}
+
+// SearchStrict is robot.variables.search._search_variable: it returns an
+// *UnclosedError when the first variable found is not closed properly.
+func SearchStrict(s string, start int) (Match, bool, error) {
+	vs := findVariableStart(s, start)
+	if vs < 0 {
+		return Match{}, false, nil
+	}
+	m := Match{Identifier: s[vs], Start: vs}
+	left, right := byte('{'), byte('}')
+	open := 1
+	esc := false
+	itemStart := vs
+	for i := vs + 2; i < len(s); i++ {
 		c := s[i]
-		if (c != '$' && c != '@' && c != '&' && c != '%') || s[i+1] != '{' || escaped(s, i) {
-			continue
-		}
-		end := matchBrace(s, i+1)
-		if end < 0 {
-			continue
-		}
-		m := Match{Identifier: c, Base: s[i+2 : end], Start: i}
-		pos := end + 1
-		if c != '%' {
-			for pos < len(s) && s[pos] == '[' {
-				close := matchBracket(s, pos)
-				if close < 0 {
-					break
+		switch {
+		case c == right && !esc:
+			open--
+			if open != 0 {
+				continue
+			}
+			var next byte
+			if i+1 < len(s) {
+				next = s[i+1]
+			}
+			if left == '{' {
+				m.Base = s[vs+2 : i]
+				if next != '[' || (m.Identifier != '$' && m.Identifier != '@' && m.Identifier != '&') {
+					m.End = i + 1
+					return m, true, nil
 				}
-				m.Items = append(m.Items, s[pos+1:close])
-				pos = close + 1
-			}
-		}
-		m.End = pos
-		return m, true
-	}
-	return Match{}, false
-}
-
-func matchBrace(s string, open int) int {
-	depth := 0
-	for i := open; i < len(s); i++ {
-		switch s[i] {
-		case '{':
-			if !escaped(s, i) {
-				depth++
-			}
-		case '}':
-			if !escaped(s, i) {
-				depth--
-				if depth == 0 {
-					return i
+				left, right = '[', ']'
+			} else {
+				m.Items = append(m.Items, s[itemStart+1:i])
+				if next != '[' {
+					m.End = i + 1
+					return m, true, nil
 				}
 			}
+			// The '[' opening the next item is consumed here.
+			i++
+			itemStart = i
+			open = 1
+			esc = false
+		case c == left && !esc:
+			open++
+		default:
+			esc = c == '\\' && !esc
 		}
 	}
-	return -1
+	return Match{}, false, &UnclosedError{Incomplete: s[vs:], Item: left == '['}
 }
 
-func matchBracket(s string, open int) int {
-	depth := 0
-	for i := open; i < len(s); i++ {
-		switch s[i] {
-		case '[':
-			if !escaped(s, i) {
-				depth++
-			}
-		case ']':
-			if !escaped(s, i) {
-				depth--
-				if depth == 0 {
-					return i
-				}
-			}
+func findVariableStart(s string, from int) int {
+	for i := from; i+1 < len(s); i++ {
+		c := s[i]
+		if (c == '$' || c == '@' || c == '&' || c == '%') && s[i+1] == '{' && !escaped(s, i) {
+			return i
 		}
 	}
 	return -1
