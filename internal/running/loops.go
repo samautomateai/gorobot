@@ -581,110 +581,209 @@ func (r *Runner) runWhile(st Step, cont bool) error {
 	if len(st.Body) == 0 {
 		return r.finish(res, &ExecError{Message: "WHILE loop cannot be empty.", Syntax: true})
 	}
-	maxIter := int64(10000)
-	var maxTime time.Duration
-	if limitStr != "" {
-		lv, err := r.res.ReplaceString(limitStr)
-		if err != nil {
-			return r.finish(res, err)
-		}
-		switch {
-		case strings.EqualFold(lv, "NONE"):
-			maxIter = -1
-		default:
-			t := strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(lv), "times"), "x"))
-			if n, err := pyexpr.ToInt(t, 10); err == nil {
-				if n.(int64) <= 0 {
-					return r.finish(res, &ExecError{Message: fmt.Sprintf("Invalid WHILE loop limit: Iteration count must be a positive integer, got '%s'.", lv), Syntax: true})
-				}
-				maxIter = n.(int64)
-			} else if d, err := ParseTime(lv); err == nil {
-				maxTime, maxIter = d, -1
-			} else {
-				return r.finish(res, &ExecError{Message: fmt.Sprintf("Invalid WHILE loop limit: Invalid time string '%s'.", lv), Syntax: true})
-			}
-		}
-	}
-	if onLimit != "" {
-		ov, err := r.res.ReplaceString(onLimit)
-		if err != nil {
-			return r.finish(res, err)
-		}
-		onLimit = strings.ToUpper(ov)
-		if onLimit != "PASS" && onLimit != "FAIL" {
-			return r.finish(res, &ExecError{Message: fmt.Sprintf("Invalid WHILE loop 'on_limit' value '%s'. Valid values are 'PASS' and 'FAIL'.", ov), Syntax: true})
-		}
+	if r.templatedBody(st.Body) {
+		return r.finish(res, &ExecError{Message: "WHILE does not support templates.", Syntax: true})
 	}
 	r.stack = append(r.stack, res)
 	defer func() { r.stack = r.stack[:len(r.stack)-1] }()
-	start := time.Now()
+	notRun := func(err error) error {
+		it := r.startResult(&Result{Type: "ITERATION"})
+		r.markNotRun(it, st.Body)
+		it.Status = NOTRUN
+		return r.finish(res, err)
+	}
+	run, err := r.whileShouldRun(cond)
+	if err != nil {
+		return notRun(err)
+	}
+	if !run {
+		return notRun(nil)
+	}
+	limit, err := r.whileLimit(limitStr, onLimit, onLimitMsg)
+	if err != nil {
+		return notRun(err)
+	}
 	var failures []*ExecError
-	count := int64(0)
 	for {
 		if err := r.checkTimeout(); err != nil {
-			return r.finish(res, err)
+			return r.finish(res, withEarlierFailures(failures, asExec(err)))
 		}
-		ok := true
-		if cond != "" {
-			v, err := r.EvaluateCondition(cond)
-			if err != nil {
-				return r.finish(res, &ExecError{Message: "Invalid WHILE loop condition: " + err.Error(), Syntax: asExec(err).Syntax})
+		if msg, exceeded := limit.enter(); exceeded {
+			if limit.onLimit == "PASS" {
+				r.Log("INFO", msg, false)
+			} else {
+				failures = append(failures, &ExecError{Message: msg})
 			}
-			ok = v
-		}
-		if !ok {
 			break
 		}
-		if maxIter >= 0 && count >= maxIter || maxTime > 0 && time.Since(start) > maxTime {
-			if onLimit == "PASS" {
-				return r.finish(res, failuresOrNil(failures))
-			}
-			msg := ""
-			if onLimitMsg != "" {
-				msg, _ = r.res.ReplaceString(onLimitMsg)
-			} else if maxTime > 0 {
-				msg = fmt.Sprintf("WHILE loop was aborted because it did not finish within the limit of %s. Use the 'limit' argument to increase or remove the limit if needed.", SecsToTimestr(maxTime))
-			} else {
-				msg = fmt.Sprintf("WHILE loop was aborted because it did not finish within the limit of %d iterations. Use the 'limit' argument to increase or remove the limit if needed.", maxIter)
-			}
-			return r.finish(res, failuresOrNil(append(failures, &ExecError{Message: msg})))
-		}
-		count++
 		it := r.startResult(&Result{Type: "ITERATION"})
 		r.stack = append(r.stack, it)
 		err := r.runSteps(st.Body, cont)
 		r.stack = r.stack[:len(r.stack)-1]
-		ferr := r.finish(it, err)
-		if ferr == nil {
-			continue
+		if ferr := r.finish(it, err); ferr != nil {
+			e := asExec(ferr)
+			if e.Kind == KindBreak {
+				failures = append(failures, e.Errors...)
+				break
+			}
+			if e.Kind == KindContinue {
+				failures = append(failures, e.Errors...)
+			} else if e.canContinue(r.failureMode(cont)) {
+				failures = append(failures, e)
+			} else {
+				return r.finish(res, withEarlierFailures(failures, e))
+			}
 		}
-		e := asExec(ferr)
-		if e.Kind == KindBreak {
-			failures = append(failures, e.Errors...)
+		run, err := r.whileShouldRun(cond)
+		if err != nil {
+			return r.finish(res, err)
+		}
+		if !run {
 			break
 		}
-		if e.Kind == KindContinue {
-			failures = append(failures, e.Errors...)
-			continue
-		}
-		if e.canContinue(r.failureMode(cont)) {
-			failures = append(failures, e)
-			continue
-		}
-		return r.finish(res, withEarlierFailures(failures, e))
-	}
-	if count == 0 {
-		it := r.startResult(&Result{Type: "ITERATION"})
-		r.markNotRun(it, st.Body)
-		it.Status = NOTRUN
 	}
 	return r.finish(res, failuresOrNil(failures))
+}
+
+// templatedBody tells whether a control structure in a templated test body
+// contains template data (TemplatesNotAllowed).
+func (r *Runner) templatedBody(body []Step) bool {
+	if r.template == "" || len(r.kwStack) > 0 {
+		return false
+	}
+	for _, st := range body {
+		switch st.Kind {
+		case "KEYWORD":
+			return true
+		case "IF", "TRY":
+			for _, b := range st.Branches {
+				if r.templatedBody(b.Body) {
+					return true
+				}
+			}
+		case "FOR", "WHILE", "GROUP":
+			if r.templatedBody(st.Body) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// whileShouldRun is WhileRunner._should_run.
+func (r *Runner) whileShouldRun(cond string) (bool, error) {
+	if cond == "" {
+		return true, nil
+	}
+	v, err := r.res.EvaluateWithVariables(cond)
+	if err != nil {
+		return false, failf("Invalid WHILE loop condition: %s", err.Error())
+	}
+	return pyexpr.Truthy(v), nil
+}
+
+// whileLimitState is WhileLimit and its count, duration and no-limit kinds.
+type whileLimitState struct {
+	maxIter    int64 // -1 for no count limit
+	maxTime    time.Duration
+	started    time.Time
+	count      int64
+	onLimit    string
+	onLimitMsg string
+	text       string
+}
+
+// whileLimit is WhileLimit.create.
+func (r *Runner) whileLimit(limitStr, onLimit, onLimitMsg string) (*whileLimitState, error) {
+	l := &whileLimitState{maxIter: 10000, text: "10000 iterations"}
+	var limit string
+	if limitStr != "" {
+		v, err := r.res.ReplaceString(limitStr)
+		if err != nil {
+			return nil, failf("Invalid WHILE loop limit: %s", errorText(err))
+		}
+		limit = v
+	}
+	if onLimit != "" {
+		v, err := r.res.ReplaceString(onLimit)
+		if err != nil {
+			return nil, failf("Invalid WHILE loop 'on_limit': %s", errorText(err))
+		}
+		l.onLimit = strings.ToUpper(v)
+		if l.onLimit != "PASS" && l.onLimit != "FAIL" {
+			return nil, failf("Invalid WHILE loop 'on_limit': Value '%s' is not accepted. Valid values are 'PASS' and 'FAIL'.", v)
+		}
+	}
+	if onLimitMsg != "" {
+		v, err := r.res.ReplaceString(onLimitMsg)
+		if err != nil {
+			return nil, failf("Invalid WHILE loop 'on_limit_message': '%s", errorText(err))
+		}
+		l.onLimitMsg = v
+	}
+	if limit == "" {
+		return l, nil
+	}
+	if strings.EqualFold(limit, "NONE") {
+		return &whileLimitState{maxIter: -1}, nil
+	}
+	norm := strings.ToLower(strings.Join(strings.Fields(limit), ""))
+	switch {
+	case strings.HasSuffix(norm, "times"):
+		norm = norm[:len(norm)-5]
+	case strings.HasSuffix(norm, "x"):
+		norm = norm[:len(norm)-1]
+	}
+	if digits, ok := pyUnderscoreDigits(norm); ok {
+		if n, err := strconv.ParseInt(strings.TrimPrefix(digits, "+"), 10, 64); err == nil {
+			if n <= 0 {
+				return nil, failf("Invalid WHILE loop limit: Iteration count must be a positive integer, got '%d'.", n)
+			}
+			l.maxIter, l.text = n, fmt.Sprintf("%d iterations", n)
+			return l, nil
+		}
+	}
+	d, err := ParseTime(limit)
+	if err != nil {
+		return nil, failf("Invalid WHILE loop limit: Invalid time string '%s'.", limit)
+	}
+	l.maxIter, l.maxTime, l.text = -1, d, SecsToTimestr(d)
+	return l, nil
+}
+
+// enter is WhileLimit.__enter__: it reports the limit exceeded message.
+func (l *whileLimitState) enter() (string, bool) {
+	exceeded := false
+	switch {
+	case l.maxTime > 0:
+		if l.started.IsZero() {
+			l.started = time.Now()
+		}
+		exceeded = time.Since(l.started) > l.maxTime
+	case l.maxIter >= 0:
+		exceeded = l.count >= l.maxIter
+		if !exceeded {
+			l.count++
+		}
+	}
+	if !exceeded {
+		return "", false
+	}
+	if l.onLimitMsg != "" {
+		return l.onLimitMsg, true
+	}
+	return fmt.Sprintf("WHILE loop was aborted because it did not finish within the limit of %s. Use the 'limit' argument to increase or remove the limit if needed.", l.text), true
 }
 
 func (r *Runner) runTry(st Step, cont bool) error {
 	res := r.startResult(&Result{Type: "TRY"})
 	r.stack = append(r.stack, res)
 	defer func() { r.stack = r.stack[:len(r.stack)-1] }()
+	for _, b := range st.Branches {
+		if r.templatedBody(b.Body) {
+			return r.finish(res, &ExecError{Message: "TRY does not support templates.", Syntax: true})
+		}
+	}
 	var pending *ExecError
 	handled := false
 	var finallyBranch *Branch
@@ -772,20 +871,23 @@ func catchable(e *ExecError) bool {
 	return e.Kind == KindFail && !e.Syntax
 }
 
+// parseExcept is ExceptHeaderLexer: values after AS are the variable and
+// a trailing "type=" argument before AS is the pattern type option.
 func parseExcept(args []string) ([]string, string, string) {
-	var patterns []string
-	ptype, as := "", ""
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "AS" && i+1 < len(args):
-			as = args[i+1]
-			i++
-		case strings.HasPrefix(a, "type="):
-			ptype = strings.TrimPrefix(a, "type=")
-		default:
-			patterns = append(patterns, a)
+	patterns, as := args, ""
+	for i, a := range args {
+		if a == "AS" {
+			patterns = args[:i]
+			if i+1 < len(args) {
+				as = args[i+1]
+			}
+			break
 		}
+	}
+	ptype := ""
+	if n := len(patterns); n > 0 && strings.HasPrefix(patterns[n-1], "type=") {
+		ptype = strings.TrimPrefix(patterns[n-1], "type=")
+		patterns = patterns[:n-1]
 	}
 	return patterns, ptype, as
 }
@@ -794,13 +896,13 @@ func (r *Runner) exceptMatches(msg string, patterns []string, ptype string) (boo
 	if len(patterns) == 0 {
 		return true, nil
 	}
-	kind := "LITERAL"
+	kind, given := "LITERAL", "LITERAL"
 	if ptype != "" {
 		v, err := r.res.ReplaceString(ptype)
 		if err != nil {
 			return false, err
 		}
-		kind = strings.ToUpper(v)
+		kind, given = strings.ToUpper(v), v
 	}
 	for _, p := range patterns {
 		pv, err := r.res.ReplaceString(p)
@@ -829,7 +931,7 @@ func (r *Runner) exceptMatches(msg string, patterns []string, ptype string) (boo
 				return true, nil
 			}
 		default:
-			return false, &ExecError{Message: fmt.Sprintf("Invalid EXCEPT pattern type '%s'. Valid values are 'GLOB', 'LITERAL', 'REGEXP' and 'START'.", kind), Syntax: true}
+			return false, &ExecError{Message: fmt.Sprintf("Invalid EXCEPT pattern type '%s'. Valid values are 'GLOB', 'REGEXP', 'START' and 'LITERAL'.", given), Syntax: true}
 		}
 	}
 	return false, nil

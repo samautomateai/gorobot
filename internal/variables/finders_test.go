@@ -111,3 +111,17 @@ func TestSearchStrict(t *testing.T) {
 		}
 	}
 }
+
+func TestRecommendSpecialVariables(t *testing.T) {
+	for in, want := range map[string]string{
+		`${x} == 'x'`:          `Variables in the original expression "${x} == 'x'" were resolved before the expression was evaluated. Try using "$x == 'x'" syntax to avoid that. See Evaluating Expressions appendix in Robot Framework User Guide for more details.`,
+		`'${x}' == 'x'`:        `Variables in the original expression "'${x}' == 'x'" were resolved before the expression was evaluated. Try using "$x == 'x'" syntax to avoid that. See Evaluating Expressions appendix in Robot Framework User Guide for more details.`,
+		`${condition}`:         `Variables in the original expression '${condition}' were resolved before the expression was evaluated. Try using '$condition' syntax to avoid that. See Evaluating Expressions appendix in Robot Framework User Guide for more details.`,
+		`"""${a}""" + ${b}[0]`: `Variables in the original expression '"""${a}""" + ${b}[0]' were resolved before the expression was evaluated. Try using '$a + $b' syntax to avoid that. See Evaluating Expressions appendix in Robot Framework User Guide for more details.`,
+		`no variables`:         ``,
+	} {
+		if got := recommendSpecialVariables(in); got != want {
+			t.Errorf("%s:\n got %s\nwant %s", in, got, want)
+		}
+	}
+}

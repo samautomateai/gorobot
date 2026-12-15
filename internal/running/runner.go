@@ -1672,19 +1672,11 @@ func formatAssigned(ident byte, v any) string {
 
 // EvaluateCondition evaluates an IF/WHILE/Should Be True style condition.
 func (r *Runner) EvaluateCondition(cond string) (bool, error) {
-	v, err := r.res.ReplaceScalar(cond)
+	v, err := r.res.EvaluateWithVariables(cond)
 	if err != nil {
-		return false, err
+		return false, failf("%s", err.Error())
 	}
-	s, ok := v.(string)
-	if !ok {
-		return pyexpr.Truthy(v), nil
-	}
-	val, err := r.Evaluate(s, nil)
-	if err != nil {
-		return false, err
-	}
-	return pyexpr.Truthy(val), nil
+	return pyexpr.Truthy(v), nil
 }
 
 // Evaluate evaluates a Python expression with Robot variables available as $name.
@@ -1725,7 +1717,7 @@ func (r *Runner) runIf(st Step, cont bool) error {
 			}
 			ok, err := r.EvaluateCondition(b.Args[0])
 			if err != nil {
-				outErr = r.finish(br, &ExecError{Message: "Invalid IF condition: " + err.Error(), Syntax: asExec(err).Syntax})
+				outErr = r.finish(br, failf("Invalid %s condition: %s", b.Kind, err.Error()))
 				continue
 			}
 			run = ok

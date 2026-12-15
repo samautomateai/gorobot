@@ -198,6 +198,14 @@ func init() {
 			"time": Callable(func([]any, map[string]any) (any, error) {
 				return float64(time.Now().UnixNano()) / 1e9, nil
 			}),
+			"sleep": fn1("sleep", func(v any) (any, error) {
+				secs, err := ToFloat(v)
+				if err != nil {
+					return nil, errorf("TypeError", "'%s' object cannot be interpreted as an integer", TypeName(v))
+				}
+				time.Sleep(time.Duration(secs.(float64) * float64(time.Second)))
+				return nil, nil
+			}),
 		}},
 		"random": {Name: "random", Attrs: map[string]any{
 			"random": Callable(func([]any, map[string]any) (any, error) { return rand.Float64(), nil }),

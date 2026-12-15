@@ -1,6 +1,7 @@
 package variables
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"regexp"
@@ -209,6 +210,7 @@ func EvaluateExpression(expr string, env *pyexpr.Env, candidates func() map[stri
 		msg := err.Error()
 		switch e := err.(type) {
 		case *pyexpr.Error:
+			msg = extendedError(err)
 			if e.Type == "NameError" {
 				msg = bareName.ReplaceAllString(msg, "name '$1' is not defined nor importable as module")
 			}
@@ -222,4 +224,80 @@ func EvaluateExpression(expr string, env *pyexpr.Env, candidates func() map[stri
 		return nil, errf("Evaluating expression %s failed: %s", pyexpr.Repr(expr), msg)
 	}
 	return v, nil
+}
+
+// EvaluateWithVariables is evaluate_expression(..., resolve_variables=True)
+// used by IF and WHILE conditions: variables are replaced first and Python
+// errors get a hint about the $var syntax when the original expression
+// contained variables.
+func (r *Resolver) EvaluateWithVariables(original string) (any, error) {
+	value, err := r.ReplaceScalar(original)
+	if err != nil {
+		return nil, errf("Evaluating expression %s failed: %s", pyexpr.Repr(original), err.Error())
+	}
+	expr, ok := value.(string)
+	if !ok {
+		return value, nil
+	}
+	v, err := EvaluateExpression(expr, r.Env(), r.Scopes.Visible)
+	if err != nil {
+		if hint := recommendSpecialVariables(original); hint != "" && !isVariableNotFound(err) {
+			return nil, errf("%s\n\n%s", err.Error(), hint)
+		}
+		return nil, err
+	}
+	return v, nil
+}
+
+func isVariableNotFound(err error) bool {
+	return strings.Contains(err.Error(), "failed: Variable '$")
+}
+
+// recommendSpecialVariables is evaluation._recommend_special_variables.
+func recommendSpecialVariables(expression string) string {
+	var example []string
+	rest := expression
+	found := false
+	for {
+		m, ok := Search(rest, 0)
+		if !ok {
+			break
+		}
+		found = true
+		before, after := rest[:m.Start], rest[m.End:]
+		if len(example) > 0 {
+			example = example[:len(example)-1]
+		}
+		example = append(example, before, string(m.Identifier)+m.Base, after)
+		rest = after
+	}
+	if !found {
+		return ""
+	}
+	return fmt.Sprintf("Variables in the original expression %s were resolved before the expression was evaluated. Try using %s syntax to avoid that. See Evaluating Expressions appendix in Robot Framework User Guide for more details.",
+		pyexpr.Repr(expression), pyexpr.Repr(strings.Join(removePossibleQuoting(example), "")))
+}
+
+func removePossibleQuoting(tokens []string) []string {
+	var out []string
+	var before, variable, after string
+	for i, item := range tokens {
+		switch {
+		case i == 0:
+			before = item
+		case i%2 == 1:
+			variable = item
+		default:
+			after = item
+			switch {
+			case len(before) >= 3 && len(after) >= 3 && (strings.HasSuffix(before, `"""`) || strings.HasSuffix(before, "'''")) && after[:3] == before[len(before)-3:]:
+				before, after = before[:len(before)-3], after[3:]
+			case len(before) >= 1 && len(after) >= 1 && (before[len(before)-1] == '"' || before[len(before)-1] == '\'') && after[0] == before[len(before)-1]:
+				before, after = before[:len(before)-1], after[1:]
+			}
+			out = append(out, before, variable)
+			before = after
+		}
+	}
+	return append(out, after)
 }

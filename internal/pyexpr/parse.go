@@ -185,7 +185,7 @@ func lexString(src string, start int, prefix string, quote byte) (token, int, er
 	var b strings.Builder
 	for {
 		if i >= len(src) {
-			return token{}, 0, errorf("SyntaxError", "unterminated string literal")
+			return token{}, 0, errorf("SyntaxError", "unterminated string literal (detected at line 1)")
 		}
 		if strings.HasPrefix(src[i:], delim) {
 			i += len(delim)
@@ -193,7 +193,7 @@ func lexString(src string, start int, prefix string, quote byte) (token, int, er
 		}
 		c := src[i]
 		if !triple && c == '\n' {
-			return token{}, 0, errorf("SyntaxError", "unterminated string literal")
+			return token{}, 0, errorf("SyntaxError", "unterminated string literal (detected at line 1)")
 		}
 		if c == '\\' && i+1 < len(src) {
 			if raw {
