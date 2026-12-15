@@ -128,6 +128,7 @@ func init() {
 		return fn1("path", func(v any) (any, error) { return f(Str(v)), nil })
 	}
 	modules = map[string]*Module{
+		"datetime": datetimeModule(),
 		"re": {Name: "re", Attrs: map[string]any{
 			"match": reFunc("match"), "search": reFunc("search"), "fullmatch": reFunc("fullmatch"),
 			"findall": reFunc("findall"), "split": reFunc("split"), "sub": reFunc("sub"),

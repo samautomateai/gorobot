@@ -401,6 +401,9 @@ func Equal(a, b any) bool {
 		}
 		return false
 	}
+	if c, ok := datetimeCompare(a, b); ok {
+		return c == 0
+	}
 	if ia, ok := a.(Identified); ok {
 		ib, ok := b.(Identified)
 		return ok && ia.Identity() == ib.Identity()
@@ -463,6 +466,9 @@ func asInt(v any) (int64, bool) {
 
 // Compare returns -1, 0 or 1 for orderable values.
 func Compare(a, b any) (int, error) {
+	if c, ok := datetimeCompare(a, b); ok {
+		return c, nil
+	}
 	if fa, _, ok := numeric(a); ok {
 		if fb, _, ok2 := numeric(b); ok2 {
 			ia, aInt := asInt(a)

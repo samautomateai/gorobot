@@ -419,6 +419,8 @@ func unaryOp(op string, v any) (any, error) {
 		return !Truthy(v), nil
 	case "-":
 		switch x := v.(type) {
+		case *Timedelta:
+			return &Timedelta{-x.Micros}, nil
 		case bool:
 			if x {
 				return int64(-1), nil
@@ -431,7 +433,7 @@ func unaryOp(op string, v any) (any, error) {
 		}
 	case "+":
 		switch x := v.(type) {
-		case int64, float64:
+		case int64, float64, *Timedelta:
 			return x, nil
 		case bool:
 			return boolInt(x), nil
@@ -453,6 +455,9 @@ func boolInt(b bool) int64 {
 
 // BinaryOp applies a Python binary operator.
 func BinaryOp(op string, l, r any) (any, error) {
+	if v, ok, err := datetimeBinary(op, l, r); ok {
+		return v, err
+	}
 	if lb, ok := l.([]byte); ok {
 		if rb, ok2 := r.([]byte); ok2 && op == "+" {
 			return append(append([]byte{}, lb...), rb...), nil

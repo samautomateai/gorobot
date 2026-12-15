@@ -5,6 +5,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/samautomateai/gorobot/internal/pyexpr"
@@ -470,6 +471,15 @@ func (t *TypeInfo) noConversionNeeded(v any) bool {
 		return ok
 	case "none":
 		return v == nil
+	case "timedelta":
+		_, ok := v.(*pyexpr.Timedelta)
+		return ok
+	case "datetime":
+		_, ok := v.(*pyexpr.Datetime)
+		return ok
+	case "date":
+		_, ok := v.(*pyexpr.Date)
+		return ok
 	case "list", "tuple", "sequence", "set", "frozenset":
 		l, ok := v.(*pyexpr.List)
 		if !ok {
@@ -567,6 +577,11 @@ func (t *TypeInfo) handlesValue(v any) bool {
 	case "dict", "mapping":
 		switch v.(type) {
 		case string, *pyexpr.Dict:
+			return true
+		}
+	case "timedelta", "datetime":
+		switch v.(type) {
+		case string, int64, float64:
 			return true
 		}
 	default:
@@ -795,12 +810,31 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 		}
 		return nil, &convError{}
 	case "path", "datetime", "date", "timedelta", "secret":
-		if t.Kind == "timedelta" && isStr {
-			d, err := ParseTime(s)
+		switch t.Kind {
+		case "timedelta":
+			secs, err := TimestrToSecs(v)
 			if err != nil {
-				return nil, &convError{err.Error()}
+				return nil, &convError{strings.TrimPrefix(asExec(err).Message, "ValueError: ")}
 			}
-			return d.Seconds(), nil
+			return &pyexpr.Timedelta{Micros: int64(math.RoundToEven(secs * 1e6))}, nil
+		case "datetime", "date":
+			if isStr && (strings.EqualFold(s, "now") || strings.EqualFold(s, "today")) {
+				if t.Kind == "date" {
+					return pyexpr.NewDate(time.Now()), nil
+				}
+				return pyexpr.NewDatetime(time.Now()), nil
+			}
+			dt, cerr := convertDateValue(v)
+			if cerr != nil {
+				return nil, cerr
+			}
+			if t.Kind == "datetime" {
+				return dt, nil
+			}
+			if dt.T.Hour() != 0 || dt.T.Minute() != 0 || dt.T.Second() != 0 || dt.T.Nanosecond() != 0 {
+				return nil, &convError{"Value is datetime, not date."}
+			}
+			return pyexpr.NewDate(dt.T), nil
 		}
 		return v, nil
 	}
@@ -912,4 +946,37 @@ func safeStrValue(v any) string {
 		return string(r)
 	}
 	return pyexpr.Str(v)
+}
+
+// convertDateValue is DateTime.convert_date(value, result_format="datetime").
+func convertDateValue(v any) (*pyexpr.Datetime, *convError) {
+	switch x := v.(type) {
+	case *pyexpr.Datetime:
+		return x, nil
+	case *pyexpr.Date:
+		return &pyexpr.Datetime{T: x.T}, nil
+	case int64:
+		return pyexpr.NewDatetime(time.Unix(x, 0)), nil
+	case float64:
+		sec, frac := math.Modf(x)
+		return pyexpr.NewDatetime(time.Unix(int64(sec), int64(math.RoundToEven(frac*1e6))*1000)), nil
+	}
+	s := pyexpr.Str(v)
+	var digits strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			digits.WriteRune(r)
+		}
+	}
+	n := digits.String()
+	if len(n) < 8 || len(n) > 20 {
+		return nil, &convError{fmt.Sprintf("Invalid timestamp '%s'.", s)}
+	}
+	d, tm := n[:8], n[8:]+strings.Repeat("0", max(0, 12-len(n[8:])))
+	ts := d[:4] + "-" + d[4:6] + "-" + d[6:8] + " " + tm[:2] + ":" + tm[2:4] + ":" + tm[4:6] + "." + tm[6:]
+	dt, err := pyexpr.Strptime(ts, "%Y-%m-%d %H:%M:%S.%f")
+	if err != nil {
+		return nil, &convError{strings.TrimPrefix(err.Error(), "ValueError: ")}
+	}
+	return dt, nil
 }

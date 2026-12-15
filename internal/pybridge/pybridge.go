@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/samautomateai/gorobot/internal/pyexpr"
 )
@@ -494,6 +495,13 @@ func Encode(v any) any {
 		return map[string]any{"__dict__": pairs}
 	case *Ref:
 		return map[string]any{"__ref__": x.ID}
+	case *pyexpr.Datetime:
+		t := x.T
+		return map[string]any{"__datetime__": []any{t.Year(), int(t.Month()), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond() / 1000}}
+	case *pyexpr.Date:
+		return map[string]any{"__date__": []any{x.T.Year(), int(x.T.Month()), x.T.Day()}}
+	case *pyexpr.Timedelta:
+		return map[string]any{"__timedelta__": x.Micros}
 	case *pyexpr.SliceValue:
 		return map[string]any{"__slice__": []any{Encode(x.Lo), Encode(x.Hi), Encode(x.Step)}}
 	}
@@ -528,6 +536,24 @@ func Decode(v any) any {
 			r.setItem, _ = x["setitem"].(bool)
 			r.rfType, _ = x["rftype"].(string)
 			return r
+		}
+		if parts, ok := x["__datetime__"].([]any); ok && len(parts) == 7 {
+			n := make([]int, 7)
+			for i, p := range parts {
+				n[i] = int(toFloat(p))
+			}
+			return &pyexpr.Datetime{T: time.Date(n[0], time.Month(n[1]), n[2], n[3], n[4], n[5], n[6]*1000, time.UTC)}
+		}
+		if parts, ok := x["__date__"].([]any); ok && len(parts) == 3 {
+			return &pyexpr.Date{T: time.Date(int(toFloat(parts[0])), time.Month(int(toFloat(parts[1]))), int(toFloat(parts[2])), 0, 0, 0, 0, time.UTC)}
+		}
+		if us, ok := x["__timedelta__"]; ok {
+			if n, ok := us.(json.Number); ok {
+				if i, err := n.Int64(); err == nil {
+					return &pyexpr.Timedelta{Micros: i}
+				}
+			}
+			return &pyexpr.Timedelta{Micros: int64(toFloat(us))}
 		}
 		if b, ok := x["__bytes__"]; ok {
 			data, _ := base64.StdEncoding.DecodeString(fmt.Sprint(b))
@@ -635,4 +661,19 @@ func (p *Provider) Event(l *Listener, event string, payload any, cb Callback) ([
 		return resp.Logs, resp.Error
 	}
 	return resp.Logs, nil
+}
+
+func toFloat(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case int64:
+		return float64(x)
+	case json.Number:
+		f, _ := x.Float64()
+		return f
+	case int:
+		return float64(x)
+	}
+	return 0
 }

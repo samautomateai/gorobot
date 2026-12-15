@@ -7,6 +7,7 @@ decorators and logger commonly used by keyword libraries.
 """
 import base64
 import collections
+import datetime
 import collections.abc
 import importlib
 import importlib.util
@@ -263,6 +264,13 @@ def _encode(value):
         return {"__bytes__": base64.b64encode(bytes(value)).decode("ascii")}
     if isinstance(value, tuple):
         return {"__tuple__": [encode(v) for v in value]}
+    if type(value) is datetime.datetime and value.tzinfo is None:
+        return {"__datetime__": [value.year, value.month, value.day, value.hour, value.minute,
+                                 value.second, value.microsecond]}
+    if type(value) is datetime.date:
+        return {"__date__": [value.year, value.month, value.day]}
+    if type(value) is datetime.timedelta:
+        return {"__timedelta__": (value.days * 86400 + value.seconds) * 1000000 + value.microseconds}
     try:
         if isinstance(value, (list, set, frozenset, type({}.keys()), type({}.values()), type({}.items()),
                               collections.abc.KeysView, collections.abc.ValuesView)):
@@ -289,6 +297,12 @@ def decode(value):
             return base64.b64decode(value["__bytes__"])
         if "__tuple__" in value:
             return tuple(decode(v) for v in value["__tuple__"])
+        if "__datetime__" in value:
+            return datetime.datetime(*value["__datetime__"])
+        if "__date__" in value:
+            return datetime.date(*value["__date__"])
+        if "__timedelta__" in value:
+            return datetime.timedelta(microseconds=value["__timedelta__"])
         if "__float__" in value:
             return float(value["__float__"])
         if "__dict__" in value:

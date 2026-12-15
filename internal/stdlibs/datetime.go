@@ -1,9 +1,7 @@
 package stdlibs
 
 import (
-	"fmt"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -11,293 +9,293 @@ import (
 	"github.com/samautomateai/gorobot/internal/running"
 )
 
+// This file ports robot.libraries.DateTime: dates are naive datetimes in
+// local time and times are float seconds.
+
 func init() {
 	running.RegisterLibrary("DateTime", func(r *running.Runner, args []any) (*running.Library, error) {
 		return running.NewLibrary("DateTime", true, dateTimeKeywords()), nil
 	})
 }
 
-var strftimeMap = map[byte]string{
-	'Y': "2006", 'y': "06", 'm': "01", 'd': "02", 'H': "15", 'I': "03", 'M': "04", 'S': "05",
-	'p': "PM", 'b': "Jan", 'B': "January", 'a': "Mon", 'A': "Monday", 'f': "000000", 'z': "-0700", 'Z': "MST", '%': "%",
-}
+// rfDate is DateTime.Date.
+type rfDate struct{ t time.Time }
 
-// goLayout converts a strftime/strptime format to a Go time layout.
-func goLayout(f string) (string, error) {
-	var b strings.Builder
-	for i := 0; i < len(f); i++ {
-		if f[i] != '%' || i+1 >= len(f) {
-			b.WriteByte(f[i])
-			continue
-		}
-		i++
-		l, ok := strftimeMap[f[i]]
-		if !ok {
-			return "", fmt.Errorf("unsupported directive %%%c", f[i])
-		}
-		b.WriteString(l)
-	}
-	return b.String(), nil
-}
-
-func strftime(t time.Time, f string) (string, error) {
-	var b strings.Builder
-	for i := 0; i < len(f); i++ {
-		if f[i] != '%' || i+1 >= len(f) {
-			b.WriteByte(f[i])
-			continue
-		}
-		i++
-		switch f[i] {
-		case 'f':
-			b.WriteString(fmt.Sprintf("%06d", t.Nanosecond()/1000))
-		case 'j':
-			b.WriteString(fmt.Sprintf("%03d", t.YearDay()))
-		case 'w':
-			b.WriteString(strconv.Itoa(int(t.Weekday())))
-		default:
-			l, ok := strftimeMap[f[i]]
-			if !ok {
-				return "", fmt.Errorf("unsupported directive %%%c", f[i])
-			}
-			b.WriteString(t.Format(l))
-		}
-	}
-	return b.String(), nil
-}
-
-func parseDate(v any, dateFormat string) (time.Time, error) {
+func newRFDate(v any, inputFormat string) (rfDate, error) {
 	switch x := v.(type) {
+	case *pyexpr.Datetime:
+		return rfDate{x.T}, nil
+	case *pyexpr.Date:
+		return rfDate{x.T}, nil
+	case bool:
+		return epochToDate(float64(map[bool]int{false: 0, true: 1}[x])), nil
 	case int64:
-		return time.Unix(x, 0), nil
+		return epochToDate(float64(x)), nil
 	case float64:
-		sec, frac := math.Modf(x)
-		return time.Unix(int64(sec), int64(math.Round(frac*1e9))), nil
+		return epochToDate(x), nil
 	}
-	s := strings.TrimSpace(pyexpr.Str(v))
-	if dateFormat != "" {
-		layout, err := goLayout(dateFormat)
-		if err == nil {
-			if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
-				return t, nil
-			}
-		}
-		return time.Time{}, fail("ValueError: time data '%s' does not match format '%s'", s, dateFormat)
-	}
-	if f, err := strconv.ParseFloat(s, 64); err == nil && !strings.Contains(s, "-") {
-		return parseDate(f, "")
-	}
-	// Normalise separators like RF: keep digits only for the timestamp format.
-	digits := strings.Map(func(r rune) rune {
-		if r >= '0' && r <= '9' {
-			return r
-		}
-		return -1
-	}, s)
-	if len(digits) >= 8 && len(digits) <= 20 {
-		padded := digits + strings.Repeat("0", 20-len(digits))
-		t, err := time.ParseInLocation("20060102150405", padded[:14], time.Local)
-		if err == nil {
-			micro, _ := strconv.Atoi(padded[14:20])
-			return t.Add(time.Duration(micro) * time.Microsecond), nil
-		}
-	}
-	return time.Time{}, fail("ValueError: Invalid timestamp '%s'.", s)
+	// Other values are converted to strings by the DateInput union.
+	return stringToDate(pyexpr.Str(v), inputFormat)
 }
 
-func roundMillis(t time.Time) time.Time { return t.Round(time.Millisecond) }
+// epochToDate is datetime.fromtimestamp: the local wall clock time.
+func epochToDate(secs float64) rfDate {
+	sec, frac := math.Modf(secs)
+	micros := int64(math.RoundToEven(frac * 1e6))
+	return rfDate{pyexpr.NewDatetime(time.Unix(int64(sec), micros*1000)).T}
+}
 
-// roundSecond rounds to the nearest second (halves away from zero, as RF does).
-func roundSecond(t time.Time) time.Time { return t.Round(time.Second) }
+func stringToDate(s, inputFormat string) (rfDate, error) {
+	if up := strings.ToUpper(s); up == "TODAY" || up == "NOW" {
+		return rfDate{pyexpr.NewDatetime(time.Now()).T}, nil
+	}
+	if inputFormat == "" {
+		var digits strings.Builder
+		for _, r := range s {
+			if r >= '0' && r <= '9' {
+				digits.WriteRune(r)
+			}
+		}
+		n := digits.String()
+		if len(n) < 8 || len(n) > 20 {
+			return rfDate{}, fail("ValueError: Invalid timestamp '%s'.", s)
+		}
+		d, t := n[:8], n[8:]+strings.Repeat("0", max(0, 12-len(n[8:])))
+		s = d[:4] + "-" + d[4:6] + "-" + d[6:8] + " " + t[:2] + ":" + t[2:4] + ":" + t[4:6] + "." + t[6:]
+		inputFormat = "%Y-%m-%d %H:%M:%S.%f"
+	}
+	dt, err := pyexpr.Strptime(s, inputFormat)
+	if err != nil {
+		return rfDate{}, fail("%s", err.Error())
+	}
+	return rfDate{dt.T}, nil
+}
 
-func formatDate(t time.Time, format string, excludeMillis bool) (any, error) {
+// epoch is Date.seconds: the wall clock interpreted as local time.
+func (d rfDate) epoch() float64 {
+	t := d.t
+	local := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.Local)
+	return float64(local.UnixMicro()) / 1e6
+}
+
+func (d rfDate) convert(format string, millis bool) (any, error) {
+	t := d.t
+	if !millis {
+		up := 0
+		if t.Nanosecond()/1000 >= 500000 {
+			up = 1
+		}
+		t = t.Truncate(time.Second).Add(time.Duration(up) * time.Second)
+	}
+	if strings.Contains(format, "%") {
+		return pyexpr.Strftime(t, format), nil
+	}
 	switch strings.ToLower(format) {
-	case "timestamp", "":
-		if excludeMillis {
-			return roundSecond(t).Format("2006-01-02 15:04:05"), nil
+	case "timestamp":
+		if !millis {
+			return t.Format("2006-01-02 15:04:05"), nil
 		}
-		return roundMillis(t).Format("2006-01-02 15:04:05.000"), nil
-	case "epoch":
-		secs := float64(t.UnixNano()) / 1e9
-		if excludeMillis {
-			return math.Round(secs), nil
+		ms := int(math.RoundToEven(float64(t.Nanosecond()/1000) / 1000))
+		if ms == 1000 {
+			t, ms = t.Add(time.Second), 0
 		}
-		return math.Round(secs*1000) / 1000, nil
+		return t.Format("2006-01-02 15:04:05") + "." + pad3(ms), nil
 	case "datetime":
-		return roundMillis(t).Format("2006-01-02 15:04:05.000000"), nil
-	}
-	if excludeMillis {
-		t = roundSecond(t)
-	}
-	s, err := strftime(t, format)
-	if err != nil {
-		return nil, fail("ValueError: %v", err)
-	}
-	return s, nil
-}
-
-func parseTimeValue(v any) (time.Duration, error) {
-	switch x := v.(type) {
-	case int64:
-		return time.Duration(x) * time.Second, nil
-	case float64:
-		return time.Duration(x * float64(time.Second)), nil
-	}
-	s := pyexpr.Str(v)
-	d, err := running.ParseTime(s)
-	if err != nil {
-		return 0, fail("ValueError: Invalid time string '%s'.", s)
-	}
-	return d, nil
-}
-
-func formatTimeValue(d time.Duration, format string, excludeMillis bool) (any, error) {
-	secs := d.Seconds()
-	if excludeMillis {
-		secs = math.RoundToEven(secs)
-	} else {
-		secs = math.Round(secs*1000) / 1000
-	}
-	switch strings.ToLower(format) {
-	case "number", "":
-		if excludeMillis {
-			return int64(secs), nil
-		}
-		return secs, nil
-	case "verbose":
-		return running.SecsToTimestr(time.Duration(secs * float64(time.Second))), nil
-	case "compact":
-		return compactTime(time.Duration(secs * float64(time.Second))), nil
-	case "timer":
-		neg := secs < 0
-		a := math.Abs(secs)
-		h := int64(a) / 3600
-		m := int64(a) / 60 % 60
-		sec := math.Mod(a, 60)
-		var out string
-		if excludeMillis {
-			out = fmt.Sprintf("%02d:%02d:%02d", h, m, int64(sec))
-		} else {
-			out = fmt.Sprintf("%02d:%02d:%06.3f", h, m, sec)
-		}
-		if neg {
-			out = "-" + out
-		}
-		return out, nil
-	case "timedelta":
-		return secs, nil
+		return &pyexpr.Datetime{T: t}, nil
+	case "date":
+		return pyexpr.NewDate(t), nil
+	case "epoch":
+		return rfDate{t}.epoch(), nil
 	}
 	return nil, fail("ValueError: Unknown format '%s'.", format)
 }
 
-func compactTime(d time.Duration) string {
-	ms := int64(math.Round(float64(d) / float64(time.Millisecond)))
-	neg := ms < 0
-	if neg {
-		ms = -ms
+func pad3(n int) string {
+	s := "00" + itoa(n)
+	return s[len(s)-3:]
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
 	}
-	parts := []struct {
-		n    int64
-		unit string
-	}{{ms / 86400000, "d"}, {ms / 3600000 % 24, "h"}, {ms / 60000 % 60, "min"}, {ms / 1000 % 60, "s"}, {ms % 1000, "ms"}}
-	var out []string
-	for _, p := range parts {
-		if p.n > 0 {
-			out = append(out, fmt.Sprintf("%d%s", p.n, p.unit))
+	var b []byte
+	for n > 0 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+		n /= 10
+	}
+	return string(b)
+}
+
+// literalArg is the Literal argument conversion: values match the options
+// case-insensitively and are normalized to them.
+func literalArg(name string, v any, options ...string) (string, error) {
+	s := pyexpr.Str(v)
+	for _, o := range options {
+		if strings.EqualFold(o, s) {
+			return o, nil
 		}
 	}
-	if len(out) == 0 {
-		return "0s"
+	quoted := make([]string, len(options))
+	for i, o := range options {
+		quoted[i] = "'" + o + "'"
 	}
-	s := strings.Join(out, " ")
-	if neg {
-		return "- " + s
+	expected := strings.Join(quoted[:len(quoted)-1], ", ") + " or " + quoted[len(quoted)-1]
+	return "", fail("ValueError: Argument '%s' got value '%s' that cannot be converted to %s.", name, s, expected)
+}
+
+func timeFormat(a *running.Bound) (string, error) {
+	return literalArg("result_format", a.Get("result_format"), "number", "verbose", "compact", "timer", "timedelta")
+}
+
+func timeSecs(v any) (float64, error) {
+	secs, err := running.TimestrToSecs(v)
+	if err != nil {
+		return 0, err
 	}
-	return s
+	return secs, nil
+}
+
+func secsDuration(secs float64) time.Duration {
+	return time.Duration(math.RoundToEven(secs*1e6)) * time.Microsecond
+}
+
+// convertTime is DateTime.Time.convert.
+func convertTime(secs float64, format string, millis bool) (any, error) {
+	if !millis {
+		secs = math.RoundToEven(secs)
+	}
+	switch strings.ToLower(format) {
+	case "number":
+		return secs, nil
+	case "verbose":
+		return running.SecsToTimestrFloat(secs, false)
+	case "compact":
+		return running.SecsToTimestrFloat(secs, true)
+	case "timer":
+		return running.ElapsedTimeToString(secs, millis)
+	case "timedelta":
+		if math.IsNaN(secs) || math.Abs(secs) > 999999999*86400 {
+			s, _ := running.SecsToTimestrFloat(secs, false)
+			return nil, fail("ValueError: %s cannot be represented as a timedelta object. Values must be between -999999999 and 999999999 days.", s)
+		}
+		return &pyexpr.Timedelta{Micros: int64(math.RoundToEven(secs * 1e6))}, nil
+	}
+	return nil, fail("ValueError: Unknown format '%s'.", format)
 }
 
 func dateTimeKeywords() []*running.LibKeyword {
-	ex := func(a *running.Bound) bool { return running.IsTruthy(a.Get("exclude_millis")) }
+	millis := func(a *running.Bound) bool { return !running.IsTruthy(a.Get("exclude_millis")) }
+	date := func(a *running.Bound, arg, format string) (rfDate, error) {
+		return newRFDate(a.Get(arg), optStr(a.Get(format)))
+	}
 	return []*running.LibKeyword{
 		k("Get Current Date", "time_zone=local, increment=0, result_format=timestamp, exclude_millis=False", "Returns current local or UTC time with an optional increment.", func(r *running.Runner, a *running.Bound) (any, error) {
-			t := time.Now()
-			if strings.EqualFold(a.Str("time_zone"), "UTC") {
-				t = t.UTC()
-			}
-			inc, err := parseTimeValue(a.Get("increment"))
+			tz, err := literalArg("time_zone", a.Get("time_zone"), "local", "UTC")
 			if err != nil {
 				return nil, err
 			}
-			return formatDate(t.Add(inc), a.Str("result_format"), ex(a))
+			zone, format := strings.ToUpper(tz), a.Str("result_format")
+			now := time.Now()
+			switch {
+			case zone == "LOCAL" || strings.ToUpper(format) == "EPOCH":
+			case zone == "UTC":
+				now = now.UTC()
+			default:
+				return nil, fail("ValueError: Unsupported timezone '%s'.", a.Str("time_zone"))
+			}
+			inc, err := timeSecs(a.Get("increment"))
+			if err != nil {
+				return nil, err
+			}
+			d := rfDate{pyexpr.NewDatetime(now).T.Add(secsDuration(inc))}
+			return d.convert(format, millis(a))
 		}),
 		k("Convert Date", "date, result_format=timestamp, exclude_millis=False, date_format=None", "Converts between supported date formats.", func(r *running.Runner, a *running.Bound) (any, error) {
-			t, err := parseDate(a.Get("date"), optStr(a.Get("date_format")))
+			d, err := date(a, "date", "date_format")
 			if err != nil {
 				return nil, err
 			}
-			return formatDate(t, a.Str("result_format"), ex(a))
+			return d.convert(a.Str("result_format"), millis(a))
 		}),
 		k("Convert Time", "time, result_format=number, exclude_millis=False", "Converts between supported time formats.", func(r *running.Runner, a *running.Bound) (any, error) {
-			d, err := parseTimeValue(a.Get("time"))
+			secs, err := timeSecs(a.Get("time"))
 			if err != nil {
 				return nil, err
 			}
-			return formatTimeValue(d, a.Str("result_format"), ex(a))
-		}),
-		k("Add Time To Date", "date, time, result_format=timestamp, exclude_millis=False, date_format=None", "Adds time to date and returns the resulting date.", func(r *running.Runner, a *running.Bound) (any, error) {
-			t, err := parseDate(a.Get("date"), optStr(a.Get("date_format")))
+			format, err := timeFormat(a)
 			if err != nil {
 				return nil, err
 			}
-			d, err := parseTimeValue(a.Get("time"))
-			if err != nil {
-				return nil, err
-			}
-			return formatDate(t.Add(d), a.Str("result_format"), ex(a))
-		}),
-		k("Subtract Time From Date", "date, time, result_format=timestamp, exclude_millis=False, date_format=None", "Subtracts time from date and returns the resulting date.", func(r *running.Runner, a *running.Bound) (any, error) {
-			t, err := parseDate(a.Get("date"), optStr(a.Get("date_format")))
-			if err != nil {
-				return nil, err
-			}
-			d, err := parseTimeValue(a.Get("time"))
-			if err != nil {
-				return nil, err
-			}
-			return formatDate(t.Add(-d), a.Str("result_format"), ex(a))
+			return convertTime(secs, format, millis(a))
 		}),
 		k("Subtract Date From Date", "date1, date2, result_format=number, exclude_millis=False, date1_format=None, date2_format=None", "Subtracts date from another date and returns time between.", func(r *running.Runner, a *running.Bound) (any, error) {
-			t1, err := parseDate(a.Get("date1"), optStr(a.Get("date1_format")))
+			d1, err := date(a, "date1", "date1_format")
 			if err != nil {
 				return nil, err
 			}
-			t2, err := parseDate(a.Get("date2"), optStr(a.Get("date2_format")))
+			d2, err := date(a, "date2", "date2_format")
 			if err != nil {
 				return nil, err
 			}
-			return formatTimeValue(t1.Sub(t2), a.Str("result_format"), ex(a))
+			secs := float64(d1.t.Sub(d2.t).Microseconds()) / 1e6
+			format, err := timeFormat(a)
+			if err != nil {
+				return nil, err
+			}
+			return convertTime(secs, format, millis(a))
+		}),
+		k("Add Time To Date", "date, time, result_format=timestamp, exclude_millis=False, date_format=None", "Adds time to date and returns the resulting date.", func(r *running.Runner, a *running.Bound) (any, error) {
+			d, err := date(a, "date", "date_format")
+			if err != nil {
+				return nil, err
+			}
+			secs, err := timeSecs(a.Get("time"))
+			if err != nil {
+				return nil, err
+			}
+			return rfDate{d.t.Add(secsDuration(secs))}.convert(a.Str("result_format"), millis(a))
+		}),
+		k("Subtract Time From Date", "date, time, result_format=timestamp, exclude_millis=False, date_format=None", "Subtracts time from date and returns the resulting date.", func(r *running.Runner, a *running.Bound) (any, error) {
+			d, err := date(a, "date", "date_format")
+			if err != nil {
+				return nil, err
+			}
+			secs, err := timeSecs(a.Get("time"))
+			if err != nil {
+				return nil, err
+			}
+			return rfDate{d.t.Add(-secsDuration(secs))}.convert(a.Str("result_format"), millis(a))
 		}),
 		k("Add Time To Time", "time1, time2, result_format=number, exclude_millis=False", "Adds time to another time and returns the resulting time.", func(r *running.Runner, a *running.Bound) (any, error) {
-			d1, err := parseTimeValue(a.Get("time1"))
+			t1, err := timeSecs(a.Get("time1"))
 			if err != nil {
 				return nil, err
 			}
-			d2, err := parseTimeValue(a.Get("time2"))
+			t2, err := timeSecs(a.Get("time2"))
 			if err != nil {
 				return nil, err
 			}
-			return formatTimeValue(d1+d2, a.Str("result_format"), ex(a))
+			format, err := timeFormat(a)
+			if err != nil {
+				return nil, err
+			}
+			return convertTime(t1+t2, format, millis(a))
 		}),
 		k("Subtract Time From Time", "time1, time2, result_format=number, exclude_millis=False", "Subtracts time from another time and returns the resulting time.", func(r *running.Runner, a *running.Bound) (any, error) {
-			d1, err := parseTimeValue(a.Get("time1"))
+			t1, err := timeSecs(a.Get("time1"))
 			if err != nil {
 				return nil, err
 			}
-			d2, err := parseTimeValue(a.Get("time2"))
+			t2, err := timeSecs(a.Get("time2"))
 			if err != nil {
 				return nil, err
 			}
-			return formatTimeValue(d1-d2, a.Str("result_format"), ex(a))
+			format, err := timeFormat(a)
+			if err != nil {
+				return nil, err
+			}
+			return convertTime(t1-t2, format, millis(a))
 		}),
 	}
 }

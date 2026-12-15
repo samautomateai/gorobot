@@ -234,7 +234,18 @@ Library    DateTime
 Extras
     ${e}=    Convert Date    ${1402480062}    epoch
     ${e}=    Convert Date    ${1402480062.5}    epoch    exclude_millis=True
-    ${d}=    Convert Date    1402480062    datetime
+    ${d}=    Convert Date    ${1402480062}    datetime
+    ${d}=    Convert Date    ${d}    date
+    ${d}=    Convert Date    ${d}
+    Run Keyword And Expect Error    *does not match format*    Convert Date    1402480062    datetime
+    Run Keyword And Expect Error    ValueError: Argument 'result_format' got value 'bogus' that cannot be converted to 'number', 'verbose', 'compact', 'timer' or 'timedelta'.    Convert Time    1    bogus
+    Run Keyword And Expect Error    ValueError: Argument 'time_zone' got value 'x' that cannot be converted to 'local' or 'UTC'.    Get Current Date    x
+    ${d}=    Get Current Date    utc    result_format=epoch
+    ${d}=    Get Current Date    UTC    result_format=%Y
+    Run Keyword And Expect Error    ValueError: Cannot convert 'inf' to time string.    Convert Time    inf    verbose
+    Run Keyword And Expect Error    ValueError: *    Convert Time    nan    timedelta
+    ${t}=    Convert Time    1 day 2 hours 3 minutes 4 seconds 5 milliseconds 6 microseconds 7 nanoseconds 1 week
+    ${t}=    Convert Time    -01:02:03.5    verbose
     ${d}=    Convert Date    2014-06-11 10:07:42    %j %w %f %%
     ${d}=    Convert Date    2014-06-11 10:07:42.5    %S    exclude_millis=True
     ${t}=    Convert Time    -90    compact
@@ -245,8 +256,7 @@ Extras
     ${t}=    Subtract Date From Date    2014-01-01    2014-01-02    timer    exclude_millis=True
     ${d}=    Get Current Date    increment=1 day
     Run Keyword And Expect Error    *does not match format*    Convert Date    x    date_format=%Y
-    Run Keyword And Expect Error    *Unknown format*    Convert Time    1    bogus
-    Run Keyword And Expect Error    *unsupported directive*    Convert Date    2014-01-01    %Q
+    Run Keyword And Expect Error    *Unknown format*    Convert Date    2014-01-01    bogus
     Run Keyword And Expect Error    *Invalid time*    Get Current Date    increment=x
     Run Keyword And Expect Error    *Invalid time*    Add Time To Date    2014-01-01    x
     Run Keyword And Expect Error    *Invalid timestamp*    Add Time To Date    x    1
@@ -267,9 +277,6 @@ Extras
 		if tr.Status != running.PASS {
 			t.Errorf("%s: %s", name, tr.Message)
 		}
-	}
-	if _, err := goLayout("%Q"); err == nil {
-		t.Fatal("bad layout accepted")
 	}
 }
 
