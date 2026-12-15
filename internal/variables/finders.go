@@ -232,7 +232,12 @@ func EvaluateExpression(expr string, env *pyexpr.Env, candidates func() map[stri
 		return nil, errf("Evaluating expression %s failed: ValueError: Expression cannot be empty.", pyexpr.Repr(expr))
 	}
 	v, err := pyexpr.Evaluate(expr, env)
-	if _, isPyErr := err.(*pyexpr.Error); isPyErr && env != nil && env.Fallback != nil {
+	_, isPyErr := err.(*pyexpr.Error)
+	if _, isGen := v.(*pyexpr.Generator); isGen {
+		// Generators are Python objects with identity; create them in Python when possible.
+		isPyErr = true
+	}
+	if isPyErr && env != nil && env.Fallback != nil {
 		if fv, ok := fallbackEvaluate(expr, env); ok {
 			return fv, nil
 		}

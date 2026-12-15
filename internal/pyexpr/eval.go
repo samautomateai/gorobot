@@ -415,6 +415,23 @@ func (g *Generator) next() []any {
 	return rest
 }
 
+// bigIntError reports integers outside the int64 range, which the native
+// evaluator does not support (Python integers are unbounded).
+func bigIntError() error {
+	return errorf("OverflowError", "integer value outside the supported 64-bit range")
+}
+
+func mulInt(a, b int64) (any, error) {
+	if a == 0 || b == 0 {
+		return int64(0), nil
+	}
+	res := a * b
+	if res/b != a || (a == -1 && b == math.MinInt64) || (b == -1 && a == math.MinInt64) {
+		return nil, bigIntError()
+	}
+	return res, nil
+}
+
 // setOp implements the set operators |, &, - and ^.
 func setOp(op string, a, b *List) (any, bool) {
 	var out []any
@@ -514,11 +531,17 @@ func BinaryOp(op string, l, r any) (any, error) {
 	if lInt && rInt {
 		switch op {
 		case "+":
-			return li + ri, nil
+			if res := li + ri; (res > li) == (ri > 0) || ri == 0 {
+				return res, nil
+			}
+			return nil, bigIntError()
 		case "-":
-			return li - ri, nil
+			if res := li - ri; (res < li) == (ri > 0) || ri == 0 {
+				return res, nil
+			}
+			return nil, bigIntError()
 		case "*":
-			return li * ri, nil
+			return mulInt(li, ri)
 		case "/":
 			if ri == 0 {
 				return nil, errorf("ZeroDivisionError", "division by zero")
@@ -540,7 +563,14 @@ func BinaryOp(op string, l, r any) (any, error) {
 			}
 			res := int64(1)
 			for i := int64(0); i < ri; i++ {
-				res *= li
+				next, err := mulInt(res, li)
+				if err != nil {
+					return nil, err
+				}
+				res = next.(int64)
+				if res == 0 || res == 1 && li == 1 {
+					break
+				}
 			}
 			return res, nil
 		case "|":
@@ -550,6 +580,15 @@ func BinaryOp(op string, l, r any) (any, error) {
 		case "^":
 			return li ^ ri, nil
 		case "<<":
+			if ri < 0 {
+				return nil, errorf("ValueError", "negative shift count")
+			}
+			if ri >= 63 || li != 0 && (li<<uint(ri))>>uint(ri) != li {
+				if li == 0 {
+					return int64(0), nil
+				}
+				return nil, bigIntError()
+			}
 			return li << uint(ri), nil
 		case ">>":
 			return li >> uint(ri), nil

@@ -506,17 +506,21 @@ func Encode(v any) any {
 		return map[string]any{"__bytes__": base64.StdEncoding.EncodeToString(x)}
 	case *pyexpr.Generator:
 		items, _ := pyexpr.Iterate(x)
-		return Encode(pyexpr.NewList(items...))
+		enc := make([]any, len(items))
+		for i, it := range items {
+			enc[i] = Encode(it)
+		}
+		return map[string]any{"__generator__": enc}
 	case *pyexpr.List:
 		items := make([]any, len(x.Items))
 		for i, it := range x.Items {
 			items[i] = Encode(it)
 		}
 		if x.Tuple {
-			return map[string]any{"__tuple__": items}
+			return map[string]any{"__tuple__": items, "oid": fmt.Sprintf("%p", x)}
 		}
 		if x.Set {
-			return map[string]any{"__set__": items, "frozen": x.Frozen}
+			return map[string]any{"__set__": items, "frozen": x.Frozen, "oid": fmt.Sprintf("%p", x)}
 		}
 		return map[string]any{"__list__": items, "oid": fmt.Sprintf("%p", x)}
 	case *pyexpr.Dict:

@@ -25,6 +25,108 @@ try:
     from typing import TypeAliasType
 except ImportError:  # Python < 3.12
     TypeAliasType = type("TypeAliasType", (), {})
+try:
+    from typing import NoDefault
+except ImportError:  # Python < 3.13
+    NoDefault = None
+
+
+class RecursiveAlias:
+
+    def __init__(self, name):
+        self.name = name
+        self.value = None
+
+
+def resolve_type_alias(alias, context=None):
+    """robot.running.arguments.typealiasresolver.resolve_type_alias."""
+    if context is None:
+        context = {}
+    if isinstance(alias, list):
+        return [resolve_type_alias(a, context) for a in alias]
+    aid = id(alias)
+    if aid in context:
+        return context[aid]
+    if isinstance(alias, TypeAliasType):
+        context[aid] = recursive = RecursiveAlias(alias.__name__)
+    else:
+        recursive = None
+    origin = typing.get_origin(alias)
+    if origin:
+        value = _resolve_generic(origin, typing.get_args(alias), context)
+    else:
+        value = _resolve_alias(alias, context)
+    if recursive:
+        recursive.value = value
+    context[aid] = value
+    return value
+
+
+def _resolve_alias(alias, context):
+    value = _get_alias_value(alias)
+    origin = typing.get_origin(value)
+    if origin:
+        origin = typing.Union if origin is UnionType else origin
+        args = tuple(resolve_type_alias(a, context) for a in typing.get_args(value))
+        return origin[args]
+    return value
+
+
+def _get_alias_value(alias):
+    seen = set()
+    while isinstance(alias, TypeAliasType):
+        try:
+            value = alias.__value__
+            vid = id(value)
+            if vid in seen:
+                raise ValueError("Invalid recursion.")
+        except Exception as err:
+            raise ValueError(f"Resolving type alias '{alias}' failed: {err}") from None
+        else:
+            seen.add(vid)
+            alias = value
+    return alias
+
+
+def _resolve_generic(alias, args, context):
+    value = resolve_type_alias(alias, context)
+    origin = typing.get_origin(value)
+    if origin:
+        type_vars = _get_type_var_mapping(value.__parameters__, args)
+        args = [_resolve_type_var(arg, type_vars) for arg in typing.get_args(value)]
+        return _resolve_generic(origin, args, context)
+    if isinstance(alias, TypeAliasType):
+        type_vars = _get_type_var_mapping(alias.__parameters__, args)
+        return _resolve_type_var(value, type_vars)
+    args = tuple(resolve_type_alias(a, context) for a in args)
+    if origin is None and value is UnionType:
+        value = typing.Union
+    return value[args]
+
+
+def _get_type_var_mapping(type_vars, values):
+    mapping = dict(zip(type_vars, values))
+    if len(type_vars) > len(values) and NoDefault is not None:
+        for var in type_vars:
+            if var not in mapping and getattr(var, "__default__", NoDefault) is not NoDefault:
+                mapping[var] = var.__default__
+    return mapping
+
+
+def _resolve_type_var(arg, type_vars):
+    if isinstance(arg, typing.TypeVar):
+        try:
+            return type_vars[arg]
+        except KeyError:
+            raise ValueError(f"Type variable '{arg.__name__}' has not value.")
+    if isinstance(arg, list):
+        return [_resolve_type_var(a, type_vars) for a in arg]
+    origin = typing.get_origin(arg)
+    if origin:
+        args = tuple(_resolve_type_var(a, type_vars) for a in typing.get_args(arg))
+        origin = typing.Union if origin is UnionType else origin
+        return origin[args]
+    return arg
 
 NoneType = type(None)
 
@@ -101,7 +203,7 @@ def safe_str(item):
     try:
         return str(item)
     except Exception as err:
-        return f"<Unrepresentable object {type(item).__name__}. Error: {err}>"
+        return f"<Unrepresentable object {type(item).__name__}. Error: {get_error_message(err)}>"
 
 
 def seq2str(sequence, quote="'", sep=", ", lastsep=" and "):
@@ -370,7 +472,7 @@ class TypeInfo:
             return hint
         if isinstance(hint, TypeAliasType):
             alias = hint.__name__
-            hint = hint.__value__
+            hint = cls._resolve_type_alias(hint)
         if isinstance(hint, typing.ForwardRef):
             hint = hint.__forward_arg__
         if isinstance(hint, typeddict_types):
@@ -378,6 +480,10 @@ class TypeInfo:
         origin = typing.get_origin(hint)
         if origin:
             args = typing.get_args(hint)
+            if isinstance(origin, TypeAliasType):
+                info = cls.from_type_hint(cls._resolve_type_alias(hint), sequence_is_union)
+                info.alias = f"{hint.__name__}[{', '.join(type_repr(a) for a in args)}]"
+                return info
             if origin is UnionType or origin is typing.Union:
                 origin = NOT_SET
                 nested = cls._union_params([cls.from_type_hint(a) for a in args])
@@ -390,6 +496,8 @@ class TypeInfo:
             return cls(type_repr(hint, nested=False), origin, nested, alias=alias)
         if isinstance(hint, str):
             return cls.from_string(hint)
+        if isinstance(hint, RecursiveAlias):
+            return cls(hint.name, RecursiveAlias, nested=[hint.value])
         if isinstance(hint, collections.abc.Sequence):
             if sequence_is_union:
                 return cls.from_sequence(cls._union_params(hint))
@@ -409,6 +517,13 @@ class TypeInfo:
         else:
             name, hint = str(hint), NOT_SET
         return cls(name, hint, alias=alias)
+
+    @classmethod
+    def _resolve_type_alias(cls, alias):
+        try:
+            return resolve_type_alias(alias)
+        except ValueError as err:
+            raise DataError(str(err))
 
     @classmethod
     def _union_params(cls, nested):
@@ -455,7 +570,7 @@ class TypeInfo:
         if self.is_union:
             return " | ".join(str(n) for n in self.nested)
         name = self.name or ""
-        if self.nested is None:
+        if self.nested is None or self.type is RecursiveAlias:
             return name
         return f"{name}[{', '.join(str(n) for n in self.nested)}]"
 
@@ -1371,6 +1486,25 @@ class LiteralConverter(TypeConverter):
         if matches:
             raise ValueError("No unique match found.")
         raise ValueError
+
+
+@TypeConverter.register
+class RecursiveConverter(TypeConverter):
+    type = RecursiveAlias
+
+    def _get_type_name(self):
+        return self.type_info.name
+
+    def _handles_value(self, value):
+        return True
+
+    def _get_nested(self, type_info, custom_converters):
+        return None
+
+    def _convert(self, value):
+        info = TypeInfo.from_type_hint(self.type_info.nested[0])
+        converter = TypeConverter.converter_for(info, reraise_fatal=True)
+        return converter.convert(value)
 
 
 class SecretConverter(TypeConverter):

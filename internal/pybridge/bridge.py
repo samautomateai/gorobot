@@ -267,14 +267,16 @@ def _safe_repr(value):
 
 
 def _encode(value):
+    if isinstance(value, int) and not isinstance(value, bool) and not -2**63 <= value < 2**63:
+        return _encode_ref(value)  # Python integers are unbounded.
     if value is None or isinstance(value, (bool, int, float, str)):
         if isinstance(value, float) and value != value:
             return {"__float__": "nan"}
         if isinstance(value, float) and value in (float("inf"), float("-inf")):
             return {"__float__": "inf" if value > 0 else "-inf"}
         return value
-    if isinstance(value, (bytes, bytearray)):
-        return {"__bytes__": base64.b64encode(bytes(value)).decode("ascii")}
+    if type(value) is bytes:
+        return {"__bytes__": base64.b64encode(value).decode("ascii")}
     if isinstance(value, tuple):
         return {"__tuple__": [encode(v) for v in value]}
     if type(value) in (set, frozenset):
@@ -311,6 +313,11 @@ def decode(value):
             if "__list__" in value:
                 _DECODED[oid] = result = []
                 result.extend(decode(v) for v in value["__list__"])
+            elif "__tuple__" in value:
+                _DECODED[oid] = tuple(decode(v) for v in value["__tuple__"])
+            elif "__set__" in value:
+                items = [decode(v) for v in value["__set__"]]
+                _DECODED[oid] = frozenset(items) if value.get("frozen") else set(items)
             else:
                 items = [(decode(k), decode(v)) for k, v in value["__dict__"]]
                 _DECODED[oid] = _DotDict(items) if value.get("dot") else dict(items)
@@ -326,6 +333,8 @@ def decode(value):
             return base64.b64decode(value["__bytes__"])
         if "__tuple__" in value:
             return tuple(decode(v) for v in value["__tuple__"])
+        if "__generator__" in value:
+            return eval("(item for item in items)", {"items": [decode(v) for v in value["__generator__"]]})
         if "__set__" in value:
             items = [decode(v) for v in value["__set__"]]
             return frozenset(items) if value.get("frozen") else set(items)

@@ -172,7 +172,7 @@ func TestEvaluateRepr(t *testing.T) {
 		"isinstance([], dict)":                         "False",
 		"type(1)":                                      `<class 'int'>`,
 		"type([]) == list":                             "True",
-		"bytes(bytearray(int(i) for i in [72, 255]))":  `b'H\xff'`,
+		"bytes(list(int(i) for i in [72, 255]))":       `b'H\xff'`,
 		"bytes(2)":                                     `b'\x00\x00'`,
 		"bytes('ä', 'latin-1')":                        `b'\xe4'`,
 		"bytes('ä', 'utf-8')":                          `b'\xc3\xa4'`,
@@ -819,5 +819,22 @@ func TestSetValues(t *testing.T) {
 		if err == nil || !strings.HasPrefix(err.Error(), want) {
 			t.Errorf("%s: got %v %v want %s", src, Repr(v), err, want)
 		}
+	}
+}
+
+func TestBigIntegersAreReported(t *testing.T) {
+	for _, src := range []string{"10**400", "9223372036854775807 + 1", "-9223372036854775807 - 2", "2**62 * 4", "1 << 64", "3 << 62"} {
+		if _, err := Evaluate(src, nil); err == nil || !strings.HasPrefix(err.Error(), "OverflowError") {
+			t.Errorf("%s: %v", src, err)
+		}
+	}
+	for src, want := range map[string]string{"1**1000": "1", "0**5": "0", "0 << 80": "0", "2**62": "4611686018427387904", "-1 * -5": "5", "5 - 7": "-2"} {
+		v, err := Evaluate(src, nil)
+		if err != nil || Repr(v) != want {
+			t.Errorf("%s: %v %v", src, Repr(v), err)
+		}
+	}
+	if _, err := Evaluate("1 << -1", nil); err == nil {
+		t.Error("negative shift")
 	}
 }

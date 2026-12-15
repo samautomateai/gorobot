@@ -76,9 +76,6 @@ func init() {
 		}),
 		"list":  Callable(func(args []any, _ map[string]any) (any, error) { return seqFrom(args, false) }),
 		"bytes": Callable(func(args []any, _ map[string]any) (any, error) { return bytesFrom(args) }),
-		"bytearray": Callable(func(args []any, _ map[string]any) (any, error) {
-			return bytesFrom(args)
-		}),
 		"tuple": Callable(func(args []any, _ map[string]any) (any, error) { return seqFrom(args, true) }),
 		"set": Callable(func(args []any, _ map[string]any) (any, error) {
 			l, err := seqFrom(args, false)
