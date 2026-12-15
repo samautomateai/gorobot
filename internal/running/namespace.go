@@ -24,22 +24,72 @@ type LibKeyword struct {
 	// used by Run Keyword If style keywords whose branches must not be resolved eagerly.
 	Lazy bool
 	// Types documents argument types (used by libdoc).
-	Types map[string]string
+	Types  map[string]string
+	emb    *EmbeddedArgs
+	embErr string
+}
+
+func (k *LibKeyword) embeddedArgs() *EmbeddedArgs { return k.emb }
+
+// validateLibraryEmbedded is TestLibrary._validate_embedded.
+func validateLibraryEmbedded(k *LibKeyword) string {
+	if k.Spec.VarArgs == "" && len(k.emb.Args) > len(k.Spec.Positional) {
+		return "Keyword must accept at least as many positional arguments as it has embedded arguments."
+	}
+	for i, typ := range k.emb.Types {
+		if typ != "" {
+			return fmt.Sprintf("Library keywords do not support type information with embedded arguments like '${%s: %s}'. Use type hints with function arguments instead.", k.emb.Args[i], typ)
+		}
+	}
+	return ""
 }
 
 // Library is a keyword library.
 type Library struct {
-	Name     string
+	Name string
+	Real string // original name when imported with an alias
+	// Errors are keyword creation problems reported when the library is
+	// imported (TestLibrary._adding_keyword_failed).
+	Errors   []string
 	Standard bool
 	Keywords []*LibKeyword
 	index    map[string]*LibKeyword
 }
 
+// RealName is the library name before a possible alias.
+func (l *Library) RealName() string {
+	if l.Real != "" {
+		return l.Real
+	}
+	return l.Name
+}
+
 // NewLibrary builds a library from keyword definitions.
 func NewLibrary(name string, standard bool, kws []*LibKeyword) *Library {
-	l := &Library{Name: name, Standard: standard, Keywords: kws, index: map[string]*LibKeyword{}}
+	l := &Library{Name: name, Standard: standard, index: map[string]*LibKeyword{}}
 	for _, k := range kws {
-		l.index[normName(k.Name)] = k
+		if strings.Contains(k.Name, "${") && k.emb == nil && k.embErr == "" {
+			if e, err := ParseEmbedded(k.Name); err != nil {
+				k.embErr = err.Error()
+			} else {
+				k.emb = e
+			}
+		}
+		if k.emb != nil {
+			if msg := validateLibraryEmbedded(k); msg != "" {
+				l.Errors = append(l.Errors, fmt.Sprintf("Adding keyword '%s' failed: %s", k.Name, msg))
+				continue
+			}
+		} else if first, ok := l.index[normName(k.Name)]; ok {
+			// TestLibrary._handle_duplicates
+			msg := "Keyword with same name defined multiple times."
+			first.embErr = msg
+			l.Errors = append(l.Errors, fmt.Sprintf("Adding keyword '%s' failed: %s", k.Name, msg))
+			continue
+		} else {
+			l.index[normName(k.Name)] = k
+		}
+		l.Keywords = append(l.Keywords, k)
 	}
 	return l
 }
@@ -69,12 +119,13 @@ type Namespace struct {
 }
 
 type handler struct {
-	user     *UserKeyword
-	lib      *LibKeyword
-	library  *Library
-	resource string
-	embedded []string
-	name     string
+	user      *UserKeyword
+	lib       *LibKeyword
+	library   *Library
+	resource  string
+	suiteFile bool // user keyword defined in the suite file itself
+	embedded  []string
+	name      string
 }
 
 func (h *handler) owner() string {
@@ -84,11 +135,16 @@ func (h *handler) owner() string {
 	return h.resource
 }
 
+// fullName is KeywordImplementation.full_name: suite file keywords have no
+// owner name.
 func (h *handler) fullName() string {
 	if h.library != nil {
 		return h.library.Name + "." + h.lib.Name
 	}
-	return h.user.Name
+	if h.suiteFile || h.resource == "" {
+		return h.user.Name
+	}
+	return h.resource + "." + h.user.Name
 }
 
 func (r *Runner) newNamespace(s *Suite) *Namespace {
@@ -199,7 +255,12 @@ func (r *Runner) importLibrary(ns *Namespace, name string, args []any, alias str
 		return dataErrorf("Initializing library '%s' with arguments %s failed: %v", name, pyexpr.Repr(pyexpr.NewList(args...)), err)
 	}
 	if alias != "" {
+		real := lib.RealName()
 		lib = NewLibrary(alias, lib.Standard, lib.Keywords)
+		lib.Real = real
+	}
+	for _, e := range lib.Errors {
+		r.reportError(fmt.Sprintf("Error in library '%s': %s", lib.Name, e))
 	}
 	ns.libraries = append(ns.libraries, lib)
 	ns.aliases[normName(lib.Name)] = lib
@@ -309,29 +370,50 @@ func FromJSON(v any) any {
 	return v
 }
 
-// findKeyword resolves a keyword name in the namespace.
+// findKeyword resolves a keyword name in the namespace. It ports
+// robot.running.namespace.KeywordStore._get_runner: BDD prefixes first, then
+// the suite file, explicit Owner.Name references, resource files and finally
+// libraries.
 func (r *Runner) findKeyword(name string) (*handler, error) {
-	h, err := r.findKeywordExact(name)
-	if h != nil || err != nil {
-		return h, err
+	if r.ns == nil {
+		r.ns = r.newNamespace(&Suite{Resource: &ResourceFile{}})
 	}
-	// Mirrors Namespace._get_bdd_style_runner: try the longest matching
-	// prefix first, then every matching prefix individually.
-	norm := syntax.PyTitle(strings.Join(strings.Fields(name), " "))
-	for _, p := range syntax.Active.BDDPrefixes() {
+	if name == "" {
+		return nil, failf("Keyword name cannot be empty.")
+	}
+	if h, err := r.bddRunner(name); h != nil || err != nil {
+		if h != nil {
+			c := *h
+			c.name = name
+			return &c, nil
+		}
+		return nil, err
+	}
+	return r.findKeywordExact(name)
+}
+
+// bddRunner is Namespace._get_bdd_style_runner.
+func (r *Runner) bddRunner(name string) (*handler, error) {
+	prefixes := syntax.Active.BDDPrefixes()
+	matched := false
+	for _, p := range prefixes {
 		if rest, ok := bddRest(name, p); ok {
-			h, err := r.findKeywordExact(rest)
-			if h != nil || err != nil {
+			matched = true
+			if h, err := r.findKeywordExact(rest); h != nil || err != nil {
 				return h, err
 			}
-			for _, q := range syntax.Active.BDDPrefixes() {
-				if strings.HasPrefix(norm, q+" ") {
-					if h, err := r.findKeywordExact(norm[len(q)+1:]); h != nil || err != nil {
-						return h, err
-					}
-				}
+			break
+		}
+	}
+	if !matched {
+		return nil, nil
+	}
+	norm := syntax.PyTitle(strings.Join(strings.Fields(name), " "))
+	for _, q := range prefixes {
+		if strings.HasPrefix(norm, q+" ") {
+			if h, err := r.findKeywordExact(norm[len(q)+1:]); h != nil || err != nil {
+				return h, err
 			}
-			return nil, nil
 		}
 	}
 	return nil, nil
@@ -341,150 +423,291 @@ func (r *Runner) findKeywordExact(name string) (*handler, error) {
 	if r.ns == nil {
 		r.ns = r.newNamespace(&Suite{Resource: &ResourceFile{}})
 	}
-	ns := r.ns
 	if name == "" {
 		return nil, failf("Keyword name cannot be empty.")
 	}
-	// Keywords in the same resource file as the running keyword win.
-	if kw := r.currentUserKeyword(); kw != nil && kw.Source != ns.suite.Source {
-		for _, rf := range ns.resources {
-			if rf.Source == kw.Source {
-				if h, err := findInUser(rf.Keywords, name, rf.Name); h != nil || err != nil {
-					return h, err
-				}
-			}
-		}
-	}
-	if h, err := findInUser(ns.keywords, name, ns.suite.Resource.Name); h != nil || err != nil {
+	if h, err := r.fromSuiteFile(name); h != nil || err != nil {
 		return h, err
 	}
+	if strings.Contains(name, ".") {
+		if h, err := r.explicitKeyword(name); h != nil || err != nil {
+			return h, err
+		}
+	}
+	if h, err := r.fromResources(name); h != nil || err != nil {
+		return h, err
+	}
+	return r.fromLibraries(name)
+}
+
+func (r *Runner) fromSuiteFile(name string) (*handler, error) {
+	found := userKeywords(r.ns.keywords, name, "", true)
+	if len(found) > 1 {
+		found = selectBestMatches(found)
+		if len(found) > 1 {
+			return nil, multipleError(name, found, true)
+		}
+	}
+	if len(found) == 1 {
+		return found[0], nil
+	}
+	return nil, nil
+}
+
+func (r *Runner) fromResources(name string) (*handler, error) {
 	var found []*handler
-	for _, rf := range ns.resources {
-		h, err := findInUser(rf.Keywords, name, rf.Name)
-		if err != nil {
-			return nil, err
-		}
-		if h != nil {
-			found = append(found, h)
-		}
-	}
-	if len(found) == 1 {
-		return found[0], nil
+	for _, rf := range r.ns.resources {
+		found = append(found, userKeywords(rf.Keywords, name, rf.Name, false)...)
 	}
 	if len(found) > 1 {
-		if h := r.bySearchOrder(found); h != nil {
-			return h, nil
-		}
-		return nil, multipleError(name, found)
-	}
-	for _, lib := range ns.libraries {
-		if k := lib.Find(name); k != nil {
-			found = append(found, &handler{lib: k, library: lib, name: k.Name})
-		}
-	}
-	if len(found) > 1 {
-		if h := r.bySearchOrder(found); h != nil {
-			return h, nil
-		}
-		var custom []*handler
-		for _, h := range found {
-			if !h.library.Standard {
-				custom = append(custom, h)
-			}
-		}
-		if len(custom) == 1 {
-			return custom[0], nil
-		}
-		return nil, multipleError(name, found)
-	}
-	if len(found) == 1 {
-		return found[0], nil
-	}
-	// Full name: Owner.Keyword
-	for i := strings.LastIndex(name, "."); i > 0; i = strings.LastIndex(name[:i], ".") {
-		owner, kwName := name[:i], name[i+1:]
-		if lib, ok := ns.aliases[normName(owner)]; ok {
-			if k := lib.Find(kwName); k != nil {
-				return &handler{lib: k, library: lib, name: k.Name}, nil
-			}
-		}
-		for _, rf := range append([]*ResourceFile{ns.suite.Resource}, ns.resources...) {
-			if normName(rf.Name) == normName(owner) {
-				if h, err := findInUser(rf.Keywords, kwName, rf.Name); h != nil || err != nil {
-					return h, err
+		found = r.filterSearchOrder(found)
+		if len(found) > 1 {
+			found = r.prioritizeSameFileOrPublic(found)
+			if len(found) > 1 {
+				found = selectBestMatches(found)
+				if len(found) > 1 {
+					return nil, multipleError(name, found, true)
 				}
 			}
 		}
 	}
+	if len(found) == 1 {
+		return found[0], nil
+	}
 	return nil, nil
 }
 
-func (r *Runner) bySearchOrder(found []*handler) *handler {
-	for _, o := range r.ns.order {
-		for _, h := range found {
-			if normName(h.owner()) == normName(o) {
-				return h
+func (r *Runner) fromLibraries(name string) (*handler, error) {
+	var found []*handler
+	for _, lib := range r.ns.libraries {
+		found = append(found, libraryKeywords(lib, name)...)
+	}
+	if len(found) > 1 {
+		found = r.filterSearchOrder(found)
+		if len(found) > 1 {
+			found = selectBestMatches(found)
+			if len(found) > 1 {
+				found = filterStdlib(found)
+				if len(found) > 1 {
+					return nil, multipleError(name, found, true)
+				}
 			}
 		}
 	}
-	return nil
+	if len(found) == 1 {
+		return found[0], nil
+	}
+	return nil, nil
 }
 
-func multipleError(name string, found []*handler) error {
+// explicitKeyword is KeywordStore._get_explicit_runner.
+func (r *Runner) explicitKeyword(name string) (*handler, error) {
+	tokens := strings.Split(name, ".")
+	var found []*handler
+	for i := 1; i < len(tokens); i++ {
+		owner, kwName := strings.Join(tokens[:i], "."), strings.Join(tokens[i:], ".")
+		for _, lib := range r.ns.libraries {
+			if eqName(lib.Name, owner) {
+				found = append(found, libraryKeywords(lib, kwName)...)
+			}
+		}
+		for _, rf := range r.ns.resources {
+			if eqName(rf.Name, owner) {
+				found = append(found, userKeywords(rf.Keywords, kwName, rf.Name, false)...)
+			}
+		}
+	}
+	switch len(found) {
+	case 0:
+		return nil, nil
+	case 1:
+		return found[0], nil
+	}
+	matches := selectBestMatches(found)
+	if len(matches) > 1 {
+		return nil, multipleError(name, found, false)
+	}
+	return matches[0], nil
+}
+
+// eqName is robot.utils.eq: case and space insensitive comparison.
+func eqName(a, b string) bool {
+	return strings.EqualFold(strings.Join(strings.Fields(a), ""), strings.Join(strings.Fields(b), ""))
+}
+
+// userKeywords is KeywordCache.find for user keywords: a normal keyword
+// matching the normalized name wins, otherwise all matching embedded ones.
+func userKeywords(kws []*UserKeyword, name, owner string, suiteFile bool) []*handler {
+	n := normName(name)
+	for _, k := range kws {
+		if k.emb == nil && normName(k.Name) == n {
+			return []*handler{{user: k, resource: owner, suiteFile: suiteFile, name: k.Name}}
+		}
+	}
+	var out []*handler
+	for _, k := range kws {
+		if k.emb == nil {
+			continue
+		}
+		if vals, ok := k.emb.Parse(name); ok && len(vals) > 0 {
+			out = append(out, &handler{user: k, resource: owner, suiteFile: suiteFile, embedded: vals, name: name})
+		}
+	}
+	return out
+}
+
+func libraryKeywords(lib *Library, name string) []*handler {
+	if k := lib.Find(name); k != nil {
+		return []*handler{{lib: k, library: lib, name: k.Name}}
+	}
+	var out []*handler
+	for _, k := range lib.Keywords {
+		e := k.embeddedArgs()
+		if e == nil {
+			continue
+		}
+		if vals, ok := e.Parse(name); ok && len(vals) > 0 {
+			out = append(out, &handler{lib: k, library: lib, embedded: vals, name: name})
+		}
+	}
+	return out
+}
+
+// keywordError is the keyword's own error (kw.error in Robot Framework).
+func (h *handler) keywordError() string {
+	if h.lib != nil {
+		return h.lib.embErr
+	}
+	return h.user.Error
+}
+
+func (h *handler) defName() string {
+	if h.lib != nil {
+		return h.lib.Name
+	}
+	return h.user.Name
+}
+
+func (h *handler) emb() *EmbeddedArgs {
+	if h.lib != nil {
+		return h.lib.embeddedArgs()
+	}
+	return h.user.emb
+}
+
+// matches is KeywordImplementation.matches.
+func (h *handler) matches(name string) bool {
+	if e := h.emb(); e != nil {
+		return e.Matches(name)
+	}
+	return normName(h.defName()) == normName(name)
+}
+
+// selectBestMatches is KeywordStore._select_best_matches.
+func selectBestMatches(found []*handler) []*handler {
+	var normal []*handler
+	for _, h := range found {
+		if h.emb() == nil {
+			normal = append(normal, h)
+		}
+	}
+	if len(normal) > 0 {
+		return normal
+	}
+	better := func(c, o *handler) bool { return o.matches(c.defName()) && !c.matches(o.defName()) }
+	var out []*handler
+	for _, c := range found {
+		worse := false
+		for _, o := range found {
+			if c != o && better(o, c) && !better(c, o) {
+				worse = true
+				break
+			}
+		}
+		if !worse {
+			out = append(out, c)
+		}
+	}
+	if len(out) == 0 {
+		return found
+	}
+	return out
+}
+
+func (r *Runner) filterSearchOrder(found []*handler) []*handler {
+	for _, o := range r.ns.order {
+		var matches []*handler
+		for _, h := range found {
+			if eqName(h.owner(), o) {
+				matches = append(matches, h)
+			}
+		}
+		if len(matches) > 0 {
+			return matches
+		}
+	}
+	return found
+}
+
+// prioritizeSameFileOrPublic is KeywordStore._prioritize_same_file_or_public.
+func (r *Runner) prioritizeSameFileOrPublic(found []*handler) []*handler {
+	if kw := r.currentUserKeyword(); kw != nil {
+		var same []*handler
+		for _, h := range found {
+			if h.user != nil && h.user.Source == kw.Source {
+				same = append(same, h)
+			}
+		}
+		if len(same) > 0 {
+			return same
+		}
+	}
+	var public []*handler
+	for _, h := range found {
+		if h.user == nil || !hasTag(h.user.Tags, "robot:private") {
+			public = append(public, h)
+		}
+	}
+	if len(public) > 0 {
+		return public
+	}
+	return found
+}
+
+// filterStdlib is KeywordStore._filter_stdlib_handler: with exactly two
+// matches, a custom library keyword wins over a standard library one.
+func filterStdlib(found []*handler) []*handler {
+	if len(found) != 2 {
+		return found
+	}
+	std := func(h *handler) bool { return h.library.Standard && !strings.EqualFold(h.library.RealName(), "Remote") }
+	switch {
+	case std(found[0]) && !std(found[1]):
+		return found[1:]
+	case std(found[1]) && !std(found[0]):
+		return found[:1]
+	}
+	return found
+}
+
+// multipleError is KeywordStore._raise_multiple_keywords_found.
+func multipleError(name string, found []*handler, implicit bool) error {
+	embedded := false
+	for _, h := range found {
+		embedded = embedded || h.emb() != nil
+	}
+	msg := fmt.Sprintf("Multiple keywords with name '%s' found", name)
+	if embedded {
+		msg = fmt.Sprintf("Multiple keywords matching name '%s' found", name)
+	} else if implicit {
+		msg += ". Give the full name of the keyword you want to use"
+	}
 	var names []string
 	for _, h := range found {
-		names = append(names, h.owner()+"."+h.name)
+		names = append(names, h.fullName())
 	}
 	sort.Strings(names)
-	return failf("Multiple keywords with name '%s' found. Give the full name of the keyword you want to use:\n    %s", name, strings.Join(names, "\n    "))
-}
-
-func findInUser(kws []*UserKeyword, name, owner string) (*handler, error) {
-	n := normName(name)
-	var exact []*UserKeyword
-	for _, k := range kws {
-		if k.embedded == nil && normName(k.Name) == n {
-			exact = append(exact, k)
-		}
-	}
-	if len(exact) > 0 {
-		if len(exact) > 1 {
-			return nil, failf("Keyword with same name defined multiple times.")
-		}
-		return &handler{user: exact[0], resource: owner, name: exact[0].Name}, nil
-	}
-	var matches []*handler
-	for _, k := range kws {
-		if vals, ok := k.Embedded(name); ok {
-			matches = append(matches, &handler{user: k, resource: owner, embedded: vals, name: name})
-		}
-	}
-	if len(matches) == 1 {
-		return matches[0], nil
-	}
-	if len(matches) > 1 {
-		// Prefer the match with the longest literal (most specific) text.
-		// Prefer the keyword with more literal (non-argument) text.
-		score := func(k *UserKeyword) int { return len(embeddedRe.ReplaceAllString(k.Name, "")) }
-		best, bestScore, tie := matches[0], -1, false
-		for _, m := range matches {
-			l := score(m.user)
-			if l > bestScore {
-				best, bestScore, tie = m, l, false
-			} else if l == bestScore {
-				tie = true
-			}
-		}
-		if tie {
-			var names []string
-			for _, m := range matches {
-				names = append(names, m.user.Name)
-			}
-			return nil, failf("Multiple keywords matching name '%s' found:\n    %s", name, strings.Join(names, "\n    "))
-		}
-		return best, nil
-	}
-	return nil, nil
+	return failf("%s", strings.Join(append([]string{msg + ":"}, names...), "\n    "))
 }
 
 // setVariableSection resolves a *** Variables *** section into the suite scope.

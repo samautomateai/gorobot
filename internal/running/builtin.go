@@ -1401,6 +1401,12 @@ func newBuiltIn() *Library {
 				}
 				return nil, failf("No keyword with name '%s' found.", a.Str("name"))
 			}
+			if kwErr := h.keywordError(); kwErr != "" {
+				if m, ok := optString(a.Get("msg")); ok {
+					return nil, &ExecError{Message: m}
+				}
+				return nil, failf("%s", kwErr)
+			}
 			return nil, nil
 		}),
 		kw("Import Resource", "path", "Imports a resource file with the given path.", func(r *Runner, a *Bound) (any, error) {

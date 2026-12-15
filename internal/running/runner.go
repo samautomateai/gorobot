@@ -777,26 +777,15 @@ func (r *Runner) finish(res *Result, err error) error {
 func (r *Runner) runTemplated(st Step) error {
 	// With a template every cell is an argument; cells that looked like
 	// assignments are arguments too (KeywordCallLexer._lex_as_template).
-	args := append([]string{}, st.Assign...)
+	targs := append([]string{}, st.Assign...)
 	if st.Name != "" || len(st.Args) > 0 {
-		args = append(args, st.Name)
+		targs = append(targs, st.Name)
 	}
-	args = append(args, st.Args...)
-	if len(args) == 0 {
+	targs = append(targs, st.Args...)
+	if len(targs) == 0 {
 		return nil
 	}
-	name := r.template
-	if embeddedRe.MatchString(name) {
-		i := 0
-		name = embeddedRe.ReplaceAllStringFunc(name, func(m string) string {
-			if i < len(args) {
-				i++
-				return args[i-1]
-			}
-			return m
-		})
-		args = args[i:]
-	}
+	name, args := formatTemplate(r.template, targs)
 	return r.runKeywordStep(Step{Kind: "KEYWORD", Name: name, Args: args, Line: st.Line})
 }
 
@@ -832,6 +821,9 @@ func (r *Runner) runKeywordStep(st Step) error {
 func (r *Runner) describe(res *Result, h *handler) {
 	if h.library != nil {
 		res.Name, res.Owner, res.Doc = h.lib.Name, h.library.Name, firstLine(h.lib.Doc)
+		if h.embedded != nil {
+			res.SourceName, res.Name = h.lib.Name, h.name
+		}
 		return
 	}
 	res.Owner = h.resource
@@ -983,6 +975,31 @@ func (r *Runner) expandItems(items []argItem, spec ArgSpec, lazy bool) ([]argIte
 // invoke runs a resolved keyword handler with call items.
 func (r *Runner) invoke(h *handler, items []argItem, res *Result) (any, error) {
 	if h.lib != nil {
+		if h.lib.embErr != "" {
+			return nil, &ExecError{Message: h.lib.embErr, Syntax: true}
+		}
+		if h.embedded != nil {
+			// LibraryKeyword EmbeddedArgumentsRunner: embedded values come
+			// first as positional arguments. They are resolved as scalars, so
+			// list and dictionary variables are not expanded.
+			var emb []argItem
+			for _, raw := range h.embedded {
+				v, err := r.res.ReplaceScalar(raw)
+				if err != nil {
+					return nil, err
+				}
+				emb = append(emb, argItem{value: v})
+			}
+			// ArgumentSpec.embedded: counts in errors exclude embedded args.
+			normal, err := r.expandItems(items, h.lib.Spec, h.lib.Lazy)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := bind(h.fullName(), h.lib.Spec.withoutPositional(len(emb)), normal); err != nil {
+				return nil, err
+			}
+			items = append(emb, items...)
+		}
 		items, err := r.expandItems(items, h.lib.Spec, h.lib.Lazy)
 		if err != nil {
 			return nil, err
@@ -1017,19 +1034,8 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 	if err != nil {
 		return nil, &ExecError{Message: err.Error(), Syntax: true}
 	}
-	var embedVals []any
-	if h.embedded != nil {
-		if len(items) > 0 {
-			return nil, failf("Keyword '%s' expected 0 arguments, got %d.", k.Name, len(items))
-		}
-		for _, raw := range h.embedded {
-			v, err := r.res.ReplaceScalar(raw)
-			if err != nil {
-				return nil, err
-			}
-			embedVals = append(embedVals, v)
-		}
-	}
+	// Normal arguments are resolved before embedded ones, as in
+	// EmbeddedArgumentsRunner._resolve_arguments.
 	items, err = r.expandItems(items, spec, false)
 	if err != nil {
 		return nil, err
@@ -1038,13 +1044,30 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 	if err != nil {
 		return nil, err
 	}
+	var embedVals []any
+	if h.embedded != nil && k.emb != nil {
+		for i, raw := range h.embedded {
+			v, err := r.res.ReplaceScalar(raw)
+			if err != nil {
+				return nil, err
+			}
+			if typ := k.emb.Types[i]; typ != "" {
+				converted, err := convertTyped(v, typ)
+				if err != nil {
+					return nil, failf("ValueError: Argument '%s' got value '%s' that cannot be converted to %s.", k.emb.Args[i], pyexpr.Str(v), typeDisplay(typ))
+				}
+				v = converted
+			}
+			embedVals = append(embedVals, v)
+		}
+	}
 	if len(k.Body) == 0 && len(k.Return) == 0 {
 		return nil, &ExecError{Message: "User keyword cannot be empty.", Syntax: true}
 	}
 	r.scopes.StartKeyword()
 	defer r.scopes.EndKeyword()
-	for i, name := range k.embedVars {
-		r.scopes.SetLocal(name, embedVals[i])
+	for i, v := range embedVals {
+		r.scopes.SetLocal(k.emb.Args[i], v)
 	}
 	setArg := func(p string, v any) error {
 		name, typ := splitTyped(p)
@@ -1640,4 +1663,30 @@ func (r *Runner) testOrTask(text string) string {
 		word = "Task"
 	}
 	return strings.ReplaceAll(text, "{Test}", word)
+}
+
+// formatTemplate is TestCaseBuilder._format_template: embedded ${args} in the
+// template name are replaced only when their count equals the argument count.
+func formatTemplate(template string, args []string) (string, []string) {
+	var matches []variables.Match
+	for pos := 0; ; {
+		m, ok := searchIdentifier(template, pos, '$')
+		if !ok {
+			break
+		}
+		matches = append(matches, m)
+		pos = m.End
+	}
+	if len(matches) == 0 || len(matches) != len(args) {
+		return template, args
+	}
+	var b strings.Builder
+	pos := 0
+	for i, m := range matches {
+		b.WriteString(template[pos:m.Start])
+		b.WriteString(args[i])
+		pos = m.End
+	}
+	b.WriteString(template[pos:])
+	return b.String(), nil
 }

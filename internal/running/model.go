@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -75,10 +74,7 @@ type UserKeyword struct {
 	Source   string
 	Owner    string
 	Error    string
-	embedded *regexp.Regexp
-	// embeddedLoose lets ${variables} in a call match any custom pattern.
-	embeddedLoose *regexp.Regexp
-	embedVars     []string
+	emb      *EmbeddedArgs
 }
 
 // Import is a Library, Resource or Variables import.
@@ -420,12 +416,25 @@ func parseFile(path, source, kind string) (*Suite, error) {
 	}
 	applySettings(suite, model.Settings, kind)
 	suite.Resource.Variables = model.Variables
+	seen := map[string]*UserKeyword{}
 	for _, def := range model.Keywords {
 		if strings.TrimSpace(def.Name) == "" {
 			suite.Resource.Errors = append(suite.Resource.Errors, fmt.Sprintf("Error in file '%s' on line %d: Creating keyword '' failed: User keyword name cannot be empty.", path, def.Line))
 			continue
 		}
-		suite.Resource.Keywords = append(suite.Resource.Keywords, buildKeyword(def, path, suite.Resource.Name))
+		kw := buildKeyword(def, path, suite.Resource.Name)
+		if kw.emb == nil {
+			// KeywordBuilder._handle_duplicates: the first definition stays
+			// but fails when used; later ones are dropped.
+			if first, ok := seen[normName(kw.Name)]; ok {
+				msg := "Keyword with same name defined multiple times."
+				first.Error = msg
+				suite.Resource.Errors = append(suite.Resource.Errors, fmt.Sprintf("Error in file '%s' on line %d: Creating keyword '%s' failed: %s", path, def.Line, kw.Name, msg))
+				continue
+			}
+			seen[normName(kw.Name)] = kw
+		}
+		suite.Resource.Keywords = append(suite.Resource.Keywords, kw)
 	}
 	for _, def := range model.Tests {
 		suite.Tests = append(suite.Tests, buildTest(def))
@@ -551,8 +560,6 @@ func buildTest(def syntax.Definition) *Test {
 	return t
 }
 
-var embeddedRe = regexp.MustCompile(`\$\{([^}:]+)(?::((?:[^{}]|\{[^{}]*\})*))?\}`)
-
 func buildKeyword(def syntax.Definition, source, owner string) *UserKeyword {
 	k := &UserKeyword{Name: def.Name, Line: def.Line, Source: source, Owner: owner}
 	checker := newSettingChecker(keywordSettings)
@@ -586,56 +593,27 @@ func buildKeyword(def syntax.Definition, source, owner string) *UserKeyword {
 			}
 		}
 	}
-	if embeddedRe.MatchString(k.Name) {
+	if strings.Contains(k.Name, "${") {
 		k.compileEmbedded()
 	}
 	return k
 }
 
 func (k *UserKeyword) compileEmbedded() {
-	var pattern, loose strings.Builder
-	pattern.WriteString("(?i)^")
-	loose.WriteString("(?i)^")
-	pos := 0
-	for _, loc := range embeddedRe.FindAllStringSubmatchIndex(k.Name, -1) {
-		literal := regexp.QuoteMeta(k.Name[pos:loc[0]])
-		pattern.WriteString(literal)
-		loose.WriteString(literal)
-		name := k.Name[loc[2]:loc[3]]
-		custom := ".*?"
-		if loc[4] >= 0 {
-			custom = k.Name[loc[4]:loc[5]]
-		}
-		k.embedVars = append(k.embedVars, name)
-		pattern.WriteString("(" + custom + ")")
-		loose.WriteString(`((?:` + custom + `)|(?:[$@&%]\{[^}]*\}(?:\[[^\]]*\])*))`)
-		pos = loc[1]
-	}
-	tail := regexp.QuoteMeta(k.Name[pos:]) + "$"
-	pattern.WriteString(tail)
-	loose.WriteString(tail)
-	re, err := regexp.Compile(pattern.String())
+	e, err := ParseEmbedded(k.Name)
 	if err != nil {
-		k.Error = fmt.Sprintf("Compiling embedded arguments regexp failed: %v", err)
+		k.Error = err.Error()
 		return
 	}
-	k.embedded = re
-	k.embeddedLoose, _ = regexp.Compile(loose.String())
+	k.emb = e
 }
 
 // Embedded returns the embedded argument values if name matches.
 func (k *UserKeyword) Embedded(name string) ([]string, bool) {
-	if k.embedded == nil {
+	if k.emb == nil {
 		return nil, false
 	}
-	m := k.embedded.FindStringSubmatch(name)
-	if m == nil && k.embeddedLoose != nil && strings.Contains(name, "{") {
-		m = k.embeddedLoose.FindStringSubmatch(name)
-	}
-	if m == nil {
-		return nil, false
-	}
-	return m[1:], true
+	return k.emb.Parse(name)
 }
 
 func convertBody(nodes []syntax.Node) []Step {

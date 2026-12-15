@@ -161,7 +161,13 @@ func TestEvaluateRepr(t *testing.T) {
 		"isinstance(True, int)":                        "True",
 		"isinstance('a', (int, str))":                  "True",
 		"isinstance([], dict)":                         "False",
-		"type(1)":                                      `"<class 'int'>"`,
+		"type(1)":                                      `<class 'int'>`,
+		"type([]) == list":                             "True",
+		"type(1).__name__":                             "'int'",
+		"type(type(1)).__name__":                       "'type'",
+		"type(1)('5')":                                 "5",
+		"isinstance('x', (int, str))":                  "True",
+		"type(None).__name__":                          "'NoneType'",
 		"chr(65) + str(ord('a'))":                      "'A97'",
 		"hex(255) + hex(-1)":                           "'0xff-0x1'",
 		"format(3.14159, '.2f')":                       "'3.14'",
@@ -607,5 +613,13 @@ func TestValueHelpers(t *testing.T) {
 	}
 	if s := rsplitWhitespace("a", 3); len(s) != 1 {
 		t.Fatal("rsplit")
+	}
+}
+
+func TestTypeObjectErrors(t *testing.T) {
+	for _, src := range []string{"type(1).nope", "type(None)()"} {
+		if _, err := Evaluate(src, testEnv()); err == nil {
+			t.Errorf("%s: expected error", src)
+		}
 	}
 }

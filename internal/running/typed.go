@@ -7,7 +7,7 @@ import (
 	"github.com/samautomateai/gorobot/internal/pyexpr"
 )
 
-var typeRe = regexp.MustCompile(`^[A-Za-z_][\w\[\], |.]*$`)
+var typeRe = regexp.MustCompile(`^[A-Za-z_][\w\[\], |.'"-]*$`)
 
 // splitTyped separates "name: type" (Robot Framework 7.3 typed variables).
 func splitTyped(base string) (string, string) {
@@ -30,6 +30,16 @@ var typeNames = map[string]string{
 
 // typeDisplay returns the Robot Framework display name of a type spec.
 func typeDisplay(typ string) string {
+	if lits, ok := literalValues(typ); ok {
+		names := make([]string, len(lits))
+		for i, l := range lits {
+			names[i] = pyexpr.Repr(l)
+		}
+		if len(names) == 1 {
+			return names[0]
+		}
+		return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
+	}
 	var names []string
 	for _, alt := range strings.Split(typ, "|") {
 		alt = strings.TrimSpace(alt)
@@ -57,6 +67,9 @@ func convertTyped(v any, typ string) (any, error) {
 }
 
 func convertOne(v any, typ string) (any, error) {
+	if lits, ok := literalValues(typ); ok {
+		return convertLiteral(v, lits)
+	}
 	low := strings.ToLower(typ)
 	if i := strings.IndexByte(low, '['); i > 0 {
 		low = low[:i]
@@ -157,4 +170,63 @@ func convertOne(v any, typ string) (any, error) {
 		return nil, dataErrorf("Unrecognized type '%s'.", typ)
 	}
 	return nil, dataErrorf("cannot convert")
+}
+
+// literalValues parses Literal[...] type specs.
+func literalValues(typ string) ([]any, bool) {
+	t := strings.TrimSpace(typ)
+	if !strings.HasPrefix(t, "Literal[") || !strings.HasSuffix(t, "]") {
+		return nil, false
+	}
+	v, err := pyexpr.Evaluate("["+t[len("Literal["):len(t)-1]+"]", nil)
+	if err != nil {
+		return nil, false
+	}
+	l, ok := v.(*pyexpr.List)
+	if !ok {
+		return nil, false
+	}
+	return l.Items, true
+}
+
+// convertLiteral is LiteralConverter._convert.
+func convertLiteral(v any, lits []any) (any, error) {
+	var matches []any
+	for _, expected := range lits {
+		if pyexpr.TypeName(v) == pyexpr.TypeName(expected) && pyexpr.Equal(v, expected) {
+			return expected, nil
+		}
+		var converted any
+		var err error
+		switch expected.(type) {
+		case string:
+			converted, err = pyexpr.Str(v), nil
+		case bool:
+			converted, err = convertOne(v, "bool")
+		case int64:
+			converted, err = convertOne(v, "int")
+		case nil:
+			converted, err = convertOne(v, "None")
+		default:
+			converted, err = v, nil
+		}
+		if err != nil {
+			continue
+		}
+		if es, ok := expected.(string); ok {
+			cs, isStr := converted.(string)
+			norm := func(s string) string {
+				return strings.ToLower(strings.NewReplacer(" ", "", "_", "", "-", "").Replace(strings.Join(strings.Fields(s), "")))
+			}
+			if isStr && norm(cs) == norm(es) {
+				matches = append(matches, expected)
+			}
+		} else if pyexpr.Equal(converted, expected) {
+			matches = append(matches, expected)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	return nil, dataErrorf("No unique match found.")
 }

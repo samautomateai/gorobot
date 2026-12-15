@@ -235,6 +235,8 @@ func Repr(v any) string {
 		return "<module '" + x.Name + "'>"
 	case Callable:
 		return "<built-in function>"
+	case *Type:
+		return x.String()
 	}
 	return fmt.Sprint(v)
 }

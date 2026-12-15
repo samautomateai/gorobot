@@ -8,6 +8,7 @@ decorators and logger commonly used by keyword libraries.
 import base64
 import importlib
 import importlib.util
+import functools
 import inspect
 import io
 import json
@@ -40,6 +41,10 @@ def _callback(kind, **payload):
     if "callback_error" in reply:
         raise AssertionError(reply["callback_error"])
     return decode(reply.get("callback_result"))
+
+
+def _register_run_keyword(library, keyword, args_to_process=0, deprecation_warning=True):
+    """robot.libraries.BuiltIn.register_run_keyword: accepted for compatibility."""
 
 
 class _BuiltInShim:
@@ -154,6 +159,8 @@ def _install_shim():
     libraries = types.ModuleType("robot.libraries")
     builtin = types.ModuleType("robot.libraries.BuiltIn")
     builtin.BuiltIn = _BuiltInShim
+    builtin.register_run_keyword = _register_run_keyword
+    builtin.RobotNotRunningError = type("RobotNotRunningError", (AttributeError,), {})
     builtin.RobotNotRunningError = type("RobotNotRunningError", (AttributeError,), {})
     libraries.BuiltIn = builtin
     robot.libraries = libraries
@@ -237,20 +244,68 @@ def _import(name, args, base_dirs):
     return target
 
 
+def _printable_name(string, code_style=False):
+    """robot.utils.printable_name."""
+    if code_style and "_" in string:
+        string = string.replace("_", " ")
+    parts = string.split()
+    if code_style and len(parts) == 1 and not (string.isalpha() and string.islower()):
+        parts = _split_camel_case(parts[0])
+    return " ".join(part[0].upper() + part[1:] for part in parts)
+
+
+def _split_camel_case(string):
+    tokens, token = [], []
+    for prev, char, nxt in zip(" " + string, string, string[1:] + " "):
+        if prev.isdigit():
+            boundary = not char.isdigit()
+        elif char.isupper():
+            boundary = nxt.islower() or prev.isalpha() and not prev.isupper()
+        else:
+            boundary = char.isdigit()
+        if boundary:
+            if token:
+                tokens.append("".join(token))
+            token = [char]
+        else:
+            token.append(char)
+    if token:
+        tokens.append("".join(token))
+    return tokens
+
+
+def _static_candidate(owner, name):
+    """Return the attribute without triggering properties, or raise."""
+    try:
+        candidate = inspect.getattr_static(owner, name)
+    except AttributeError:
+        candidate = getattr(owner, name)
+    if isinstance(candidate, (classmethod, staticmethod)):
+        candidate = candidate.__func__
+    return candidate
+
+
+def _is_included(owner, name):
+    """ClassLibrary/ModuleLibrary keyword selection (_is_included)."""
+    auto = getattr(owner, "ROBOT_AUTO_KEYWORDS", True)
+    if auto and name[:1] != "_":
+        return True
+    try:
+        return hasattr(_static_candidate(owner, name), "robot_name")
+    except BaseException:
+        return False
+
+
 def _is_keyword(owner, name, attr):
     if getattr(attr, "robot_not_keyword", False):
         return False
-    auto = getattr(owner if inspect.ismodule(owner) else type(owner), "ROBOT_AUTO_KEYWORDS", True)
-    if hasattr(attr, "robot_name"):
-        return True
-    if not auto or name.startswith("_") or not callable(attr) or inspect.isclass(attr):
+    if not (inspect.isroutine(attr) or isinstance(attr, functools.partial)):
         return False
-    if inspect.ismodule(owner):
-        mod = getattr(attr, "__module__", None)
+    if inspect.ismodule(owner) and not hasattr(attr, "robot_name"):
         allowed = getattr(owner, "__all__", None)
         if allowed is not None:
             return name in allowed
-        return mod == owner.__name__
+        return getattr(attr, "__module__", None) == owner.__name__
     return True
 
 
@@ -281,8 +336,21 @@ def _keywords(lib):
     getter = getattr(lib, "get_keyword_names", None)
     runner = getattr(lib, "run_keyword", None)
     result = []
+    if callable(getter) and not callable(runner):
+        # Hybrid library: names come from get_keyword_names, methods are normal.
+        for name in dict.fromkeys(getter()):
+            try:
+                attr = getattr(lib, name)
+            except Exception:
+                continue
+            if not callable(attr):
+                continue
+            kw_name = getattr(attr, "robot_name", None) or _printable_name(name, code_style=True)
+            result.append({"name": kw_name, "method": name, "spec": _spec(attr), "doc": inspect.getdoc(attr) or "",
+                           "tags": list(getattr(attr, "robot_tags", ()) or ())})
+        return result
     if callable(getter) and callable(runner):
-        for name in getter():
+        for name in dict.fromkeys(getter()):
             spec = {"positional": [], "defaults": [], "varargs": "args", "kwargs": "", "named_only": [], "types": {}}
             arg_getter = getattr(lib, "get_keyword_arguments", None)
             if callable(arg_getter):
@@ -292,13 +360,26 @@ def _keywords(lib):
             result.append({"name": name, "method": "__dynamic__:" + name, "spec": spec, "doc": doc or "", "tags": []})
         return result
     for name in dir(lib):
+        if not _is_included(lib, name):
+            continue
+        if not inspect.ismodule(lib):
+            # StaticKeywordCreator._pre_validate_method: never touch properties.
+            try:
+                candidate = inspect.getattr_static(lib, name)
+            except AttributeError:
+                candidate = None
+            if isinstance(candidate, classmethod):
+                candidate = candidate.__func__
+            if candidate is not None and (isinstance(candidate, functools.cached_property)
+                                          or not inspect.isroutine(candidate)):
+                continue
         try:
             attr = getattr(lib, name)
         except Exception:
             continue
         if not _is_keyword(lib, name, attr):
             continue
-        kw_name = getattr(attr, "robot_name", None) or name.replace("_", " ").title()
+        kw_name = getattr(attr, "robot_name", None) or _printable_name(name, code_style=True)
         doc = inspect.getdoc(attr) or ""
         result.append({"name": kw_name, "method": name, "spec": _spec(attr), "doc": doc,
                        "tags": list(getattr(attr, "robot_tags", ()) or ())})

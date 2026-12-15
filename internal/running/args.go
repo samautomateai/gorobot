@@ -20,6 +20,17 @@ type ArgSpec struct {
 	KwArgs     string
 }
 
+// withoutPositional drops the first n positional arguments (used for
+// library keywords whose first arguments are embedded in the name).
+func (s ArgSpec) withoutPositional(n int) ArgSpec {
+	out := s
+	if n > len(s.Positional) {
+		n = len(s.Positional)
+	}
+	out.Positional = s.Positional[n:]
+	return out
+}
+
 // ParseLibSpec builds a spec from "a, b=1, *args, c=2, **kw" style text.
 func ParseLibSpec(spec string) ArgSpec {
 	s := ArgSpec{Defaults: map[string]any{}}

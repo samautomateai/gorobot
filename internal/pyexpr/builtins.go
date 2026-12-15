@@ -1,7 +1,6 @@
 package pyexpr
 
 import (
-	"fmt"
 	"math"
 	"regexp"
 	"strconv"
@@ -269,13 +268,13 @@ func init() {
 				types = l.Items
 			}
 			for _, t := range types {
-				if tn, ok := typeNames[fmt.Sprintf("%p", t)]; ok && (tn == TypeName(args[0]) || tn == "int" && TypeName(args[0]) == "bool") {
+				if tt, ok := t.(*Type); ok && (tt.Name == TypeName(args[0]) || tt.Name == "int" && TypeName(args[0]) == "bool") {
 					return true, nil
 				}
 			}
 			return false, nil
 		}),
-		"type": fn1("type", func(v any) (any, error) { return "<class '" + TypeName(v) + "'>", nil }),
+		"type": fn1("type", func(v any) (any, error) { return TypeOf(v), nil }),
 		"chr": fn1("chr", func(v any) (any, error) {
 			n, ok := asInt(v)
 			if !ok {
@@ -309,12 +308,53 @@ func init() {
 		}),
 	}
 	for _, name := range []string{"int", "float", "str", "bool", "list", "tuple", "dict", "set"} {
-		typeNames[fmt.Sprintf("%p", builtins[name])] = name
+		t := &Type{Name: name, ctor: builtins[name].(Callable)}
+		builtinTypes[name] = t
+		builtins[name] = t
 	}
 	builtins["True"], builtins["False"], builtins["None"] = true, false, nil
 }
 
-var typeNames = map[string]string{}
+var builtinTypes = map[string]*Type{}
+
+// Type is a Python type object: callable when it is a builtin constructor,
+// with __name__, and equal to itself so that type(x) == list works.
+type Type struct {
+	Name string
+	ctor Callable
+}
+
+// TypeOf is the builtin type(): builtin types are singletons.
+func TypeOf(v any) *Type {
+	name := TypeName(v)
+	if t, ok := builtinTypes[name]; ok {
+		return t
+	}
+	return &Type{Name: name}
+}
+
+// GetAttr implements Object.
+func (t *Type) GetAttr(name string) (any, error) {
+	switch name {
+	case "__name__", "__qualname__":
+		return t.Name, nil
+	}
+	return nil, errorf("AttributeError", "type object '%s' has no attribute '%s'", t.Name, name)
+}
+
+// Call implements Object.
+func (t *Type) Call(args []any, kwargs map[string]any) (any, error) {
+	if t.ctor == nil {
+		return nil, errorf("TypeError", "cannot create '%s' instances", t.Name)
+	}
+	return t.ctor(args, kwargs)
+}
+
+// TypeName implements Object.
+func (t *Type) TypeName() string { return "type" }
+
+// String is the Python repr of a type.
+func (t *Type) String() string { return "<class '" + t.Name + "'>" }
 
 func sortedKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))
