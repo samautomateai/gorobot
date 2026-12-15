@@ -362,6 +362,9 @@ func Encode(v any) any {
 		return x
 	case []byte:
 		return map[string]any{"__bytes__": base64.StdEncoding.EncodeToString(x)}
+	case *pyexpr.Generator:
+		items, _ := pyexpr.Iterate(x)
+		return Encode(pyexpr.NewList(items...))
 	case *pyexpr.List:
 		items := make([]any, len(x.Items))
 		for i, it := range x.Items {

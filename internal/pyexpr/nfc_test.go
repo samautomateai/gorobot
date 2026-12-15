@@ -1,6 +1,9 @@
 package pyexpr
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestNFC(t *testing.T) {
 	cases := []struct{ in, want string }{
@@ -83,5 +86,22 @@ func TestConcatenateErrors(t *testing.T) {
 		if _, err := Evaluate(src, &Env{}); err == nil || err.Error() != want {
 			t.Errorf("%s: got %v, want %s", src, err, want)
 		}
+	}
+}
+
+func TestGeneratorIsConsumedOnce(t *testing.T) {
+	g, err := Evaluate("(i for i in range(5))", &Env{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if TypeName(g) != "generator" || !strings.HasPrefix(Repr(g), "<generator object <genexpr> at ") {
+		t.Fatalf("got %s %s", TypeName(g), Repr(g))
+	}
+	env := &Env{Names: map[string]any{"g": g}}
+	if v, _ := Evaluate("sum(g)", env); v != int64(10) {
+		t.Fatalf("first sum %v", v)
+	}
+	if v, _ := Evaluate("sum(g)", env); v != int64(0) {
+		t.Fatalf("second sum %v", v)
 	}
 }

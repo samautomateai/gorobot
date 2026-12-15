@@ -96,6 +96,43 @@ def _patch_real_robot():
         setattr(api_logger, name, getattr(librarylogger, name))
 
 
+_EVENT_LOOP = None
+
+
+def _loop_running():
+    import asyncio
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _run_async(coroutine):
+    """Asynchronous.run_until_complete: one event loop for the whole run so
+    background tasks keep running between keywords."""
+    import asyncio
+    global _EVENT_LOOP
+    if _EVENT_LOOP is None:
+        _EVENT_LOOP = asyncio.new_event_loop()
+    task = _EVENT_LOOP.create_task(coroutine)
+    return _EVENT_LOOP.run_until_complete(task)
+
+
+def _error_message(error):
+    name = type(error).__name__
+    message = str(error)
+    return f"{name}: {message}" if message else name
+
+
+def _safe_str(value):
+    """robot.utils.safe_str with the unrepresentable object fallback."""
+    try:
+        return str(value)
+    except Exception as error:
+        return f"<Unrepresentable object {type(value).__name__}. Error: {_error_message(error)}>"
+
+
 def _install_shim():
     if "robot" in sys.modules:
         return
@@ -205,7 +242,7 @@ def encode(value):
         return encoded
     ref = str(id(value))
     _REFS[ref] = value
-    return {"__ref__": ref, "repr": str(value), "type": type(value).__name__}
+    return {"__ref__": ref, "repr": _safe_str(value), "type": type(value).__name__}
 
 
 def decode(value):
@@ -669,6 +706,8 @@ def _dispatch(request):
                 func = getattr(lib, method_name)
                 args, kwargs = _convert(func, args, kwargs)
                 value = func(*args, **kwargs)
+            if inspect.iscoroutine(value) and not _loop_running():
+                value = _run_async(value)
             response["result"] = encode(value)
         elif method == "variables":
             response["result"] = _variables(request["path"], (request.get("args") or []))

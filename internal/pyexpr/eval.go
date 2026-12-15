@@ -333,7 +333,22 @@ func (s *scope) comprehension(c *compNode) (any, error) {
 	if c.kind == "dict" {
 		return dict, nil
 	}
+	if c.kind == "gen" {
+		return &Generator{items: out}, nil
+	}
 	return &List{Items: out}, nil
+}
+
+// Generator is a generator expression: its items can be iterated once.
+type Generator struct {
+	items []any
+	pos   int
+}
+
+func (g *Generator) next() []any {
+	rest := g.items[g.pos:]
+	g.pos = len(g.items)
+	return rest
 }
 
 func appendUnique(items []any, v any) []any {
@@ -620,6 +635,8 @@ func Iterate(v any) ([]any, error) {
 	switch x := v.(type) {
 	case *List:
 		return x.Items, nil
+	case *Generator:
+		return x.next(), nil
 	case *Dict:
 		return x.Keys(), nil
 	case string:

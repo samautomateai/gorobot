@@ -140,6 +140,8 @@ func TypeName(v any) string {
 	switch x := v.(type) {
 	case nil:
 		return "NoneType"
+	case *Generator:
+		return "generator"
 	case bool:
 		return "bool"
 	case int64:
@@ -235,6 +237,8 @@ func Repr(v any) string {
 	switch x := v.(type) {
 	case nil:
 		return "None"
+	case *Generator:
+		return fmt.Sprintf("<generator object <genexpr> at %p>", x)
 	case bool:
 		if x {
 			return "True"
