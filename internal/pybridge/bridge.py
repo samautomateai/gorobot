@@ -213,6 +213,13 @@ def _install_shim():
     for cls in (Failure, ContinuableFailure, Error, FatalError, SkipExecution):
         setattr(api, cls.__name__, cls)
     api.deco, api.exceptions = deco, exceptions
+    api_types = types.ModuleType("robot.api.types")
+    api_types.Secret = gorobot_typeconv.Secret
+    api_types.KeywordName = gorobot_typeconv.KeywordName
+    api_types.KeywordArgument = gorobot_typeconv.KeywordArgument
+    api.types = api_types
+    api.TypeInfo = gorobot_typeconv.TypeInfo
+    sys.modules["robot.api.types"] = api_types
     robot.api = api
     errors = types.ModuleType("robot.errors")
     errors.ExecutionFailed = ExecutionFailed
@@ -270,6 +277,8 @@ def _encode(value):
         return {"__bytes__": base64.b64encode(bytes(value)).decode("ascii")}
     if isinstance(value, tuple):
         return {"__tuple__": [encode(v) for v in value]}
+    if type(value) in (set, frozenset):
+        return {"__set__": [encode(v) for v in value], "frozen": type(value) is frozenset}
     if type(value) is datetime.datetime and value.tzinfo is None:
         return {"__datetime__": [value.year, value.month, value.day, value.hour, value.minute,
                                  value.second, value.microsecond]}
@@ -291,7 +300,21 @@ def _encode(value):
     return _encode_ref(value)
 
 
+_DECODED = {}
+
+
 def decode(value):
+    if isinstance(value, dict) and "oid" in value:
+        # The same Go object is decoded to the same Python object within one request.
+        oid = value["oid"]
+        if oid not in _DECODED:
+            if "__list__" in value:
+                _DECODED[oid] = result = []
+                result.extend(decode(v) for v in value["__list__"])
+            else:
+                items = [(decode(k), decode(v)) for k, v in value["__dict__"]]
+                _DECODED[oid] = _DotDict(items) if value.get("dot") else dict(items)
+        return _DECODED[oid]
     if isinstance(value, dict) and "__slice__" in value:
         return slice(*[decode(v) for v in value["__slice__"]])
     if isinstance(value, list):
@@ -303,6 +326,9 @@ def decode(value):
             return base64.b64decode(value["__bytes__"])
         if "__tuple__" in value:
             return tuple(decode(v) for v in value["__tuple__"])
+        if "__set__" in value:
+            items = [decode(v) for v in value["__set__"]]
+            return frozenset(items) if value.get("frozen") else set(items)
         if "__datetime__" in value:
             return datetime.datetime(*value["__datetime__"])
         if "__date__" in value:
@@ -611,9 +637,16 @@ def _keywords(lib):
                 continue  # Too few 'run_keyword' method parameters (keyword not created).
             doc_getter = getattr(lib, "get_keyword_documentation", None)
             doc = doc_getter(name) if callable(doc_getter) else ""
-            result.append({"name": _printable_name(name, code_style=True), "method": "__dynamic__:" + name,
-                           "spec": spec, "doc": doc or "", "tags": [],
-                           "dynamic": True, "named_support": named_support})
+            entry = {"name": _printable_name(name, code_style=True), "method": "__dynamic__:" + name,
+                     "spec": spec, "doc": doc or "", "tags": [],
+                     "dynamic": True, "named_support": named_support}
+            try:
+                _dynamic_keyword_spec(lib, name)
+            except gorobot_typeconv.DataError as err:
+                entry["error"] = str(err)
+            except Exception:
+                pass
+            result.append(entry)
         return result
     for name in dir(lib):
         if not _is_included(lib, name):
@@ -674,6 +707,34 @@ def _dynamic_spec(args):
 
 
 _NOT_SET = object()
+
+
+_DYNAMIC_SPECS = {}
+
+
+def _dynamic_keyword_spec(lib, name):
+    """ArgumentSpec with type information for a dynamic library keyword."""
+    key = (lib if inspect.ismodule(lib) else type(lib), name)
+    if key in _DYNAMIC_SPECS:
+        return _DYNAMIC_SPECS[key]
+    arg_getter = getattr(lib, "get_keyword_arguments", None)
+    args = arg_getter(name) if callable(arg_getter) else None
+    if args is None:
+        args = ["*varargs", "**kwargs"]
+    raw = _dynamic_spec(args)
+    defaults = {}
+    for a in args or []:
+        if isinstance(a, tuple) and len(a) == 2 and isinstance(a[0], str):
+            defaults[a[0]] = a[1]
+        elif isinstance(a, str) and "=" in a:
+            n, d = a.split("=", 1)
+            defaults[n] = d
+    spec = gorobot_typeconv.ArgumentSpec(raw["positional"], raw["varargs"] or None, raw["named_only"],
+                                         raw["kwargs"] or None, defaults, raw["positional_only"])
+    types_getter = getattr(lib, "get_keyword_types", None)
+    spec.set_types(types_getter(name) if callable(types_getter) else {})
+    _DYNAMIC_SPECS[key] = spec
+    return spec
 
 
 _SPECS = {}
@@ -918,11 +979,16 @@ def _dispatch(request):
         elif method == "instance":
             response["result"] = encode(_instance(request["handle"]))
         elif method == "call":
+            if "booleans" in request:
+                gorobot_typeconv.set_languages(*request["booleans"])
             lib = _instance(request["handle"])
             args = [decode(a) for a in (request.get("args") or [])]
             kwargs = {k: decode(v) for k, v in (request.get("kwargs") or [])}
             method_name = request["method_name"]
             if method_name.startswith("__dynamic__:"):
+                spec = _dynamic_keyword_spec(lib, method_name[len("__dynamic__:"):])
+                args, kwargs = gorobot_typeconv.convert_arguments(
+                    spec, args, kwargs, _custom_converters(request["handle"]))
                 # RunKeyword.__call__ passes positional arguments as a tuple.
                 if request.get("named_support"):
                     value = lib.run_keyword(method_name[len("__dynamic__:"):], tuple(args), kwargs)
@@ -1014,6 +1080,7 @@ def main():
         sys.path[0] = os.getcwd()
     _install_shim()
     for raw in sys.stdin:
+        _DECODED.clear()
         response = _dispatch(json.loads(raw))
         closing = response.pop("close", False)
         _write(response)

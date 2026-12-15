@@ -85,11 +85,24 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
-			var out []any
 			for _, it := range l.(*List).Items {
-				out = appendUnique(out, it)
+				if err := checkHashable(it); err != nil {
+					return nil, err
+				}
 			}
-			return &List{Items: out}, nil
+			return NewSet(false, l.(*List).Items...), nil
+		}),
+		"frozenset": Callable(func(args []any, _ map[string]any) (any, error) {
+			l, err := seqFrom(args, false)
+			if err != nil {
+				return nil, err
+			}
+			for _, it := range l.(*List).Items {
+				if err := checkHashable(it); err != nil {
+					return nil, err
+				}
+			}
+			return NewSet(true, l.(*List).Items...), nil
 		}),
 		"dict": Callable(func(args []any, kw map[string]any) (any, error) {
 			d := NewDict()
@@ -324,7 +337,7 @@ func init() {
 	for name, f := range extraBuiltins() {
 		builtins[name] = f
 	}
-	for _, name := range []string{"int", "float", "str", "bool", "list", "tuple", "dict", "set", "bytes"} {
+	for _, name := range []string{"int", "float", "str", "bool", "list", "tuple", "dict", "set", "frozenset", "bytes"} {
 		t := &Type{Name: name, ctor: builtins[name].(Callable)}
 		builtinTypes[name] = t
 		builtins[name] = t

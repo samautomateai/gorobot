@@ -162,8 +162,30 @@ except ImportError:
     pass
 
 
+class Secret:
+    """Stand-in for ``robot.api.types.Secret`` when Robot Framework is not installed."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def __str__(self):
+        return "<secret>"
+
+    def __repr__(self):
+        return f"{type(self).__name__}(value=<secret>)"
+
+
+class KeywordName(str):
+    """Name of a keyword executed by another keyword."""
+
+
+class KeywordArgument:
+    """Argument of a keyword executed by another keyword."""
+
+
 def _is_secret_type(typ):
-    return isinstance(typ, type) and typ.__name__ == "Secret" and "robot" in getattr(typ, "__module__", "")
+    return isinstance(typ, type) and typ.__name__ == "Secret" and (
+        typ is Secret or "robot" in getattr(typ, "__module__", ""))
 
 
 # --- DateTime conversions ------------------------------------------------------

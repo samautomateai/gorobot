@@ -9,9 +9,14 @@ import (
 
 	"github.com/samautomateai/gorobot/internal/pybridge"
 	"github.com/samautomateai/gorobot/internal/pyexpr"
+	"github.com/samautomateai/gorobot/internal/syntax"
 )
 
 // pythonLibrary imports a Python keyword library through the provider bridge.
+func init() {
+	pybridge.BooleanStrings = func() ([]string, []string) { return syntax.Active.BooleanStrings() }
+}
+
 func (r *Runner) ensurePython() error {
 	if r.python != nil {
 		return nil

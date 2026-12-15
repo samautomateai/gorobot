@@ -207,6 +207,21 @@ func (l *Languages) IsFalse(s string) bool {
 	return l.falses[PyTitle(s)]
 }
 
+// BooleanStrings returns the active localized true and false strings, sorted.
+func (l *Languages) BooleanStrings() (trues, falses []string) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	for s := range l.trues {
+		trues = append(trues, s)
+	}
+	for s := range l.falses {
+		falses = append(falses, s)
+	}
+	sort.Strings(trues)
+	sort.Strings(falses)
+	return trues, falses
+}
+
 // PyTitle mimics Python's str.title().
 func PyTitle(s string) string {
 	var b strings.Builder

@@ -213,9 +213,12 @@ func (s *scope) eval(n node) (any, error) {
 			if err != nil {
 				return nil, err
 			}
+			if err := checkHashable(v); err != nil {
+				return nil, err
+			}
 			items = appendUnique(items, v)
 		}
-		return &List{Items: items}, nil
+		return &List{Items: items, Set: true}, nil
 	case *dictNode:
 		d := NewDict()
 		for i := range x.keys {
@@ -376,6 +379,9 @@ func (s *scope) comprehension(c *compNode) (any, error) {
 			continue
 		}
 		if c.kind == "set" {
+			if err := checkHashable(v); err != nil {
+				return nil, err
+			}
 			out = appendUnique(out, v)
 			continue
 		}
@@ -387,7 +393,7 @@ func (s *scope) comprehension(c *compNode) (any, error) {
 	if c.kind == "gen" {
 		return &Generator{items: out}, nil
 	}
-	return &List{Items: out}, nil
+	return &List{Items: out, Set: c.kind == "set"}, nil
 }
 
 // Generator is a generator expression: its items can be iterated once.
@@ -402,6 +408,41 @@ func (g *Generator) next() []any {
 	rest := g.items[g.pos:]
 	g.pos = len(g.items)
 	return rest
+}
+
+// setOp implements the set operators |, &, - and ^.
+func setOp(op string, a, b *List) (any, bool) {
+	var out []any
+	switch op {
+	case "|":
+		out = append(append(out, a.Items...), b.Items...)
+	case "&":
+		for _, it := range a.Items {
+			if containsValue(b.Items, it) {
+				out = append(out, it)
+			}
+		}
+	case "-":
+		for _, it := range a.Items {
+			if !containsValue(b.Items, it) {
+				out = append(out, it)
+			}
+		}
+	case "^":
+		for _, it := range a.Items {
+			if !containsValue(b.Items, it) {
+				out = append(out, it)
+			}
+		}
+		for _, it := range b.Items {
+			if !containsValue(a.Items, it) {
+				out = append(out, it)
+			}
+		}
+	default:
+		return nil, false
+	}
+	return NewSet(a.Frozen, out...), true
 }
 
 func appendUnique(items []any, v any) []any {
@@ -560,9 +601,15 @@ func BinaryOp(op string, l, r any) (any, error) {
 			return percentFormat(a, r)
 		}
 	case *List:
+		if b, ok := r.(*List); ok && a.Set && b.Set {
+			if res, ok := setOp(op, a, b); ok {
+				return res, nil
+			}
+			break
+		}
 		switch op {
 		case "+":
-			if b, ok := r.(*List); ok && a.Tuple == b.Tuple {
+			if b, ok := r.(*List); ok && a.Tuple == b.Tuple && !a.Set && !b.Set {
 				items := append(append([]any{}, a.Items...), b.Items...)
 				return &List{Items: items, Tuple: a.Tuple}, nil
 			}
@@ -743,6 +790,9 @@ func Index(v, idx any) (any, error) {
 	if sub, ok := v.(Subscriptable); ok {
 		return sub.GetItem(idx)
 	}
+	if l, ok := v.(*List); ok && l.Set {
+		return nil, errorf("TypeError", "'%s' object is not subscriptable", TypeName(v))
+	}
 	if sl, ok := idx.(*SliceValue); ok {
 		if _, isDict := v.(*Dict); !isDict {
 			return Slice(v, sl.Lo, sl.Hi, sl.Step)
@@ -916,7 +966,7 @@ func checkHashable(k any) error {
 	case *Dict:
 		return errorf("TypeError", "unhashable type: '%s'", TypeName(k))
 	case *List:
-		if !x.Tuple {
+		if !x.Tuple && !x.Frozen {
 			return errorf("TypeError", "unhashable type: '%s'", TypeName(k))
 		}
 		for _, it := range x.Items {

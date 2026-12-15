@@ -17,6 +17,40 @@ import (
 type List struct {
 	Items []any
 	Tuple bool
+	// Set marks a Python set (unique items, unordered equality); Frozen
+	// together with Set marks a frozenset.
+	Set    bool
+	Frozen bool
+}
+
+// NewSet builds a set (or frozenset) from items, dropping duplicates.
+func NewSet(frozen bool, items ...any) *List {
+	var out []any
+	for _, it := range items {
+		out = appendUnique(out, it)
+	}
+	return &List{Items: out, Set: true, Frozen: frozen}
+}
+
+func setEqual(x, y *List) bool {
+	if len(x.Items) != len(y.Items) {
+		return false
+	}
+	for _, it := range x.Items {
+		if !containsValue(y.Items, it) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsValue(items []any, v any) bool {
+	for _, it := range items {
+		if Equal(it, v) {
+			return true
+		}
+	}
+	return false
 }
 
 // Dict is an insertion-ordered Python dictionary.
@@ -203,6 +237,12 @@ func TypeName(v any) string {
 		if x.Tuple {
 			return "tuple"
 		}
+		if x.Set {
+			if x.Frozen {
+				return "frozenset"
+			}
+			return "set"
+		}
 		return "list"
 	case *Dict:
 		if x.Dot {
@@ -325,6 +365,19 @@ func Repr(v any) string {
 			}
 			return "(" + strings.Join(parts, ", ") + ")"
 		}
+		if x.Set {
+			body := "{" + strings.Join(parts, ", ") + "}"
+			if len(parts) == 0 {
+				body = ""
+			}
+			if x.Frozen {
+				return "frozenset(" + body + ")"
+			}
+			if body == "" {
+				return "set()"
+			}
+			return body
+		}
 		return "[" + strings.Join(parts, ", ") + "]"
 	case *Dict:
 		parts := make([]string, 0, x.Len())
@@ -416,6 +469,9 @@ func Equal(a, b any) bool {
 		return ok && x == y
 	case *List:
 		y, ok := b.(*List)
+		if ok && (x.Set || y.Set) {
+			return x.Set && y.Set && setEqual(x, y)
+		}
 		if !ok || x.Tuple != y.Tuple || len(x.Items) != len(y.Items) {
 			return false
 		}

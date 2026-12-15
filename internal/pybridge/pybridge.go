@@ -253,7 +253,12 @@ type Provider struct {
 	out    *bufio.Reader
 	nextID int
 	script string
+	bools  string
 }
+
+// BooleanStrings, when set, returns the localized true and false strings
+// used by argument conversion. They are sent to the provider when changed.
+var BooleanStrings func() (trues, falses []string)
 
 // Executable returns the Python interpreter to use, or "" if none is found.
 func Executable() string {
@@ -437,7 +442,15 @@ func (p *Provider) CallKeyword(handle, method string, args []any, kwargs [][2]an
 	for i, kv := range kwargs {
 		kw[i] = [2]any{kv[0], Encode(kv[1])}
 	}
-	resp, err := p.request(map[string]any{"method": "call", "handle": handle, "method_name": method, "args": enc, "kwargs": kw, "named_support": namedSupport}, cb)
+	req := map[string]any{"method": "call", "handle": handle, "method_name": method, "args": enc, "kwargs": kw, "named_support": namedSupport}
+	if BooleanStrings != nil {
+		trues, falses := BooleanStrings()
+		if key := fmt.Sprint(trues, falses); key != p.bools {
+			p.bools = key
+			req["booleans"] = []any{trues, falses}
+		}
+	}
+	resp, err := p.request(req, cb)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -488,7 +501,10 @@ func Encode(v any) any {
 		if x.Tuple {
 			return map[string]any{"__tuple__": items}
 		}
-		return items
+		if x.Set {
+			return map[string]any{"__set__": items, "frozen": x.Frozen}
+		}
+		return map[string]any{"__list__": items, "oid": fmt.Sprintf("%p", x)}
 	case *pyexpr.Dict:
 		pairs := make([]any, 0, x.Len())
 		for _, k := range x.Keys() {
@@ -496,9 +512,9 @@ func Encode(v any) any {
 			pairs = append(pairs, []any{Encode(k), Encode(val)})
 		}
 		if x.Dot {
-			return map[string]any{"__dict__": pairs, "dot": true}
+			return map[string]any{"__dict__": pairs, "dot": true, "oid": fmt.Sprintf("%p", x)}
 		}
-		return map[string]any{"__dict__": pairs}
+		return map[string]any{"__dict__": pairs, "oid": fmt.Sprintf("%p", x)}
 	case *Ref:
 		return map[string]any{"__ref__": x.ID}
 	case *pyexpr.Datetime:
@@ -568,6 +584,12 @@ func Decode(v any) any {
 		if t, ok := x["__tuple__"].([]any); ok {
 			l := Decode(t).(*pyexpr.List)
 			l.Tuple = true
+			return l
+		}
+		if t, ok := x["__set__"].([]any); ok {
+			l := Decode(t).(*pyexpr.List)
+			l.Set = true
+			l.Frozen, _ = x["frozen"].(bool)
 			return l
 		}
 		if f, ok := x["__float__"]; ok {
