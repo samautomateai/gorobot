@@ -155,3 +155,43 @@ func TestBDDWithLanguages(t *testing.T) {
 		t.Error("prefix without keyword matched")
 	}
 }
+
+func TestNormalizeHelpers(t *testing.T) {
+	if got := string(normalizeBytes([]byte("  A\t B  "), true, true, true)); got != "a b" {
+		t.Errorf("normalizeBytes = %q", got)
+	}
+	if got := string(normalizeBytes([]byte("  A "), false, "LEADING", false)); got != "A " {
+		t.Errorf("normalizeBytes leading = %q", got)
+	}
+	if got := normalizeStr(" Straße  x ", true, "TRAILING", true); got != " strasse x" {
+		t.Errorf("normalizeStr = %q", got)
+	}
+	d := pyexpr.NewDict()
+	d.Set(" A", " B")
+	if l, ok := normalizeContainer(d, true, true, false).(*pyexpr.List); !ok || len(l.Items) != 1 || l.Items[0] != "a" {
+		t.Errorf("normalizeContainer = %#v", l)
+	}
+	if nd, ok := normalizeValue(d, true, true, false).(*pyexpr.Dict); !ok {
+		t.Error("dict expected")
+	} else if v, _ := nd.Get("a"); v != "b" {
+		t.Errorf("normalized dict value %v", v)
+	}
+	if got := splitLinesKeep("a\r\nb\rc\nd"); len(got) != 4 || got[0] != "a\r\n" || got[3] != "d" {
+		t.Errorf("splitLinesKeep = %q", got)
+	}
+	if _, err := ensureBytes([]byte("x"), int64(666)); err == nil {
+		t.Error("expected bytes conversion error")
+	}
+	if n, err := countOf([]byte("aaa"), []byte("a")); err != nil || n != 3 {
+		t.Errorf("countOf bytes = %d %v", n, err)
+	}
+	if n, _ := countOf([]byte("ab"), []byte{}); n != 3 {
+		t.Errorf("countOf empty = %d", n)
+	}
+	if n, _ := countOf([]byte("ab"), int64('a')); n != 1 {
+		t.Errorf("countOf int = %d", n)
+	}
+	if _, err := countOf([]byte("ab"), "a"); err == nil {
+		t.Error("countOf str in bytes should fail")
+	}
+}

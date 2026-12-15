@@ -163,6 +163,7 @@ jobs:
             compatibility/execution/embedded.robot \
             compatibility/execution/arguments.robot \
             compatibility/execution/typed_variables.robot \
+            compatibility/execution/normalization.robot \
             compatibility/execution/tree
       - name: M14 localisation table matches reference Robot Framework
         if: always()

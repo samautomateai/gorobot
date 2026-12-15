@@ -105,7 +105,7 @@ func TestBuiltinLoggingAndFatal(t *testing.T) {
 	check(t, got, map[string]outcome{
 		"Log Variants":      {PASS, ""},
 		"Bad Log Level":     {FAIL, "ValueError: Argument 'level' got value 'bogus' that cannot be converted to 'TRACE', 'DEBUG', 'INFO', 'CONSOLE', 'HTML', 'WARN' or 'ERROR'."},
-		"Bad Formatter":     {FAIL, "Invalid formatter 'bogus'."},
+		"Bad Formatter":     {FAIL, "ValueError: Argument 'formatter' got value 'bogus' that cannot be converted to 'str', 'repr', 'ascii', 'type' or 'len'."},
 		"Set Log Level":     {PASS, ""},
 		"Bad Set Log Level": {FAIL, "ValueError: Argument 'level' got value 'nope' that cannot be converted to 'TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR' or 'NONE'."},
 		"Fatal":             {FAIL, "stop all"},
@@ -147,9 +147,11 @@ Multiline Diff Custom Msg
 Repr Formatter
     Should Be Equal    a    b    formatter=repr
 Len Formatter
-    Should Be Equal    ab    cd    formatter=len
+    Log    ab    formatter=len
+    Should Be Equal    ab    cd    formatter=LEN
 Type Formatter
-    Should Be Equal    ab    cd    formatter=type
+    Log    ab    formatter=type
+    Should Be Equal    ab    cd    formatter=Ascii
 Should Be True Msg
     Should Be True    False    msg=custom
 Should Not Be True Msg
@@ -227,15 +229,15 @@ func TestBuiltinAssertions(t *testing.T) {
 		"Multiline Diff":                {FAIL, "Multiline strings are different:\n--- first\n+++ second\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c"},
 		"Multiline Diff Custom Msg":     {FAIL, "Differs: Multiline strings are different:"},
 		"Repr Formatter":                {FAIL, "'a' != 'b'"},
-		"Len Formatter":                 {FAIL, "2 (string) != 2 (string)"},
-		"Type Formatter":                {FAIL, "str (string) != str (string)"},
+		"Len Formatter":                 {FAIL, "ValueError: Argument 'formatter' got value 'LEN' that cannot be converted to 'str', 'repr' or 'ascii'."},
+		"Type Formatter":                {FAIL, "'ab' != 'cd'"},
 		"Should Be True Msg":            {FAIL, "custom"},
 		"Should Not Be True Msg":        {FAIL, "custom2"},
 		"Contain Variants":              {PASS, ""},
-		"Contain Any Fails":             {FAIL, "'abc' does not contain any of 'x', 'y'"},
+		"Contain Any Fails":             {FAIL, "'abc' does not contain any of 'x' or 'y'"},
 		"Not Contain Any Fails":         {FAIL, "custom"},
-		"Contain Any No Items":          {FAIL, "One or more items required."},
-		"Not Contain Any No Items":      {FAIL, "One or more items required."},
+		"Contain Any No Items":          {FAIL, "One or more item required."},
+		"Not Contain Any No Items":      {FAIL, "One or more item required."},
 		"List Not Contain Fails":        {FAIL, "'['x', 'y']' contains 'x'"},
 		"Contain Bad Container":         {FAIL, "Converting '1' to list failed"},
 		"Contain X Times Msg":           {FAIL, "nope"},

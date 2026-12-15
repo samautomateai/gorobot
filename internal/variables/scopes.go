@@ -326,7 +326,7 @@ func (r *Resolver) Env() *pyexpr.Env {
 
 // Resolve returns the value of a single match, applying item access.
 func (r *Resolver) Resolve(m Match) (any, error) {
-	base, err := r.ReplaceString(m.Base)
+	base, err := r.replaceBase(m.Base)
 	if err != nil {
 		return nil, err
 	}
@@ -438,6 +438,9 @@ func (r *Resolver) ReplaceScalar(s string) (any, error) {
 // variable: when every part is bytes the result is bytes, otherwise parts are
 // joined with safe_str.
 func (r *Resolver) replaceParts(s string) (any, error) {
+	if _, ok := Search(s, 0); !ok {
+		return Unescape(s), nil
+	}
 	var parts []any
 	pos := 0
 	for {
@@ -496,9 +499,9 @@ func SafeStr(v any) string {
 		for i, c := range b {
 			runes[i] = rune(c)
 		}
-		return string(runes)
+		return pyexpr.NFC(string(runes))
 	}
-	return pyexpr.Str(v)
+	return pyexpr.NFC(pyexpr.Str(v))
 }
 
 // ReplaceList expands an argument list: @{list} items are spread and
@@ -539,3 +542,57 @@ func (s *Scopes) Inherited() *Store {
 // SeedInherited makes st the inherited variables for the next started suite
 // (used by parallel workers that start from a parent suite's state).
 func (s *Scopes) SeedInherited(st *Store) { s.inherited = append(s.inherited, st) }
+
+// replaceBase is VariableMatch.resolve_base: variables in the base are
+// replaced, but only escapes before variable syntax or curly braces are
+// removed (unescape_variable_syntax), so ${{ 'a\nb' }} keeps "\n".
+func (r *Resolver) replaceBase(s string) (string, error) {
+	var b strings.Builder
+	pos := 0
+	for {
+		m, ok := Search(s, pos)
+		if !ok {
+			b.WriteString(UnescapeVariableSyntax(s[pos:]))
+			return b.String(), nil
+		}
+		b.WriteString(UnescapeVariableSyntax(s[pos:m.Start]))
+		v, err := r.Resolve(m)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(SafeStr(v))
+		pos = m.End
+	}
+}
+
+// UnescapeVariableSyntax is robot.variables.search.unescape_variable_syntax.
+func UnescapeVariableSyntax(s string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(s) {
+		if s[i] != '\\' {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		j := i
+		for j < len(s) && s[j] == '\\' {
+			j++
+		}
+		escapes := s[i:j]
+		if j < len(s) && len(escapes)%2 == 1 && startsWithVariableOrCurly(s[j:]) {
+			escapes = escapes[1:]
+		}
+		b.WriteString(escapes)
+		i = j
+	}
+	return b.String()
+}
+
+func startsWithVariableOrCurly(text string) bool {
+	if text[0] == '{' || text[0] == '}' {
+		return true
+	}
+	m, ok := Search(text, 0)
+	return ok && m.Start == 0
+}

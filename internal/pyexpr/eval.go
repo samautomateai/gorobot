@@ -1,6 +1,7 @@
 package pyexpr
 
 import (
+	"bytes"
 	"math"
 	"strings"
 )
@@ -588,6 +589,17 @@ func Contains(container, needle any) (bool, error) {
 	case *Dict:
 		_, ok := c.Get(needle)
 		return ok, nil
+	case []byte:
+		switch n := needle.(type) {
+		case []byte:
+			return bytes.Contains(c, n), nil
+		case int64:
+			if n < 0 || n > 255 {
+				return false, errorf("ValueError", "byte must be in range(0, 256)")
+			}
+			return bytes.IndexByte(c, byte(n)) >= 0, nil
+		}
+		return false, errorf("TypeError", "a bytes-like object is required, not '%s'", TypeName(needle))
 	}
 	return false, errorf("TypeError", "argument of type '%s' is not iterable", TypeName(container))
 }

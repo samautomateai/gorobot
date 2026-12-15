@@ -1,6 +1,7 @@
 package running
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/samautomateai/gorobot/internal/pyexpr"
 	"github.com/samautomateai/gorobot/internal/variables"
@@ -56,15 +58,17 @@ func typeName(v any) string {
 func formatter(name string) (func(any) string, error) {
 	switch strings.ToLower(name) {
 	case "", "str":
-		return pyexpr.Str, nil
-	case "repr", "ascii":
-		return pyexpr.Repr, nil
+		return variables.SafeStr, nil
+	case "repr":
+		return func(v any) string { return pyexpr.NFC(pyexpr.Repr(v)) }, nil
+	case "ascii":
+		return pyexpr.ASCII, nil
 	case "len":
 		return func(v any) string { n, _ := pyexpr.Len(v); return strconv.Itoa(n) }, nil
 	case "type":
 		return func(v any) string { return pyexpr.TypeName(v) }, nil
 	}
-	return nil, failf("Invalid formatter '%s'. Available 'str', 'repr', 'ascii', 'len', and 'type'.", name)
+	return nil, failf("ValueError: Argument 'formatter' got value %s that cannot be converted to 'str', 'repr', 'ascii', 'type' or 'len'.", pyexpr.Repr(name))
 }
 
 func includeValues(v any) bool {
@@ -120,11 +124,11 @@ func (r *Runner) multiDiff(a, b string, msg any, f func(any) string) error {
 	if len(l1) < 3 || len(l2) < 3 {
 		return nil
 	}
-	r.Log("INFO", a+"\n\n!=\n\n"+b, false)
+	r.Log("INFO", pyRstrip(a)+"\n\n!=\n\n"+pyRstrip(b), false)
 	diff := unifiedDiff(l1, l2)
 	for i := 3; i < len(diff); i++ {
 		if diff[i] != "" {
-			diff[i] = diff[i][:1] + strings.TrimRight(f(diff[i][1:]), " \t")
+			diff[i] = diff[i][:1] + pyRstrip(f(diff[i][1:]))
 		}
 	}
 	prefix := "Multiline strings are different:"
@@ -134,12 +138,41 @@ func (r *Runner) multiDiff(a, b string, msg any, f func(any) string) error {
 	return &ExecError{Message: strings.Join(append([]string{prefix}, diff...), "\n")}
 }
 
+// splitLinesKeep mirrors str.splitlines(keepends=True).
 func splitLinesKeep(s string) []string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	if s == "" {
-		return nil
+	var out []string
+	start := 0
+	rs := []rune(s)
+	for i := 0; i < len(rs); i++ {
+		switch rs[i] {
+		case '\r':
+			if i+1 < len(rs) && rs[i+1] == '\n' {
+				i++
+			}
+		case '\n', '\v', '\f', 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029:
+		default:
+			continue
+		}
+		out = append(out, string(rs[start:i+1]))
+		start = i + 1
 	}
-	return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+	if start < len(rs) {
+		out = append(out, string(rs[start:]))
+	}
+	return out
+}
+
+// pyRstrip mirrors str.rstrip() without arguments.
+func pyRstrip(s string) string {
+	return strings.TrimRightFunc(s, pyIsSpace)
+}
+
+func pyIsSpace(r rune) bool {
+	switch r {
+	case 0x1c, 0x1d, 0x1e, 0x1f:
+		return true
+	}
+	return unicode.IsSpace(r)
 }
 
 // unifiedDiff produces a difflib.unified_diff compatible single-hunk diff.
@@ -210,36 +243,101 @@ func stringMsg(a, b any, msg, values any, delim string, quoteA, quoteB bool) err
 	return &ExecError{Message: m}
 }
 
-func normalizeStr(s string, ignoreCase bool, strip any, collapse bool) string {
-	if ignoreCase {
-		s = strings.ToLower(s)
-	}
+func stripModes(strip any) (leading, trailing bool) {
 	switch v := strip.(type) {
 	case string:
 		switch strings.ToUpper(v) {
 		case "LEADING":
-			s = strings.TrimLeft(s, " \t\n\r")
+			return true, false
 		case "TRAILING":
-			s = strings.TrimRight(s, " \t\n\r")
+			return false, true
 		case "", "FALSE", "NO", "NONE":
-		default:
-			s = strings.TrimSpace(s)
+			return false, false
 		}
+		return true, true
 	case bool:
-		if v {
-			s = strings.TrimSpace(s)
+		return v, v
+	}
+	return false, false
+}
+
+var pyWhitespaceRe = regexp.MustCompile(`[\s\x0b\x1c-\x1f\x{85}\p{Z}]+`)
+
+func normalizeStr(s string, ignoreCase bool, strip any, collapse bool) string {
+	if ignoreCase {
+		s = pyexpr.CaseFold(s)
+	}
+	leading, trailing := stripModes(strip)
+	if leading {
+		s = strings.TrimLeftFunc(s, pyIsSpace)
+	}
+	if trailing {
+		s = strings.TrimRightFunc(s, pyIsSpace)
+	}
+	if collapse {
+		s = pyWhitespaceRe.ReplaceAllString(s, " ")
+	}
+	return s
+}
+
+func isASCIISpace(c byte) bool {
+	return c == ' ' || (c >= '\t' && c <= '\r')
+}
+
+// normalizeBytes mirrors Normalizer.normalize_bytes.
+func normalizeBytes(b []byte, ignoreCase bool, strip any, collapse bool) []byte {
+	out := append([]byte(nil), b...)
+	if ignoreCase {
+		for i, c := range out {
+			if c >= 'A' && c <= 'Z' {
+				out[i] = c + 32
+			}
+		}
+	}
+	leading, trailing := stripModes(strip)
+	if leading {
+		for len(out) > 0 && isASCIISpace(out[0]) {
+			out = out[1:]
+		}
+	}
+	if trailing {
+		for len(out) > 0 && isASCIISpace(out[len(out)-1]) {
+			out = out[:len(out)-1]
 		}
 	}
 	if collapse {
-		s = regexp.MustCompile(`\s+`).ReplaceAllString(s, " ")
+		var c []byte
+		for i := 0; i < len(out); i++ {
+			if isASCIISpace(out[i]) {
+				for i+1 < len(out) && isASCIISpace(out[i+1]) {
+					i++
+				}
+				c = append(c, ' ')
+				continue
+			}
+			c = append(c, out[i])
+		}
+		out = c
 	}
-	return s
+	return out
 }
 
 func normalizeValue(v any, ignoreCase bool, strip any, collapse bool) any {
 	switch x := v.(type) {
 	case string:
 		return normalizeStr(x, ignoreCase, strip, collapse)
+	case []byte:
+		return normalizeBytes(x, ignoreCase, strip, collapse)
+	case *pyexpr.Dict:
+		if !normalizerActive(ignoreCase, strip, collapse) {
+			return x
+		}
+		out := pyexpr.NewDict()
+		for _, k := range x.Keys() {
+			v, _ := x.Get(k)
+			out.Set(normalizeValue(k, ignoreCase, strip, collapse), normalizeValue(v, ignoreCase, strip, collapse))
+		}
+		return out
 	case *pyexpr.List:
 		if !ignoreCase && strip == nil && !collapse {
 			return x
@@ -251,6 +349,111 @@ func normalizeValue(v any, ignoreCase bool, strip any, collapse bool) any {
 		return &pyexpr.List{Items: out, Tuple: x.Tuple}
 	}
 	return v
+}
+
+// ensureBytes mirrors BuiltIn._ensure_bytes: when first is bytes, second
+// is converted to bytes too.
+func ensureBytes(first, second any) (any, error) {
+	if _, isBytes := first.([]byte); !isBytes {
+		return second, nil
+	}
+	if _, isBytes := second.([]byte); isBytes {
+		return second, nil
+	}
+	v, err := newTypeInfo("bytes").Convert(second, nil, "Argument")
+	if err != nil {
+		return nil, failf("ValueError: %s", err.Error())
+	}
+	return v, nil
+}
+
+// literalArg validates an argument typed as Literal[...] like RF's argument
+// conversion: matching is case-insensitive and the canonical value is used.
+func literalArg(a *Bound, name string, options ...string) (string, error) {
+	v := a.Get(name)
+	if s, ok := v.(string); ok {
+		for _, o := range options {
+			if strings.EqualFold(s, o) {
+				return o, nil
+			}
+		}
+	}
+	return "", failf("ValueError: Argument '%s' got value %s that cannot be converted to %s.", name, pyexpr.Repr(v), seq2strSep(options, " or "))
+}
+
+func normalizerActive(ignoreCase bool, strip any, collapse bool) bool {
+	leading, trailing := stripModes(strip)
+	return ignoreCase || leading || trailing || collapse
+}
+
+// normalizeContainer is Normalizer.normalize(container, mapping_to_list=True).
+func normalizeContainer(v any, ignoreCase bool, strip any, collapse bool) any {
+	if d, ok := v.(*pyexpr.Dict); ok && normalizerActive(ignoreCase, strip, collapse) {
+		keys := d.Keys()
+		out := make([]any, len(keys))
+		for i, k := range keys {
+			out[i] = normalizeValue(k, ignoreCase, strip, collapse)
+		}
+		return &pyexpr.List{Items: out}
+	}
+	return normalizeValue(v, ignoreCase, strip, collapse)
+}
+
+// getMsg mirrors BuiltIn._get_msg.
+func getMsg(item1, item2 any, msg, values any, delim string, quote1, quote2 bool) error {
+	m, _ := optString(msg)
+	include := includeValues(values)
+	if m != "" && !include {
+		return &ExecError{Message: m}
+	}
+	s1, s2 := variables.SafeStr(item1), variables.SafeStr(item2)
+	if quote1 {
+		s1 = "'" + s1 + "'"
+	}
+	if quote2 {
+		s2 = "'" + s2 + "'"
+	}
+	base := s1 + " " + delim + " " + s2
+	if m == "" {
+		return &ExecError{Message: base}
+	}
+	return &ExecError{Message: m + ": " + base}
+}
+
+// seq2strOr is seq2str(items, lastsep=" or ").
+func seq2strOr(items []any) string {
+	q := make([]string, len(items))
+	for i, it := range items {
+		q[i] = variables.SafeStr(it)
+	}
+	return seq2strSep(q, " or ")
+}
+
+// containCheck implements the shared part of Should (Not) Contain (Any).
+func containCheck(container any, items []any, ic bool, strip any, coll bool) (any, []any, []bool, error) {
+	if _, isBytes := container.([]byte); isBytes {
+		conv := make([]any, len(items))
+		for i, it := range items {
+			v, err := ensureBytes(container, it)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			conv[i] = v
+		}
+		items = conv
+	}
+	normalized := normalizeContainer(container, ic, strip, coll)
+	norm := make([]any, len(items))
+	found := make([]bool, len(items))
+	for i, it := range items {
+		norm[i] = normalizeValue(it, ic, strip, coll)
+		ok, err := containsValue(normalized, norm[i])
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		found[i] = ok
+	}
+	return normalized, norm, found, nil
 }
 
 func stripArg(a *Bound, name string) any {
@@ -438,14 +641,6 @@ func seq2str(items []any) string {
 	return strings.Join(q[:len(q)-1], ", ") + " and " + q[len(q)-1]
 }
 
-func seq2strComma(items []any) string {
-	q := make([]string, len(items))
-	for i, it := range items {
-		q[i] = "'" + pyexpr.Str(it) + "'"
-	}
-	return strings.Join(q, ", ")
-}
-
 // MatchGlob reports whether s matches a glob pattern (Should Match semantics).
 func MatchGlob(pattern, s string, ignoreCase bool) bool {
 	if ignoreCase {
@@ -606,12 +801,22 @@ func (r *Runner) expectError(expected, actual string) bool {
 func newBuiltIn() *Library {
 	k := []*LibKeyword{
 		kw("Log", "message, level=INFO, html=False, console=False, repr=DEPRECATED, formatter=str", "Logs the given message with the given level.", func(r *Runner, a *Bound) (any, error) {
-			f, err := formatter(a.Str("formatter"))
+			fname, err := literalArg(a, "formatter", "str", "repr", "ascii", "type", "len")
 			if err != nil {
 				return nil, err
 			}
 			msg := a.Get("message")
-			text := f(msg)
+			var text string
+			if fname == "len" {
+				n, err := pyexpr.Len(msg)
+				if err != nil {
+					return nil, failf("TypeError: object of type '%s' has no len()", pyexpr.TypeName(msg))
+				}
+				text = strconv.Itoa(n)
+			} else {
+				f, _ := formatter(fname)
+				text = f(msg)
+			}
 			if a.Str("repr") != "DEPRECATED" && a.Bool("repr") {
 				text = pyexpr.Repr(msg)
 			}
@@ -743,33 +948,38 @@ func newBuiltIn() *Library {
 			return nil, &ExecError{Message: msg, Kind: KindPassExecution}
 		}),
 		kw("Should Be Equal", "first, second, msg=None, values=True, ignore_case=False, formatter=str, strip_spaces=False, collapse_spaces=False, type=None, types=None", "Fails if the given objects are unequal.", func(r *Runner, a *Bound) (any, error) {
+			fname, err := literalArg(a, "formatter", "str", "repr", "ascii")
+			if err != nil {
+				return nil, err
+			}
 			first, second := a.Get("first"), a.Get("second")
 			typ, hasType := typeSpecArg(a.Get("type"))
 			types, hasTypes := typeSpecArg(a.Get("types"))
 			hasType, hasTypes = hasType && typ != "", hasTypes && types != ""
 			if hasType || hasTypes {
-				var err error
 				if first, second, err = typeConvertCompare(first, second, typ, types, hasType, hasTypes); err != nil {
 					return nil, err
 				}
-			} else if _, isBytes := first.([]byte); isBytes {
-				if conv, err := newTypeInfo("bytes").Convert(second, nil, "Argument"); err == nil {
-					second = conv
-				}
+			} else if second, err = ensureBytes(first, second); err != nil {
+				return nil, err
 			}
 			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
 			first = normalizeValue(first, ic, strip, coll)
 			second = normalizeValue(second, ic, strip, coll)
-			return nil, r.shouldBeEqual(first, second, a.Get("msg"), a.Get("values"), a.Str("formatter"))
+			return nil, r.shouldBeEqual(first, second, a.Get("msg"), a.Get("values"), fname)
 		}),
 		kw("Should Not Be Equal", "first, second, msg=None, values=True, ignore_case=False, strip_spaces=False, collapse_spaces=False", "Fails if the given objects are equal.", func(r *Runner, a *Bound) (any, error) {
+			first, second, err := a.Get("first"), a.Get("second"), error(nil)
+			if second, err = ensureBytes(first, second); err != nil {
+				return nil, err
+			}
 			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
-			first := normalizeValue(a.Get("first"), ic, strip, coll)
-			second := normalizeValue(a.Get("second"), ic, strip, coll)
+			first = normalizeValue(first, ic, strip, coll)
+			second = normalizeValue(second, ic, strip, coll)
 			if !pyexpr.Equal(first, second) {
 				return nil, nil
 			}
-			return nil, reportInequality(first, second, "==", a.Get("msg"), a.Get("values"), pyexpr.Str)
+			return nil, reportInequality(first, second, "==", a.Get("msg"), a.Get("values"), variables.SafeStr)
 		}),
 		kw("Should Be Equal As Integers", "first, second, msg=None, values=True, base=None", "Fails if objects are unequal after converting them to integers.", func(r *Runner, a *Bound) (any, error) {
 			f, err := ToInteger(a.Get("first"), a.Get("base"))
@@ -794,7 +1004,7 @@ func newBuiltIn() *Library {
 			if f != s {
 				return nil, nil
 			}
-			return nil, reportInequality(f, s, "==", a.Get("msg"), a.Get("values"), pyexpr.Str)
+			return nil, reportInequality(f, s, "==", a.Get("msg"), a.Get("values"), variables.SafeStr)
 		}),
 		kw("Should Be Equal As Numbers", "first, second, msg=None, values=True, precision=6", "Fails if objects are unequal after converting them to real numbers.", func(r *Runner, a *Bound) (any, error) {
 			f, err := ToNumber(a.Get("first"), a.Get("precision"))
@@ -826,18 +1036,18 @@ func newBuiltIn() *Library {
 		}),
 		kw("Should Be Equal As Strings", "first, second, msg=None, values=True, ignore_case=False, strip_spaces=False, formatter=str, collapse_spaces=False", "Fails if objects are unequal after converting them to strings.", func(r *Runner, a *Bound) (any, error) {
 			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
-			f := normalizeStr(pyexpr.Str(a.Get("first")), ic, strip, coll)
-			s := normalizeStr(pyexpr.Str(a.Get("second")), ic, strip, coll)
+			f := normalizeStr(variables.SafeStr(a.Get("first")), ic, strip, coll)
+			s := normalizeStr(variables.SafeStr(a.Get("second")), ic, strip, coll)
 			return nil, r.shouldBeEqual(f, s, a.Get("msg"), a.Get("values"), a.Str("formatter"))
 		}),
 		kw("Should Not Be Equal As Strings", "first, second, msg=None, values=True, ignore_case=False, strip_spaces=False, collapse_spaces=False", "Fails if objects are equal after converting them to strings.", func(r *Runner, a *Bound) (any, error) {
 			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
-			f := normalizeStr(pyexpr.Str(a.Get("first")), ic, strip, coll)
-			s := normalizeStr(pyexpr.Str(a.Get("second")), ic, strip, coll)
+			f := normalizeStr(variables.SafeStr(a.Get("first")), ic, strip, coll)
+			s := normalizeStr(variables.SafeStr(a.Get("second")), ic, strip, coll)
 			if f != s {
 				return nil, nil
 			}
-			return nil, reportInequality(f, s, "==", a.Get("msg"), a.Get("values"), pyexpr.Str)
+			return nil, reportInequality(f, s, "==", a.Get("msg"), a.Get("values"), variables.SafeStr)
 		}),
 		kw("Should Be True", "condition, msg=None", "Fails if the given condition is not true.", func(r *Runner, a *Bound) (any, error) {
 			ok, err := r.isTrue(a.Get("condition"))
@@ -868,88 +1078,83 @@ func newBuiltIn() *Library {
 		kw("Should Contain", "container, item, msg=None, values=True, ignore_case=False, strip_spaces=False, collapse_spaces=False", "Fails if container does not contain item one or more times.", func(r *Runner, a *Bound) (any, error) {
 			orig := a.Get("container")
 			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
-			container := normalizeValue(orig, ic, strip, coll)
-			item := normalizeValue(a.Get("item"), ic, strip, coll)
-			ok, err := containsValue(container, item)
-			if err != nil {
+			_, items, found, err := containCheck(orig, []any{a.Get("item")}, ic, strip, coll)
+			if err != nil || found[0] {
 				return nil, err
 			}
-			if ok {
-				return nil, nil
-			}
-			return nil, stringMsg(orig, a.Get("item"), a.Get("msg"), a.Get("values"), "does not contain", true, true)
+			return nil, getMsg(orig, items[0], a.Get("msg"), a.Get("values"), "does not contain", true, true)
 		}),
 		kw("Should Not Contain", "container, item, msg=None, values=True, ignore_case=False, strip_spaces=False, collapse_spaces=False", "Fails if container contains item one or more times.", func(r *Runner, a *Bound) (any, error) {
 			orig := a.Get("container")
 			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
-			container := normalizeValue(orig, ic, strip, coll)
-			item := normalizeValue(a.Get("item"), ic, strip, coll)
-			ok, err := containsValue(container, item)
+			_, items, found, err := containCheck(orig, []any{a.Get("item")}, ic, strip, coll)
+			if err != nil || !found[0] {
+				return nil, err
+			}
+			return nil, getMsg(orig, items[0], a.Get("msg"), a.Get("values"), "contains", true, true)
+		}),
+		kw("Should Contain Any", "container, *items, msg=None, values=True, ignore_case=False, strip_spaces=False, collapse_spaces=False", "Fails if container does not contain any of the *items.", func(r *Runner, a *Bound) (any, error) {
+			msg, values := a.Get("msg"), a.Get("values")
+			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
+			if len(a.VarArgs) == 0 {
+				return nil, failf("One or more item required.")
+			}
+			orig := a.Get("container")
+			_, items, found, err := containCheck(orig, a.VarArgs, ic, strip, coll)
 			if err != nil {
 				return nil, err
 			}
-			if !ok {
-				return nil, nil
-			}
-			return nil, stringMsg(orig, a.Get("item"), a.Get("msg"), a.Get("values"), "contains", true, true)
-		}),
-		kw("Should Contain Any", "container, *items, **configuration", "Fails if container does not contain any of the *items.", func(r *Runner, a *Bound) (any, error) {
-			if len(a.VarArgs) == 0 {
-				return nil, failf("One or more items required.")
-			}
-			msg, values, ic, strip, coll := containConfig(a)
-			container := normalizeValue(a.Get("container"), ic, strip, coll)
-			for _, it := range a.VarArgs {
-				ok, err := containsValue(container, normalizeValue(it, ic, strip, coll))
-				if err != nil {
-					return nil, err
-				}
-				if ok {
+			for _, f := range found {
+				if f {
 					return nil, nil
 				}
 			}
-			_, isStr := a.Get("container").(string)
-			return nil, stringMsg(a.Get("container"), seq2strComma(a.VarArgs), msg, values, "does not contain any of", isStr, false)
+			return nil, getMsg(orig, seq2strOr(items), msg, values, "does not contain any of", true, false)
 		}),
-		kw("Should Not Contain Any", "container, *items, **configuration", "Fails if container contains one or more of the *items.", func(r *Runner, a *Bound) (any, error) {
+		kw("Should Not Contain Any", "container, *items, msg=None, values=True, ignore_case=False, strip_spaces=False, collapse_spaces=False", "Fails if container contains one or more of the *items.", func(r *Runner, a *Bound) (any, error) {
+			msg, values := a.Get("msg"), a.Get("values")
+			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
 			if len(a.VarArgs) == 0 {
-				return nil, failf("One or more items required.")
+				return nil, failf("One or more item required.")
 			}
-			msg, values, ic, strip, coll := containConfig(a)
-			container := normalizeValue(a.Get("container"), ic, strip, coll)
-			var found []any
-			for _, it := range a.VarArgs {
-				ok, err := containsValue(container, normalizeValue(it, ic, strip, coll))
-				if err != nil {
-					return nil, err
-				}
-				if ok {
-					found = append(found, it)
+			orig := a.Get("container")
+			_, items, found, err := containCheck(orig, a.VarArgs, ic, strip, coll)
+			if err != nil {
+				return nil, err
+			}
+			for _, f := range found {
+				if f {
+					return nil, getMsg(orig, seq2strOr(items), msg, values, "contains one or more of", true, false)
 				}
 			}
-			if len(found) == 0 {
-				return nil, nil
-			}
-			_, isStr := a.Get("container").(string)
-			return nil, stringMsg(a.Get("container"), seq2strComma(a.VarArgs), msg, values, "contains one or more of", isStr, false)
+			return nil, nil
 		}),
 		kw("Should Contain X Times", "container, item, count, msg=None, ignore_case=False, strip_spaces=False, collapse_spaces=False", "Fails if container does not contain item count times.", func(r *Runner, a *Bound) (any, error) {
-			n, err := ToInteger(a.Get("count"), nil)
+			name := "count"
+			cv, err := newTypeInfo("int").Convert(a.Get("count"), &name, "Argument")
 			if err != nil {
-				return nil, err
+				return nil, failf("ValueError: %s", err.Error())
 			}
+			n, _ := cv.(int64)
 			ic, strip, coll := a.Bool("ignore_case"), stripArg(a, "strip_spaces"), a.Bool("collapse_spaces")
-			x, err := countOf(normalizeValue(a.Get("container"), ic, strip, coll), normalizeValue(a.Get("item"), ic, strip, coll))
+			orig := a.Get("container")
+			item, err := ensureBytes(orig, a.Get("item"))
 			if err != nil {
 				return nil, err
 			}
+			item = normalizeValue(item, ic, strip, coll)
+			x, err := countOf(normalizeContainer(orig, ic, strip, coll), item)
+			if err != nil {
+				return nil, err
+			}
+			r.Log("INFO", fmt.Sprintf("Item found from container %d time%s.", x, plural1(int(x))), false)
 			if x == n {
 				return nil, nil
 			}
-			if m, ok := optString(a.Get("msg")); ok {
+			if m, ok := optString(a.Get("msg")); ok && m != "" {
 				return nil, &ExecError{Message: m}
 			}
-			return nil, failf("%s contains '%s' %d time%s, not %d time%s.", pyexpr.Repr(a.Get("container")), pyexpr.Str(a.Get("item")), x, plural1(int(x)), n, plural1(int(n)))
+			return nil, failf("%s contains '%s' %d time%s, not %d time%s.", pyexpr.Repr(orig), pyexpr.Str(item), x, plural1(int(x)), n, plural1(int(n)))
 		}),
 		kw("Get Count", "container, item", "Returns and logs how many times item is found from container.", func(r *Runner, a *Bound) (any, error) {
 			n, err := countOf(a.Get("container"), a.Get("item"))
@@ -1768,33 +1973,6 @@ func newBuiltIn() *Library {
 	return NewLibrary("BuiltIn", true, k)
 }
 
-func containConfig(a *Bound) (any, any, bool, any, bool) {
-	var msg, values any = nil, true
-	ic, coll := false, false
-	var strip any = false
-	if a.KwArgs != nil {
-		for _, k := range a.KwArgs.Keys() {
-			v, _ := a.KwArgs.Get(k)
-			switch pyexpr.Str(k) {
-			case "msg":
-				msg = v
-			case "values":
-				values = v
-			case "ignore_case":
-				ic = IsTruthy(v)
-			case "strip_spaces":
-				strip = v
-				if s, ok := v.(string); ok && !(strings.EqualFold(s, "LEADING") || strings.EqualFold(s, "TRAILING")) {
-					strip = IsTruthy(s)
-				}
-			case "collapse_spaces":
-				coll = IsTruthy(v)
-			}
-		}
-	}
-	return msg, values, ic, strip, coll
-}
-
 func strCmp(name, delim string, negate bool, f func(string, string) bool) *LibKeyword {
 	arg := map[bool]string{false: "str1, str2"}[false]
 	return kw(name, arg+", msg=None, values=True, ignore_case=False, strip_spaces=False, collapse_spaces=False", "", func(r *Runner, a *Bound) (any, error) {
@@ -1832,6 +2010,17 @@ func countOf(container, item any) (int64, error) {
 			return 1, nil
 		}
 		return 0, nil
+	case []byte:
+		switch n := item.(type) {
+		case []byte:
+			if len(n) == 0 {
+				return int64(len(c) + 1), nil
+			}
+			return int64(bytes.Count(c, n)), nil
+		case int64:
+			return int64(bytes.Count(c, []byte{byte(n)})), nil
+		}
+		return 0, failf("TypeError: argument should be integer or bytes-like object, not '%s'", pyexpr.TypeName(item))
 	}
 	return 0, failf("Converting '%s' to list failed: TypeError: '%s' object is not iterable", pyexpr.Str(container), pyexpr.TypeName(container))
 }
