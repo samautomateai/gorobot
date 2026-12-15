@@ -609,7 +609,10 @@ func (r *Runner) execTest(t *Test, res *TestResult, parentFailure, parentSkip st
 				} else {
 					passMsg = e.Message
 				}
-			case KindReturn, KindBreak, KindContinue:
+			case KindReturn:
+				// ReturnFromKeyword outside user keywords.
+				failure = withEarlierFailuresMsg(e, "Invalid 'RETURN' usage.")
+			case KindBreak, KindContinue:
 			default:
 				failure = e
 			}
@@ -683,13 +686,16 @@ func (r *Runner) runFixture(f *Fixture, kind string) *Result {
 		}
 		return &Result{Type: kind, Status: PASS, Name: name}
 	}
-	_ = r.runStep(step, kind == "TEARDOWN")
+	ferr := r.runStep(step, kind == "TEARDOWN")
 	if kind == "TEARDOWN" {
 		r.teardown--
 	}
 	r.stack = r.stack[:len(r.stack)-1]
 	res := holder.Children()[0]
 	res.Type = kind
+	if ferr != nil && asExec(ferr).Kind == KindReturn {
+		res.Status, res.Message = FAIL, withEarlierFailuresMsg(asExec(ferr), "Invalid 'RETURN' usage.").Message
+	}
 	return res
 }
 
@@ -1260,13 +1266,16 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 		}
 	}
 	var returns []any
-	returned, listReturn := false, false
+	returned, listReturn, rawReturns := false, false, false
 	if bodyErr == nil {
 		err := r.runSteps(k.Body, false)
 		if err != nil {
 			e := asExec(err)
 			if e.Kind == KindReturn {
-				returns, returned, listReturn = e.Returns, true, e.ListReturn
+				returns, returned, listReturn, rawReturns = e.Returns, true, e.ListReturn, e.ResolveReturns
+				if len(e.Errors) > 0 {
+					bodyErr = combine(e.Errors)
+				}
 			} else if e.Kind == KindPassExecution && len(e.Errors) > 0 {
 				// The earlier failures fail the keyword and are not continuable.
 				bodyErr = combine(e.Errors)
@@ -1274,7 +1283,7 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 			} else {
 				bodyErr = e
 				if e.Returned {
-					returns, returned, listReturn = e.Returns, true, e.ListReturn
+					returns, returned, listReturn, rawReturns = e.Returns, true, e.ListReturn, e.ResolveReturns
 				}
 			}
 		}
@@ -1309,6 +1318,16 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 			}
 		}
 	}
+	if returned && rawReturns {
+		if bodyErr != nil && !bodyErr.canContinue(r.failureMode(false)) {
+			return nil, bodyErr
+		}
+		vals, listRet, rerr := r.resolveReturnFromKeyword(returns)
+		if rerr != nil {
+			return nil, rerr
+		}
+		returns, listReturn = vals, listRet
+	}
 	var value any
 	switch {
 	case !returned:
@@ -1339,8 +1358,8 @@ func withEarlierFailures(failures []*ExecError, e *ExecError) *ExecError {
 	case e.Kind == KindPassExecution:
 		return &ExecError{Kind: KindPassExecution, Message: e.Message, Errors: append(append([]*ExecError{}, failures...), e.Errors...)}
 	case e.Kind == KindReturn:
-		c := combine(failures)
-		return &ExecError{Message: c.Message, Errors: flatErrors(failures), Continuable: c.Continuable, Syntax: c.Syntax, Returned: true, Returns: e.Returns, ListReturn: e.ListReturn}
+		// ReturnFromKeyword with earlier failures still returns.
+		return &ExecError{Kind: KindReturn, Errors: append(append([]*ExecError{}, failures...), e.Errors...), Returns: e.Returns, ListReturn: e.ListReturn, ResolveReturns: e.ResolveReturns}
 	case e.Kind == KindBreak, e.Kind == KindContinue:
 		// BreakLoop/ContinueLoop carry the earlier failures to the loop.
 		return &ExecError{Kind: e.Kind, Errors: append(append([]*ExecError{}, failures...), e.Errors...)}
@@ -1348,7 +1367,7 @@ func withEarlierFailures(failures []*ExecError, e *ExecError) *ExecError {
 		return combine(failures)
 	case e.Returned:
 		c := combine(append(failures, e))
-		c.Returned, c.Returns, c.ListReturn = true, e.Returns, e.ListReturn
+		c.Returned, c.Returns, c.ListReturn, c.ResolveReturns = true, e.Returns, e.ListReturn, e.ResolveReturns
 		return c
 	}
 	return combine(append(failures, e))
@@ -1364,6 +1383,44 @@ func flatErrors(errs []*ExecError) []*ExecError {
 		}
 	}
 	return flat
+}
+
+// resolveReturnFromKeyword is UserKeywordRunner._handle_return_value for
+// values given to Return From Keyword (If): variables in them are replaced.
+func (r *Runner) resolveReturnFromKeyword(values []any) ([]any, bool, *ExecError) {
+	if len(values) == 0 {
+		return nil, false, nil
+	}
+	var out []any
+	listVar := false
+	for _, v := range values {
+		s, ok := v.(string)
+		if !ok {
+			out = append(out, v)
+			continue
+		}
+		if isListVariable(s) {
+			listVar = true
+		}
+		items, err := r.res.ReplaceList([]string{s})
+		if err != nil {
+			return nil, false, failf("Replacing variables from keyword return value failed: %s", errorText(err))
+		}
+		out = append(out, items...)
+	}
+	if len(out) != 1 || listVar {
+		return out, true, nil
+	}
+	return out, false, nil
+}
+
+// withEarlierFailuresMsg turns a misplaced flow signal into a failure.
+func withEarlierFailuresMsg(e *ExecError, msg string) *ExecError {
+	f := &ExecError{Message: msg}
+	if len(e.Errors) > 0 {
+		return combine(append(append([]*ExecError{}, e.Errors...), f))
+	}
+	return f
 }
 
 // failureMode tells whether execution continues after a failure; cont is
@@ -1816,12 +1873,13 @@ func (r *Runner) runFlow(st Step) error {
 		if len(r.kwStack) == 0 {
 			return r.finish(res, &ExecError{Message: "RETURN can only be used inside a user keyword.", Syntax: true})
 		}
-		vals, listRet, err := r.returnValues(st.Args)
-		if err != nil {
-			return r.finish(res, err)
+		// ReturnFromKeyword(values): the user keyword resolves the values.
+		vals := make([]any, len(st.Args))
+		for i, v := range st.Args {
+			vals[i] = v
 		}
 		r.finish(res, nil)
-		return &ExecError{Kind: KindReturn, Returns: vals, ListReturn: listRet}
+		return &ExecError{Kind: KindReturn, Returns: vals, ResolveReturns: true}
 	case "BREAK":
 		if len(st.Args) > 0 {
 			return r.finish(res, &ExecError{Message: "BREAK does not accept arguments, got " + quoteList(st.Args) + ".", Syntax: true})

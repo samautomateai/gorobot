@@ -30,6 +30,9 @@ type ExecError struct {
 	HTML       bool
 	// Exit marks an error raised with ROBOT_EXIT_ON_FAILURE semantics.
 	Exit bool
+	// ResolveReturns marks Return From Keyword values whose variables are
+	// replaced by the user keyword (UserKeywordRunner._handle_return_value).
+	ResolveReturns bool
 	// Structure marks invalid data such as a missing END (RF syntax=True):
 	// execution never continues after it, not even in teardowns.
 	Structure bool

@@ -189,6 +189,9 @@ func (s *scope) eval(n node) (any, error) {
 			if err != nil {
 				return nil, err
 			}
+			if err := checkHashable(k); err != nil {
+				return nil, err
+			}
 			d.Set(k, v)
 		}
 		return d, nil
@@ -781,4 +784,22 @@ func Call(fn any, args []any, kwargs map[string]any) (any, error) {
 		return nil, errorf("TypeError", "'%s' object is not callable", TypeName(fn))
 	}
 	return c(args, kwargs)
+}
+
+// checkHashable raises Python's TypeError for unhashable keys.
+func checkHashable(k any) error {
+	switch x := k.(type) {
+	case *Dict:
+		return errorf("TypeError", "unhashable type: '%s'", TypeName(k))
+	case *List:
+		if !x.Tuple {
+			return errorf("TypeError", "unhashable type: '%s'", TypeName(k))
+		}
+		for _, it := range x.Items {
+			if err := checkHashable(it); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

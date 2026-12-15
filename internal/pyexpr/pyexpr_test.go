@@ -471,7 +471,7 @@ func TestEvaluateErrors(t *testing.T) {
 		"1 < 'a' < 2":                    "TypeError",
 		"len(x for x in 1)":              "TypeError",
 		"$x[0]":                          "TypeError",
-		"{[]: 1}[1]":                     "KeyError",
+		"{[]: 1}[1]":                     "TypeError",
 		"[1 for x in [1] if 1/0]":        "ZeroDivisionError",
 		"[1/0 for x in [1]]":             "ZeroDivisionError",
 		"{1/0: 1 for x in [1]}":          "ZeroDivisionError",

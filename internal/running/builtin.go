@@ -1739,21 +1739,32 @@ func newBuiltIn() *Library {
 			}
 			return v, nil
 		}),
-		kw("Return From Keyword", "*return_values", "Returns from the enclosing user keyword.", func(r *Runner, a *Bound) (any, error) {
-			if len(r.kwStack) == 0 {
-				return nil, failf("Cannot 'Return From Keyword' outside a user keyword.")
+		lazy("Return From Keyword", "Returns from the enclosing user keyword.", func(r *Runner, raw []string) (any, error) {
+			vals := make([]any, len(raw))
+			for i, v := range raw {
+				vals[i] = v
 			}
-			return nil, &ExecError{Kind: KindReturn, Returns: a.VarArgs}
+			r.Log("INFO", "Returning from the enclosing user keyword.", false)
+			return nil, &ExecError{Kind: KindReturn, Returns: vals, ResolveReturns: true}
 		}),
-		kw("Return From Keyword If", "condition, *return_values", "Returns from the enclosing user keyword if condition is true.", func(r *Runner, a *Bound) (any, error) {
-			ok, err := r.isTrue(a.Get("condition"))
+		lazy("Return From Keyword If", "Returns from the enclosing user keyword if condition is true.", func(r *Runner, raw []string) (any, error) {
+			if len(raw) < 1 {
+				return nil, dataErrorf("Keyword 'BuiltIn.Return From Keyword If' expected at least 1 argument, got 0.")
+			}
+			cond, err := r.res.ReplaceScalar(raw[0])
+			if err != nil {
+				return nil, err
+			}
+			ok, err := r.isTrue(cond)
 			if err != nil || !ok {
 				return nil, err
 			}
-			if len(r.kwStack) == 0 {
-				return nil, failf("Cannot 'Return From Keyword If' outside a user keyword.")
+			vals := make([]any, len(raw)-1)
+			for i, v := range raw[1:] {
+				vals[i] = v
 			}
-			return nil, &ExecError{Kind: KindReturn, Returns: a.VarArgs}
+			r.Log("INFO", "Returning from the enclosing user keyword.", false)
+			return nil, &ExecError{Kind: KindReturn, Returns: vals, ResolveReturns: true}
 		}),
 		kw("Exit For Loop", "", "Stops executing the enclosing FOR loop.", func(r *Runner, a *Bound) (any, error) {
 			return nil, r.loopControl("Exit For Loop", KindBreak)
