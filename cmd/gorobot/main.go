@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -174,7 +175,7 @@ func parseArgs(args []string) (*runConfig, error) {
 		"-e": true, "--exclude": true, "-v": true, "--variable": true, "-d": true, "--outputdir": true, "-o": true, "--output": true, "-l": true, "--log": true, "-r": true, "--report": true,
 		"-L": true, "--loglevel": true, "-N": true, "--name": true, "-F": true, "--extension": true, "--skip": true,
 		"--skiponfailure": true, "-P": true, "--pythonpath": true, "-x": true, "--xunit": true, "-G": true, "--settag": true,
-		"-D": true, "--doc": true, "--listener": true, "--processes": true, "-M": true, "--metadata": true, "--randomize": true, "--console": true, "-R": true, "--rerunfailed": true, "--variablefile": true, "-W": true, "--consolewidth": true, "-C": true, "--consolecolors": true, "--language": true}
+		"-D": true, "--doc": true, "--listener": true, "--processes": true, "-M": true, "--metadata": true, "--randomize": true, "--console": true, "-R": true, "--rerunfailed": true, "--variablefile": true, "-W": true, "--consolewidth": true, "-C": true, "--consolecolors": true, "--language": true, "--maxerrorlines": true}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") || a == "-" {
@@ -231,6 +232,15 @@ func parseArgs(args []string) (*runConfig, error) {
 			c.opts.ExitOnFailure = true
 		case "--dryrun":
 			c.opts.DryRun = true
+		case "--maxerrorlines":
+			if strings.EqualFold(value, "NONE") {
+				running.MaxErrorLines = 0
+			} else if n, err := strconv.Atoi(value); err != nil || n < 10 {
+				//lint:ignore ST1005 Robot Framework's error message
+				return nil, fmt.Errorf("Invalid value for option '--maxerrorlines': Expected integer greater than 10, got %s.", value)
+			} else {
+				running.MaxErrorLines = n
+			}
 		case "-R", "--rerunfailed":
 			c.rerun = value
 		case "--variablefile":

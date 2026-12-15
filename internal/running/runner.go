@@ -866,6 +866,9 @@ func (r *Runner) finish(res *Result, err error) error {
 		return nil
 	}
 	e := asExec(err)
+	if e.Kind == KindFail && res.Type == "KEYWORD" {
+		e.Message = cutLongMessage(e.Message)
+	}
 	switch e.Kind {
 	case KindSkip:
 		res.Status = SKIP

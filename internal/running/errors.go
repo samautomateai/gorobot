@@ -109,7 +109,7 @@ func combine(errs []*ExecError) *ExecError {
 	for i, m := range messages {
 		fmt.Fprintf(&b, "\n\n%d) %s", i+1, m)
 	}
-	return &ExecError{Message: b.String(), Errors: errs, Continuable: cont, Structure: structure, Exit: exit}
+	return &ExecError{Message: cutLongMessage(b.String()), Errors: errs, Continuable: cont, Structure: structure, Exit: exit}
 }
 
 // dataErrorf creates an error carrying a Robot Framework style message
@@ -128,4 +128,105 @@ func htmlFormat(msg string) string {
 // htmlEscape is robot.utils.html_escape.
 func htmlEscape(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+}
+
+// MaxErrorLines is robot.utils.text.MAX_ERROR_LINES (--maxerrorlines);
+// zero or negative disables cutting.
+var MaxErrorLines = 40
+
+const (
+	maxErrorLineLength  = 78
+	errorCutExplanation = "    [ Message content over the limit has been removed. ]"
+)
+
+// cutLongMessage is robot.utils.cut_long_message, applied to failure
+// messages like ExecutionFailed does.
+func cutLongMessage(msg string) string {
+	msg = strings.ReplaceAll(msg, "\r\n", "\n")
+	if MaxErrorLines <= 0 {
+		return msg
+	}
+	lines := splitLinesPy(msg)
+	lengths := make([]int, len(lines))
+	total := 0
+	for i, l := range lines {
+		lengths[i] = virtualLineLength(l)
+		total += lengths[i]
+	}
+	if total <= MaxErrorLines {
+		return msg
+	}
+	start := pruneExcessLines(lines, lengths, false)
+	rl := make([]string, len(lines))
+	rlen := make([]int, len(lines))
+	for i := range lines {
+		rl[i], rlen[i] = lines[len(lines)-1-i], lengths[len(lines)-1-i]
+	}
+	end := pruneExcessLines(rl, rlen, true)
+	for i, j := 0, len(end)-1; i < j; i, j = i+1, j-1 {
+		end[i], end[j] = end[j], end[i]
+	}
+	return strings.Join(append(append(start, errorCutExplanation), end...), "\n")
+}
+
+func pruneExcessLines(lines []string, lengths []int, fromEnd bool) []string {
+	var out []string
+	total := 0
+	limit := MaxErrorLines / 2
+	for i := 0; i < len(lines) && i < limit; i++ {
+		if total+lengths[i] >= limit {
+			out = append(out, cutLongLine(lines[i], total, fromEnd))
+			break
+		}
+		total += lengths[i]
+		out = append(out, lines[i])
+	}
+	return out
+}
+
+func cutLongLine(line string, used int, fromEnd bool) string {
+	available := (MaxErrorLines/2-used)*maxErrorLineLength - 3
+	rs := []rune(line)
+	if len(rs) > available {
+		if available < 0 {
+			available = 0
+		}
+		if fromEnd {
+			return "..." + string(rs[len(rs)-available:])
+		}
+		return string(rs[:available]) + "..."
+	}
+	return line
+}
+
+func virtualLineLength(line string) int {
+	n := len([]rune(line))
+	if n == 0 {
+		return 1
+	}
+	return (n + maxErrorLineLength - 1) / maxErrorLineLength
+}
+
+// splitLinesPy is str.splitlines().
+func splitLinesPy(s string) []string {
+	var out []string
+	start := 0
+	rs := []rune(s)
+	for i := 0; i < len(rs); i++ {
+		switch rs[i] {
+		case '\r':
+			out = append(out, string(rs[start:i]))
+			if i+1 < len(rs) && rs[i+1] == '\n' {
+				i++
+			}
+			start = i + 1
+		case '\n', '\v', '\f', 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029:
+			out = append(out, string(rs[start:i]))
+			start = i + 1
+		}
+	}
+	if start < len(rs) {
+		out = append(out, string(rs[start:]))
+	}
+	return out
 }

@@ -114,3 +114,43 @@ func TestFailuresParity(t *testing.T) {
 		}
 	}
 }
+
+func TestCutLongMessage(t *testing.T) {
+	short := "a\nb"
+	if cutLongMessage(short) != short || cutLongMessage("a\r\nb") != "a\nb" {
+		t.Fatal("short messages are kept")
+	}
+	var lines []string
+	for i := 0; i < 50; i++ {
+		lines = append(lines, strings.Repeat("x", i%3))
+	}
+	got := cutLongMessage(strings.Join(lines, "\n"))
+	if !strings.Contains(got, errorCutExplanation) || len(splitLinesPy(got)) != 41 {
+		t.Fatalf("got %d lines", len(splitLinesPy(got)))
+	}
+	long := strings.Repeat("y", 78*45)
+	if got := cutLongMessage(long); !strings.HasSuffix(got, "...") && !strings.Contains(got, "...") {
+		t.Fatalf("long line not cut: %d", len(got))
+	}
+	old := MaxErrorLines
+	MaxErrorLines = 0
+	if cutLongMessage(long) != long {
+		t.Fatal("cutting disabled")
+	}
+	MaxErrorLines = old
+	if !reflectEqual(splitLinesPy("a\rb\r\nc\x85d"), []string{"a", "b", "c", "d"}) {
+		t.Fatal("splitlines")
+	}
+}
+
+func reflectEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
