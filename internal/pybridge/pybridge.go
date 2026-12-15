@@ -306,6 +306,28 @@ func (p *Provider) Import(name string, args []any, kwargs [][2]any, paths []stri
 	return result.Handle, result.Keywords, nil
 }
 
+// Scope sends a library scope event (start_suite, end_suite, start_test or
+// end_test) so suite and test scoped libraries get fresh instances.
+func (p *Provider) Scope(handle, event string) error {
+	_, err := p.simple(map[string]any{"method": "scope", "handle": handle, "event": event})
+	return err
+}
+
+// Copy returns a new handle for an aliased import of the same library.
+func (p *Provider) Copy(handle string) (string, error) {
+	v, err := p.simple(map[string]any{"method": "copy", "handle": handle})
+	if err != nil {
+		return "", err
+	}
+	s, _ := v.(string)
+	return s, nil
+}
+
+// Instance returns the current library instance (Get Library Instance).
+func (p *Provider) Instance(handle string) (any, error) {
+	return p.simple(map[string]any{"method": "instance", "handle": handle})
+}
+
 // Call runs a keyword method with arguments.
 func (p *Provider) Call(handle, method string, args []any, kwargs [][2]any, cb Callback) (any, []Log, error) {
 	return p.CallKeyword(handle, method, args, kwargs, false, cb)

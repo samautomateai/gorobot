@@ -333,8 +333,58 @@ def _import(name, args, base_dirs):
     if inspect.isclass(target):
         pos = [decode(a) for a in args if not (isinstance(a, list) and len(a) == 2 and a[0] == "__named__")]
         named = {a[1][0]: decode(a[1][1]) for a in args if isinstance(a, list) and len(a) == 2 and a[0] == "__named__"}
-        return target(*pos, **named)
-    return target
+        return target(*pos, **named), (target, pos, named)
+    return target, None
+
+
+def _library_scope(factory):
+    """TestLibrary.scope: module libraries are always GLOBAL."""
+    if factory is None:
+        return "GLOBAL"
+    scope = str(getattr(factory[0], "ROBOT_LIBRARY_SCOPE", "TEST") or "TEST").upper()
+    if scope == "GLOBAL":
+        return "GLOBAL"
+    if scope in ("SUITE", "TESTSUITE", "TEST SUITE"):
+        return "SUITE"
+    return "TEST"
+
+
+def _instance(handle):
+    """TestLibrary.instance: a cleared instance is recreated on access."""
+    libraries = _STATE["libraries"]
+    lib = libraries[handle]
+    info = _STATE["scopes"].get(handle)
+    if lib is None and info is not None:
+        cls, pos, named = info["factory"]
+        lib = libraries[handle] = cls(*pos, **named)
+    return lib
+
+
+def _scope_event(handle, event):
+    """Suite and test scope managers of robot.running.libraryscopes."""
+    info = _STATE["scopes"].get(handle)
+    if info is None:
+        return
+    if info["scope"] == "GLOBAL":
+        _check_listeners(handle)
+        return
+    libraries = _STATE["libraries"]
+    if event == "start_test" and info["scope"] == "TEST":
+        _check_listeners(handle)  # unregister_listeners
+    if event == "start_suite" or (event == "start_test" and info["scope"] == "TEST"):
+        info["cache"].append(libraries[handle])
+        libraries[handle] = None
+        _check_listeners(handle)  # register_listeners
+    elif (event == "end_suite" or (event == "end_test" and info["scope"] == "TEST")) and info["cache"]:
+        libraries[handle] = info["cache"].pop()
+
+
+def _check_listeners(handle):
+    """TestLibrary.listeners: the first check reads the current instance."""
+    info = _STATE["scopes"].get(handle)
+    if info is not None and not info.get("listeners_known", True):
+        info["listeners_known"] = True
+        _instance(handle)
 
 
 def _printable_name(string, code_style=False):
@@ -577,10 +627,13 @@ def _convert(func, args, kwargs):
             # keep the original value.
             dname = type(param.default).__name__
             if isinstance(value, str) and dname in _CONVERTERS and dname != "str":
-                try:
-                    bound.arguments[name] = _CONVERTERS[dname](value)
-                except Exception:
-                    pass
+                # An int default also accepts floats (TypeInfo int | float).
+                for conv in ([_CONVERTERS["int"], _CONVERTERS["float"]] if dname == "int" else [_CONVERTERS[dname]]):
+                    try:
+                        bound.arguments[name] = conv(value)
+                        break
+                    except Exception:
+                        pass
             continue
         tname = ann if isinstance(ann, str) else getattr(ann, "__name__", None)
         if tname not in _CONVERTERS or not isinstance(value, str) or (tname == "str"):
@@ -675,7 +728,7 @@ def _capture_stdout():
             _log(line, level)
 
 
-_STATE = {"libraries": {}}
+_STATE = {"libraries": {}, "scopes": {}}
 
 
 def _dispatch(request):
@@ -686,13 +739,33 @@ def _dispatch(request):
     try:
         method = request["method"]
         if method == "import":
-            lib = _import(request["name"], (request.get("args") or []), (request.get("paths") or []))
+            lib, factory = _import(request["name"], (request.get("args") or []), (request.get("paths") or []))
             handle = str(len(libraries) + 1)
             libraries[handle] = lib
+            scope = _library_scope(factory)
             response["result"] = {"handle": handle, "keywords": _keywords(lib),
-                                  "doc": inspect.getdoc(lib) or ""}
+                                  "doc": inspect.getdoc(lib) or "", "scope": scope}
+            if factory is not None:
+                _STATE["scopes"][handle] = {"factory": factory, "scope": scope, "cache": []}
+                if scope != "GLOBAL":
+                    libraries[handle] = None
+        elif method == "scope":
+            _scope_event(request["handle"], request["event"])
+            response["result"] = None
+        elif method == "copy":
+            # TestLibrary.copy(name=alias): same code, own instance handling.
+            source = request["handle"]
+            handle = str(len(libraries) + 1)
+            libraries[handle] = _instance(source)
+            info = _STATE["scopes"].get(source)
+            if info is not None:
+                _STATE["scopes"][handle] = {"factory": info["factory"], "scope": info["scope"], "cache": [],
+                                            "listeners_known": False}
+            response["result"] = handle
+        elif method == "instance":
+            response["result"] = encode(_instance(request["handle"]))
         elif method == "call":
-            lib = libraries[request["handle"]]
+            lib = _instance(request["handle"])
             args = [decode(a) for a in (request.get("args") or [])]
             kwargs = {k: decode(v) for k, v in (request.get("kwargs") or [])}
             method_name = request["method_name"]
@@ -712,7 +785,7 @@ def _dispatch(request):
         elif method == "variables":
             response["result"] = _variables(request["path"], (request.get("args") or []))
         elif method == "listener":
-            target = _import(request["name"], request.get("args") or [], request.get("paths") or [])
+            target, _ = _import(request["name"], request.get("args") or [], request.get("paths") or [])
             handle = str(len(libraries) + 1)
             libraries[handle] = target
             version = int(getattr(target, "ROBOT_LISTENER_API_VERSION", 3))

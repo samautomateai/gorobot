@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/samautomateai/gorobot/internal/pybridge"
 	"github.com/samautomateai/gorobot/internal/pyexpr"
 	"github.com/samautomateai/gorobot/internal/syntax"
 	"github.com/samautomateai/gorobot/internal/variables"
@@ -54,6 +55,9 @@ type Library struct {
 	Standard bool
 	Keywords []*LibKeyword
 	index    map[string]*LibKeyword
+	// handle identifies a Python library instance in the provider.
+	handle     string
+	pyKeywords []pybridge.Keyword
 }
 
 // RealName is the library name before a possible alias.
@@ -116,6 +120,10 @@ type Namespace struct {
 	aliases   map[string]*Library
 	imported  map[string]bool
 	order     []string
+	// pyHandles are the Python libraries whose scope managers follow this
+	// namespace; runningTest mirrors Namespace._running_test.
+	pyHandles   []string
+	runningTest bool
 }
 
 type handler struct {
@@ -246,9 +254,29 @@ func (r *Runner) importLibrary(ns *Namespace, name string, args []any, alias str
 	if f, ok := libraryRegistry[normName(base)]; ok {
 		lib, err = f(r, args)
 	} else {
-		lib, err = r.pythonLibrary(resolveLibraryPath(name, ns), args)
-		if err != nil {
-			return dataErrorf("Importing library '%s' failed: %v", name, err)
+		resolved := resolveLibraryPath(name, ns)
+		key := normName(resolved) + ":" + pyexpr.Repr(pyexpr.NewList(args...))
+		if cached, ok := r.pyLibCache[key]; ok {
+			lib = cached
+		} else {
+			lib, err = r.pythonLibrary(resolved, args)
+			if err != nil {
+				return dataErrorf("Importing library '%s' failed: %v", name, err)
+			}
+			if r.pyLibCache == nil {
+				r.pyLibCache = map[string]*Library{}
+			}
+			r.pyLibCache[key] = lib
+		}
+		if alias != "" {
+			if h, cerr := r.python.Copy(lib.handle); cerr == nil {
+				lib = r.pythonLibraryFor(lib.Name, h, lib.pyKeywords)
+			}
+		}
+		ns.pyHandles = append(ns.pyHandles, lib.handle)
+		_ = r.python.Scope(lib.handle, "start_suite")
+		if ns.runningTest {
+			_ = r.python.Scope(lib.handle, "start_test")
 		}
 	}
 	if err != nil {

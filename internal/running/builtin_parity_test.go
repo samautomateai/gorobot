@@ -109,3 +109,30 @@ func TestNormalizedDict(t *testing.T) {
 		t.Errorf("delete failed")
 	}
 }
+
+func TestLibraryByName(t *testing.T) {
+	ns := &Namespace{libraries: []*Library{
+		NewLibrary("Same Name", false, nil),
+		NewLibrary("samename", false, nil),
+		NewLibrary("Other", false, nil),
+	}}
+	if lib, err := ns.libraryByName("samename"); err != nil || lib.Name != "samename" {
+		t.Errorf("exact match: %v %v", lib, err)
+	}
+	if _, err := ns.libraryByName("SAME NAME"); err == nil || err.Error() != "Multiple libraries matching 'SAME NAME' found." {
+		t.Errorf("multiple: %v", err)
+	}
+	if lib, err := ns.libraryByName("o t h e r"); err != nil || lib.Name != "Other" {
+		t.Errorf("normalized: %v %v", lib, err)
+	}
+	if _, err := ns.libraryByName(int64(1)); err == nil {
+		t.Errorf("non-string name should fail")
+	}
+	inst := &nativeLibraryInstance{lib: ns.libraries[2]}
+	if inst.TypeName() != "Other" || inst.String() != "<Other library>" {
+		t.Errorf("instance %s %s", inst.TypeName(), inst.String())
+	}
+	if _, err := inst.Call(nil, nil); err == nil {
+		t.Errorf("instance call should fail")
+	}
+}

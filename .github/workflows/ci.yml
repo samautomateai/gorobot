@@ -169,6 +169,7 @@ jobs:
             compatibility/execution/continue_on_failure.robot \
             compatibility/execution/for_loops.robot \
             compatibility/execution/failures.robot \
+            compatibility/execution/library_scopes \
             compatibility/execution/tree
       - name: M14 localisation table matches reference Robot Framework
         if: always()

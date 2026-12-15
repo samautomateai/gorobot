@@ -61,6 +61,11 @@ func (r *Runner) pythonLibrary(name string, args []any) (*Library, error) {
 	if strings.HasSuffix(strings.ToLower(name), ".py") || strings.ContainsAny(name, "/\\") {
 		libName = strings.TrimSuffix(filepath.Base(name), filepath.Ext(name))
 	}
+	return r.pythonLibraryFor(libName, handle, kws), nil
+}
+
+// pythonLibraryFor builds the keywords of a Python library bound to handle.
+func (r *Runner) pythonLibraryFor(libName, handle string, kws []pybridge.Keyword) *Library {
 	var keywords []*LibKeyword
 	var errs []string
 	for _, k := range kws {
@@ -72,7 +77,18 @@ func (r *Runner) pythonLibrary(name string, args []any) (*Library, error) {
 	}
 	lib := NewLibrary(libName, false, keywords)
 	lib.Errors = append(errs, lib.Errors...)
-	return lib, nil
+	lib.handle, lib.pyKeywords = handle, kws
+	return lib
+}
+
+// pythonScope forwards a library scope event to the libraries of ns.
+func (r *Runner) pythonScope(ns *Namespace, event string) {
+	if ns == nil || r.python == nil {
+		return
+	}
+	for _, h := range ns.pyHandles {
+		_ = r.python.Scope(h, event)
+	}
 }
 
 type pythonError struct{ msg string }

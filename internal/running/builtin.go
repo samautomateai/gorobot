@@ -2078,7 +2078,22 @@ func newBuiltIn() *Library {
 			return nil, nil
 		}),
 		kw("Get Library Instance", "name=None, all=False", "Returns the currently active instance of the specified library.", func(r *Runner, a *Bound) (any, error) {
-			return nil, failf("Get Library Instance is not supported by native libraries.")
+			if a.Bool("all") {
+				d := pyexpr.NewDict()
+				for _, lib := range r.ns.libraries {
+					v, err := r.libraryInstance(lib)
+					if err != nil {
+						return nil, err
+					}
+					d.Set(lib.Name, v)
+				}
+				return d, nil
+			}
+			lib, err := r.ns.libraryByName(a.Get("name"))
+			if err != nil {
+				return nil, err
+			}
+			return r.libraryInstance(lib)
 		}),
 		kw("Reload Library", "name_or_instance", "Rechecks what keywords the specified library provides.", func(r *Runner, a *Bound) (any, error) {
 			return nil, nil
@@ -2429,30 +2444,49 @@ func (r *Runner) waitUntilSucceeds(raw []string) (any, error) {
 	if len(vals) < 2 || len(rest) == 0 {
 		return nil, failf("Keyword 'BuiltIn.Wait Until Keyword Succeeds' expected at least 3 arguments, got %d.", len(raw))
 	}
-	retry, interval := pyexpr.Str(vals[0]), pyexpr.Str(vals[1])
-	count := -1
-	var timeout time.Duration
-	rt := strings.ToLower(strings.TrimSpace(retry))
-	if strings.HasSuffix(rt, "x") || strings.HasSuffix(rt, "times") || strings.HasSuffix(rt, "time") {
-		n, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(rt, "times"), "time"), "x")))
-		if err != nil || n <= 0 {
-			return nil, failf("Retry count %s is not a positive number.", retry)
-		}
+	retry, interval := vals[0], vals[1]
+	count := int64(-1)
+	var maxtime time.Time
+	var message string
+	if n, err := repeatCount(retry, true); err == nil {
 		count = n
-	} else {
-		d, err := ParseTime(retry)
-		if err != nil {
-			return nil, failf("Invalid time string '%s'.", retry)
+		if count <= 0 {
+			return nil, failf("ValueError: Retry count %d is not positive.", count)
 		}
-		timeout = d
+		message = fmt.Sprintf("%d time%s", count, plural1(int(count)))
+	} else {
+		timeout, err := timeValue(retry)
+		if err != nil {
+			return nil, failf("ValueError: Invalid retry value '%s'.", pyexpr.Str(retry))
+		}
+		maxtime = time.Now().Add(timeout)
+		message = "for " + SecsToTimestr(timeout)
 	}
-	wait, err := ParseTime(strings.TrimPrefix(strings.TrimSpace(interval), "strict:"))
+	strict := false
+	if s, ok := interval.(string); ok && strings.HasPrefix(normName(s), "strict:") {
+		interval = strings.TrimSpace(strings.SplitN(s, ":", 2)[1])
+		strict = true
+	}
+	retryInterval, err := timeValue(interval)
 	if err != nil {
-		return nil, failf("Invalid time string '%s'.", interval)
+		return nil, failf("ValueError: Invalid time string '%s'.", pyexpr.Str(interval))
 	}
-	start := time.Now()
 	name := rest[0]
-	for attempt := 1; ; attempt++ {
+	nameValue := name.value
+	if name.lazy && variables.IsVariable(name.raw) && strings.HasPrefix(name.raw, "$") {
+		if v, err := r.res.ReplaceScalar(name.raw); err == nil {
+			nameValue = v
+		} else {
+			nameValue = name.raw
+		}
+	} else if name.lazy {
+		nameValue = name.raw
+	}
+	if _, ok := nameValue.(string); !ok {
+		return nil, failf("Keyword name must be a string.")
+	}
+	for {
+		start := time.Now()
 		v, err := r.RunKeywordItems(itemName(name, r), rest[1:])
 		if err == nil {
 			return v, nil
@@ -2461,18 +2495,56 @@ func (r *Runner) waitUntilSucceeds(raw []string) (any, error) {
 		if !catchable(e) || e.Kind == KindTimeout {
 			return nil, e
 		}
-		if count > 0 && attempt >= count {
-			return nil, failf("Keyword '%s' failed after retrying %d time%s. The last error was: %s", itemName(name, r), count, plural1(count), e.Message)
+		count--
+		if (!maxtime.IsZero() && time.Now().After(maxtime)) || count == 0 {
+			return nil, failf("Keyword '%s' failed after retrying %s. The last error was: %s", itemName(name, r), message, e.Message)
 		}
-		if count < 0 && time.Since(start)+wait > timeout {
-			return nil, failf("Keyword '%s' failed after retrying for %s. The last error was: %s", itemName(name, r), SecsToTimestr(timeout), e.Message)
+		sleep := retryInterval
+		if strict {
+			elapsed := time.Since(start)
+			sleep = retryInterval - elapsed
+			if sleep < 0 {
+				r.Log("WARN", fmt.Sprintf("Keyword execution time %s is longer than retry interval %s.", SecsToTimestr(elapsed), SecsToTimestr(retryInterval)), false)
+			}
 		}
-		select {
-		case <-time.After(wait):
-		case <-r.ctx.Done():
-			return nil, r.checkTimeout()
+		if sleep > 0 {
+			select {
+			case <-time.After(sleep):
+			case <-r.ctx.Done():
+				return nil, r.checkTimeout()
+			}
 		}
 	}
+}
+
+// repeatCount ports BuiltIn._get_repeat_count.
+func repeatCount(times any, requirePostfix bool) (int64, error) {
+	t := normName(pyexpr.Str(times))
+	switch {
+	case strings.HasSuffix(t, "times"):
+		t = t[:len(t)-5]
+	case strings.HasSuffix(t, "x"):
+		t = t[:len(t)-1]
+	case requirePostfix:
+		return 0, failf("no postfix")
+	}
+	if _, isStr := times.(string); !isStr && !requirePostfix {
+		return ToInteger(times, nil)
+	}
+	return ToInteger(t, nil)
+}
+
+// timeValue is timestr_to_secs for strings and numbers.
+func timeValue(v any) (time.Duration, error) {
+	switch x := v.(type) {
+	case int64:
+		return time.Duration(x) * time.Second, nil
+	case float64:
+		return time.Duration(x * float64(time.Second)), nil
+	case bool:
+		return 0, failf("Invalid time string '%s'.", pyexpr.Str(v))
+	}
+	return ParseTime(pyexpr.Str(v))
 }
 
 func itemName(it argItem, r *Runner) string {

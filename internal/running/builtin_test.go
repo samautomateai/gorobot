@@ -474,7 +474,17 @@ Import Variables Missing
 Import Resource Missing
     Import Resource    ${CURDIR}/missing.resource
 Library Instance
-    Get Library Instance    BuiltIn
+    ${lib} =    Get Library Instance    BuiltIn
+    Should Be Equal    ${lib.convert_to_integer('42')}    ${42}
+    Should Be Equal    ${lib.convert_to_integer(item='0x10')}    ${16}
+    Run Keyword And Expect Error    *AttributeError: *    Evaluate    $lib.nonexisting
+    Run Keyword And Expect Error    *RuntimeError: x    Evaluate    $lib.fail('x')
+    ${all} =    Get Library Instance    all=True
+    Should Be True    'BuiltIn' in $all
+    Run Keyword And Expect Error    No library 'Nope' found.    Get Library Instance    Nope
+    Run Keyword And Expect Error    Library can not be None.    Get Library Instance
+    ${b} =    Get Library Instance    built in
+    Should Be Equal    ${b.get_length('abc')}    ${3}
 Reload
     Reload Library    BuiltIn
 Evaluate Options
@@ -599,8 +609,8 @@ func TestBuiltinKeywordsBroad(t *testing.T) {
 		"Repeat Bad":                                 {FAIL, "Invalid time string 'nope'."},
 		"Wait Until Fails Count":                     {FAIL, "Keyword 'Fail' failed after retrying 2 times. The last error was: still failing"},
 		"Wait Until Fails Time":                      {FAIL, "failed after retrying for 20 milliseconds. The last error was: timed"},
-		"Wait Until Bad Retry":                       {FAIL, "Retry count 0x is not a positive number."},
-		"Wait Until Bad Time":                        {FAIL, "Invalid time string 'abc'."},
+		"Wait Until Bad Retry":                       {FAIL, "ValueError: Retry count 0 is not positive."},
+		"Wait Until Bad Time":                        {FAIL, "ValueError: Invalid retry value 'abc'."},
 		"Wait Until Bad Interval":                    {FAIL, "Invalid time string 'abc'."},
 		"Wait Until Succeeds Eventually":             {PASS, ""},
 		"Get Time Variants":                          {PASS, ""},
@@ -624,7 +634,7 @@ func TestBuiltinKeywordsBroad(t *testing.T) {
 		"Import Variables Bad":                       {FAIL, "unsupported variable file type"},
 		"Import Variables Missing":                   {FAIL, "does not exist"},
 		"Import Resource Missing":                    {FAIL, "does not exist"},
-		"Library Instance":                           {FAIL, "not supported"},
+		"Library Instance":                           {PASS, ""},
 		"Reload":                                     {PASS, ""},
 		"Evaluate Options":                           {PASS, ""},
 		"Evaluate Bad Module":                        {FAIL, "No module named 'nosuchmod'"},

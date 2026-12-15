@@ -94,6 +94,7 @@ type Runner struct {
 	teardown         int
 	template         string
 	testMessage      *string
+	pyLibCache       map[string]*Library
 	inTestTeardown   bool
 	python           *pybridge.Provider
 	// extraListeners are listeners loaded from --listener (Python).
@@ -286,6 +287,7 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *
 		v, _ := r.scopes.Get(name)
 		r.scopes.SetGlobal(name, v)
 	}
+	r.pythonScope(r.ns, "end_suite")
 	r.scopes.EndSuite()
 	r.suite, r.suiteModel, r.ns = prevSuite, prevModel, prevNS
 	return res
@@ -460,7 +462,10 @@ func (r *Runner) runTest(t *Test, suite *SuiteResult, parentFailure, parentSkip 
 	for _, l := range r.listeners() {
 		l.StartTest(t, res)
 	}
+	r.ns.runningTest = true
+	r.pythonScope(r.ns, "start_test")
 	r.execTest(t, res, parentFailure, parentSkip)
+	r.pythonScope(r.ns, "end_test")
 	if res.Status == FAIL && (hasTag(res.Tags, "robot:skip-on-failure") || anyTag(res.Tags, r.opts.SkipOnFailure)) {
 		how := "'robot:skip-on-failure' tag"
 		if anyTag(res.Tags, r.opts.SkipOnFailure) {
