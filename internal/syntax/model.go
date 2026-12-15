@@ -3,6 +3,8 @@ package syntax
 import (
 	"fmt"
 	"strings"
+
+	"github.com/samautomateai/gorobot/internal/variables"
 )
 
 type Model struct {
@@ -61,18 +63,10 @@ func statementCellsRows(st Statement) ([]string, []int) {
 	return values, breaks
 }
 
-func assignment(s string) bool {
-	s = strings.TrimSpace(strings.TrimSuffix(s, "="))
-	// Item assignment (${dict}[key] =) is allowed for scalar targets.
-	for s[0:min(len(s), 1)] == "$" && strings.HasSuffix(s, "]") {
-		i := strings.LastIndex(s, "[")
-		if i < 0 {
-			return false
-		}
-		s = s[:i]
-	}
-	return len(s) >= 3 && strings.Contains("$@&", s[:1]) && s[1] == '{' && strings.HasSuffix(s, "}")
-}
+// assignment mirrors Robot Framework's is_assign with an optional assign
+// mark, nested variables and item access: the whole cell must be exactly one
+// $, @ or & variable.
+func assignment(s string) bool { return variables.IsAssign(s, true) }
 
 func instruction(cells []string, line int, kind string) (Instruction, error) {
 	out := Instruction{Kind: kind, Line: line}
@@ -166,11 +160,24 @@ func buildModel(doc Document, lenient bool) (Model, error) {
 					continue
 				}
 				if current == nil {
-					return m, fmt.Errorf("line %d: body without declaration", line)
+					if !lenient {
+						return m, fmt.Errorf("line %d: body without declaration", line)
+					}
+					// Robot Framework creates a test or keyword with an empty
+					// name, which is reported when it is used.
+					kind := map[string]string{"tests": "test", "tasks": "task", "keywords": "keyword"}[section.Kind]
+					def := Definition{Name: "", Kind: kind, Line: line}
+					if kind == "keyword" {
+						m.Keywords = append(m.Keywords, def)
+						current = &m.Keywords[len(m.Keywords)-1]
+					} else {
+						m.Tests = append(m.Tests, def)
+						current = &m.Tests[len(m.Tests)-1]
+					}
 				}
 				dropped := total - len(cells)
 				item, err := instruction(cells, line, "call")
-				if err != nil {
+				if err != nil && !(lenient && item.Kind == "call" && len(item.Assignments) > 0) {
 					return m, err
 				}
 				item.RowBreaks = shiftBreaks(breaks, dropped+len(item.Assignments)+1)

@@ -73,7 +73,12 @@ func TestRowBreaksAndItemAssignment(t *testing.T) {
 	if !reflect.DeepEqual(body[2].RowBreaks, []int{1}) {
 		t.Fatalf("call breaks: %v", body[2].RowBreaks)
 	}
-	if assignment("${x}[") || assignment("@{x}[0]") {
-		t.Fatal("invalid item assignment accepted")
+	// Expected values from Robot Framework's is_assign(allow_assign_mark=True,
+	// allow_nested=True, allow_items=True).
+	for cell, want := range map[string]bool{"${x}[": false, "@{x}[0]": true, "${x}[0]": true, "&{x}[k]": true,
+		"${x}[0] =": true, "${x${y}}": true, "${a}x": false, "%{X}": false, "${1} + ${2} = ${3}": false} {
+		if assignment(cell) != want {
+			t.Errorf("assignment(%q) != %v", cell, want)
+		}
 	}
 }

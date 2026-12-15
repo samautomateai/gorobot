@@ -6,7 +6,8 @@ func TestSectionVariants(t *testing.T) {
 	for name, want := range map[string]string{
 		"*** Setting ***": "settings", "*** Variable ***": "variables",
 		"*** Task ***": "tasks", "*** Keyword ***": "keywords",
-		"*** Comment ***": "comments", "*** Unknown ***": "",
+		"*** Comment ***": "comments", "*** Unknown ***": "invalid", "*Settings": "settings",
+		"not a header": "",
 	} {
 		if got := sectionKind(name); got != want {
 			t.Errorf("%s: got %q want %q", name, got, want)
@@ -30,10 +31,13 @@ func TestParserEdges(t *testing.T) {
 	if len(args) != 2 || args[0] != "first" || args[1] != "second" {
 		t.Fatal(args)
 	}
-	for _, source := range []string{"*** Unknown ***", "\xff"} {
-		if _, err := Parse(source); err == nil {
-			t.Errorf("accepted %q", source)
-		}
+	if _, err := Parse("\xff"); err == nil {
+		t.Error("accepted invalid UTF-8")
+	}
+	// Unknown sections are reported by the runner and their content ignored.
+	doc, err = Parse("*** Unknown ***\nignored    row\n*** Test Cases ***\nT\n    Log    x\n")
+	if err != nil || doc.Sections[0].Kind != "invalid" || len(doc.Sections[1].Statements) != 2 {
+		t.Fatalf("unknown section: %v %+v", err, doc.Sections)
 	}
 }
 

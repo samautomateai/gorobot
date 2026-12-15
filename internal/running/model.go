@@ -386,6 +386,20 @@ func parseFile(path, source, kind string) (*Suite, error) {
 	}
 	suite := &Suite{Name: NameFromPath(path), Source: path, Resource: &ResourceFile{Source: path, Name: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))}}
 	for _, sec := range doc.Sections {
+		if sec.Kind == "invalid" {
+			header := sec.Header.Cells[0].Text
+			valid := "'Settings', 'Variables', 'Test Cases', 'Tasks', 'Keywords' and 'Comments'"
+			if kind != "suite" {
+				valid = "'Settings', 'Variables', 'Keywords' and 'Comments'"
+			}
+			msg := fmt.Sprintf("Error in file '%s' on line %d: Unrecognized section header '%s'. Valid sections: %s.", path, sec.Header.Line, header, valid)
+			if kind == "resource" {
+				// Resource files are parsed with raise_on_invalid_header.
+				return nil, &ExecError{Message: msg, Syntax: true}
+			}
+			suite.Resource.Errors = append(suite.Resource.Errors, msg)
+			continue
+		}
 		if sec.Kind == "tasks" {
 			suite.RPA = true
 		}
@@ -407,6 +421,10 @@ func parseFile(path, source, kind string) (*Suite, error) {
 	applySettings(suite, model.Settings, kind)
 	suite.Resource.Variables = model.Variables
 	for _, def := range model.Keywords {
+		if strings.TrimSpace(def.Name) == "" {
+			suite.Resource.Errors = append(suite.Resource.Errors, fmt.Sprintf("Error in file '%s' on line %d: Creating keyword '' failed: User keyword name cannot be empty.", path, def.Line))
+			continue
+		}
 		suite.Resource.Keywords = append(suite.Resource.Keywords, buildKeyword(def, path, suite.Resource.Name))
 	}
 	for _, def := range model.Tests {

@@ -28,9 +28,13 @@ type DocError struct {
 	Message string
 }
 
+// sectionKind classifies a section header marker the way Robot Framework's
+// FileContext._handles_section does: any first cell starting with "*" is a
+// header; it is normalized by stripping "*" and spaces. Unknown headers
+// return "invalid".
 func sectionKind(s string) string {
 	s = strings.TrimSpace(s)
-	if !strings.HasPrefix(s, "***") || !strings.HasSuffix(s, "***") {
+	if !strings.HasPrefix(s, "*") {
 		return ""
 	}
 	switch Active.Header(s) {
@@ -47,21 +51,22 @@ func sectionKind(s string) string {
 	case "Comments":
 		return "comments"
 	}
-	switch strings.ToLower(strings.TrimSpace(strings.Trim(s, "*"))) {
-	case "settings", "setting":
+	// Singular English headers are deprecated but still recognized.
+	switch PyTitle(strings.Trim(strings.Join(strings.Fields(s), " "), "* ")) {
+	case "Setting":
 		return "settings"
-	case "variables", "variable":
+	case "Variable":
 		return "variables"
-	case "test cases", "test case":
+	case "Test Case":
 		return "tests"
-	case "tasks", "task":
+	case "Task":
 		return "tasks"
-	case "keywords", "keyword":
+	case "Keyword":
 		return "keywords"
-	case "comments", "comment":
+	case "Comment":
 		return "comments"
 	}
-	return ""
+	return "invalid"
 }
 
 // Parse builds a structural AST without executing or resolving keywords.
@@ -81,16 +86,13 @@ func Parse(source string) (Document, error) {
 			doc.Sections = append(doc.Sections, Section{Kind: kind, Header: row})
 			continue
 		}
-		if strings.HasPrefix(first, "***") {
-			return doc, fmt.Errorf("line %d: unknown section", row.Line)
-		}
 		if len(doc.Sections) == 0 {
 			doc.Preamble = append(doc.Preamble, row)
 			configureLanguage(&doc, row)
 			continue
 		}
 		s := &doc.Sections[len(doc.Sections)-1]
-		if s.Kind == "comments" {
+		if s.Kind == "comments" || s.Kind == "invalid" {
 			s.Statements = append(s.Statements, Statement{Rows: []Row{row}})
 			continue
 		}
@@ -103,7 +105,8 @@ func Parse(source string) (Document, error) {
 		}
 		if cells[i].Text == "..." {
 			if len(s.Statements) == 0 {
-				return doc, fmt.Errorf("line %d: orphan continuation", row.Line)
+				// Continues the section header row, which is ignored.
+				continue
 			}
 			st := &s.Statements[len(s.Statements)-1]
 			st.Rows = append(st.Rows, row)

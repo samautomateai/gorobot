@@ -16,9 +16,11 @@ func TestParse(t *testing.T) {
 	}
 }
 
-func TestOrphanContinuation(t *testing.T) {
-	if _, err := Parse("*** Settings ***\n...    value"); err == nil {
-		t.Fatal("accepted orphan continuation")
+func TestHeaderContinuationIgnored(t *testing.T) {
+	// Like Robot Framework, "..." right after a header continues the header.
+	doc, err := Parse("*** Settings ***\n...    value\nDocumentation    x\n")
+	if err != nil || len(doc.Sections[0].Statements) != 1 {
+		t.Fatalf("%v %+v", err, doc.Sections)
 	}
 }
 

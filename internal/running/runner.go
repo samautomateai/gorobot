@@ -446,10 +446,10 @@ func (r *Runner) execTest(t *Test, res *TestResult, parentFailure, parentSkip st
 		res.Status, res.Message = FAIL, t.Error
 		return
 	case strings.TrimSpace(t.Name) == "":
-		res.Status, res.Message = FAIL, "Test name cannot be empty."
+		res.Status, res.Message = FAIL, r.testOrTask("{Test} name cannot be empty.")
 		return
 	case len(t.Body) == 0:
-		res.Status, res.Message = FAIL, "Test cannot be empty."
+		res.Status, res.Message = FAIL, r.testOrTask("{Test} cannot be empty.")
 		return
 	}
 	setup, teardown := r.suiteModel.TestSetup, r.suiteModel.TestTeardown
@@ -775,8 +775,14 @@ func (r *Runner) finish(res *Result, err error) error {
 }
 
 func (r *Runner) runTemplated(st Step) error {
-	args := append([]string{st.Name}, st.Args...)
-	if st.Name == "" && len(st.Args) == 0 {
+	// With a template every cell is an argument; cells that looked like
+	// assignments are arguments too (KeywordCallLexer._lex_as_template).
+	args := append([]string{}, st.Assign...)
+	if st.Name != "" || len(st.Args) > 0 {
+		args = append(args, st.Name)
+	}
+	args = append(args, st.Args...)
+	if len(args) == 0 {
 		return nil
 	}
 	name := r.template
@@ -1625,4 +1631,13 @@ func (r *Runner) randomize(s *Suite) {
 	walk(s)
 	assignIDs(s, s.ID)
 	s.Metadata = append(s.Metadata, [2]string{"Randomized", fmt.Sprintf("%s (seed %d)", what, seed)})
+}
+
+// testOrTask is robot.utils.test_or_task for the current suite.
+func (r *Runner) testOrTask(text string) string {
+	word := "Test"
+	if r.suiteModel != nil && r.suiteModel.RPA {
+		word = "Task"
+	}
+	return strings.ReplaceAll(text, "{Test}", word)
 }

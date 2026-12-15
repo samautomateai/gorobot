@@ -52,9 +52,7 @@ func escapeAttr(s string) string {
 func (x *xmlWriter) start(tag string, attrs ...string) {
 	var b strings.Builder
 	b.WriteString("<" + tag)
-	for i := 0; i+1 < len(attrs); i += 2 {
-		b.WriteString(" " + attrs[i] + "=\"" + escapeAttr(attrs[i+1]) + "\"")
-	}
+	writeAttrs(&b, attrs)
 	b.WriteString(">\n")
 	x.write(b.String())
 }
@@ -64,9 +62,7 @@ func (x *xmlWriter) end(tag string) { x.write("</" + tag + ">\n") }
 func (x *xmlWriter) element(tag, text string, attrs ...string) {
 	var b strings.Builder
 	b.WriteString("<" + tag)
-	for i := 0; i+1 < len(attrs); i += 2 {
-		b.WriteString(" " + attrs[i] + "=\"" + escapeAttr(attrs[i+1]) + "\"")
-	}
+	writeAttrs(&b, attrs)
 	if text == "" {
 		b.WriteString("/>\n")
 	} else {
@@ -396,5 +392,16 @@ func sortStrings(s []string) {
 		for j := i; j > 0 && s[j] < s[j-1]; j-- {
 			s[j], s[j-1] = s[j-1], s[j]
 		}
+	}
+}
+
+// writeAttrs writes attributes like Robot Framework's XmlWriter with
+// write_empty=False: attributes with empty values are omitted.
+func writeAttrs(b *strings.Builder, attrs []string) {
+	for i := 0; i+1 < len(attrs); i += 2 {
+		if attrs[i+1] == "" {
+			continue
+		}
+		b.WriteString(" " + attrs[i] + "=\"" + escapeAttr(attrs[i+1]) + "\"")
 	}
 }
