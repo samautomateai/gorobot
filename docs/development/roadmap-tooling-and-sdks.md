@@ -1,7 +1,7 @@
 # Roadmap: integrated tooling and multi-language library SDKs
 
 These milestones start once Robot Framework 7.5.1 execution parity is reached.
-They follow the M0-M24 plan in `engineering/data/progress.json` (referred to here as M25 and M26; the catalogue itself is fixed at 25 milestones).
+They are tracked as M25 and M26 in `engineering/data/progress.json`.
 
 ## M25: integrated tooling (modelled on RobotCode)
 

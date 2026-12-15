@@ -25,6 +25,10 @@ type view struct {
 	Closed      int
 }
 
+// milestoneCount is the size of the milestone catalogue: M0-M24 for the
+// original plan plus M25 (integrated tooling) and M26 (multi-language SDKs).
+const milestoneCount = 27
+
 func generate(root string, check bool) error {
 	raw, err := os.ReadFile(filepath.Join(root, "engineering/data/progress.json"))
 	if err != nil {
@@ -34,7 +38,7 @@ func generate(root string, check bool) error {
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return err
 	}
-	if len(d.Milestones) != 25 || len(d.Ledger) == 0 {
+	if len(d.Milestones) != milestoneCount || len(d.Ledger) == 0 {
 		return fmt.Errorf("invalid progress catalogue")
 	}
 	closed := 0

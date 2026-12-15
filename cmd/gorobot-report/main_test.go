@@ -66,7 +66,7 @@ func TestGenerateFailures(t *testing.T) {
 		t.Fatal("invalid JSON accepted")
 	}
 	d := progress{Ledger: []string{"test"}}
-	for i := 0; i < 25; i++ {
+	for i := 0; i < milestoneCount; i++ {
 		d.Milestones = append(d.Milestones, milestone{fmt.Sprintf("M%d", i), "Test", "Planned"})
 	}
 	save := func() {
