@@ -94,6 +94,7 @@ type Runner struct {
 	teardown         int
 	template         string
 	testMessage      *string
+	inTestTeardown   bool
 	python           *pybridge.Provider
 	// extraListeners are listeners loaded from --listener (Python).
 	extraListeners []Listener
@@ -376,14 +377,19 @@ func (r *Runner) setSuiteVariables(s *Suite, res *SuiteResult) {
 	}
 }
 
+// metadataDict is a copy of robot.model.Metadata: a NormalizedDict.
+func metadataDict(md [][2]string) *pyexpr.Dict {
+	d := pyexpr.NewNormalizedDict()
+	for _, m := range md {
+		d.Set(m[0], m[1])
+	}
+	return d
+}
+
 func (r *Runner) setSuiteDocAndMetadata(res *SuiteResult) {
 	st := r.scopes.Suite()
 	st.Set("SUITE DOCUMENTATION", res.Doc)
-	md := pyexpr.NewDict()
-	for _, m := range res.Metadata {
-		md.Set(m[0], m[1])
-	}
-	st.Set("SUITE METADATA", md)
+	st.Set("SUITE METADATA", metadataDict(res.Metadata))
 }
 
 func (r *Runner) computeTags(t *Test) []string {
@@ -485,13 +491,9 @@ func (r *Runner) setTestVariables(res *TestResult) {
 	for i, t := range res.Tags {
 		tags[i] = t
 	}
-	md := pyexpr.NewDict()
-	for _, m := range res.Metadata {
-		md.Set(m[0], m[1])
-	}
 	r.scopes.SetTest("TEST_NAME", res.Name)
 	r.scopes.SetTest("TEST_DOCUMENTATION", res.Doc)
-	r.scopes.SetTest("TEST_METADATA", md)
+	r.scopes.SetTest("TEST_METADATA", metadataDict(res.Metadata))
 	r.scopes.SetTest("TEST_TAGS", pyexpr.NewList(tags...))
 }
 
@@ -638,7 +640,11 @@ func (r *Runner) execTest(t *Test, res *TestResult, parentFailure, parentSkip st
 	if teardown != nil {
 		r.scopes.SetTest("TEST STATUS", res.Status)
 		r.scopes.SetTest("TEST MESSAGE", res.Message)
+		*r.testMessage = res.Message
+		r.inTestTeardown = true
 		res.Teardown = r.runFixture(teardown, "TEARDOWN")
+		r.inTestTeardown = false
+		res.Message = *r.testMessage
 		switch res.Teardown.Status {
 		case FAIL:
 			if res.Status == FAIL {

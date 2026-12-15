@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // List is a mutable Python list, or an immutable tuple when Tuple is set.
@@ -21,10 +22,14 @@ type List struct {
 // Dict is an insertion-ordered Python dictionary.
 type Dict struct {
 	// Dot marks Robot Framework's DotDict: items are also attributes.
-	Dot    bool
-	keys   []any
-	values map[string]any
-	index  map[string]int
+	Dot bool
+	// Normalized marks robot.utils.NormalizedDict (as used by Metadata):
+	// string keys compare case, space and underscore insensitively, the first
+	// spelling of a key is kept and iteration is sorted by normalized key.
+	Normalized bool
+	keys       []any
+	values     map[string]any
+	index      map[string]int
 }
 
 // NewDict returns an empty ordered dictionary.
@@ -54,25 +59,61 @@ func hashKey(k any) string {
 	return "r:" + Repr(k)
 }
 
+// NewNormalizedDict returns an empty NormalizedDict ignoring case, spaces
+// and underscores.
+func NewNormalizedDict() *Dict {
+	d := NewDict()
+	d.Normalized = true
+	return d
+}
+
+func normalizeKey(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if r == '_' || unicode.IsSpace(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func (d *Dict) hash(k any) string {
+	if s, ok := k.(string); ok && d.Normalized {
+		return "s:" + normalizeKey(s)
+	}
+	return hashKey(k)
+}
+
 // Set stores a value, keeping the original insertion position for updates.
 func (d *Dict) Set(k, v any) {
-	h := hashKey(k)
+	h := d.hash(k)
 	if _, ok := d.index[h]; !ok {
-		d.index[h] = len(d.keys)
-		d.keys = append(d.keys, k)
+		if d.Normalized {
+			i := sort.Search(len(d.keys), func(i int) bool { return d.hash(d.keys[i]) > h })
+			d.keys = append(d.keys, nil)
+			copy(d.keys[i+1:], d.keys[i:])
+			d.keys[i] = k
+			for j := i; j < len(d.keys); j++ {
+				d.index[d.hash(d.keys[j])] = j
+			}
+		} else {
+			d.index[h] = len(d.keys)
+			d.keys = append(d.keys, k)
+		}
 	}
 	d.values[h] = v
 }
 
 // Get returns a value and whether it exists.
 func (d *Dict) Get(k any) (any, bool) {
-	v, ok := d.values[hashKey(k)]
+	v, ok := d.values[d.hash(k)]
 	return v, ok
 }
 
 // Delete removes a key if present.
 func (d *Dict) Delete(k any) bool {
-	h := hashKey(k)
+	h := d.hash(k)
 	i, ok := d.index[h]
 	if !ok {
 		return false
@@ -81,7 +122,7 @@ func (d *Dict) Delete(k any) bool {
 	delete(d.values, h)
 	delete(d.index, h)
 	for j := i; j < len(d.keys); j++ {
-		d.index[hashKey(d.keys[j])] = j
+		d.index[d.hash(d.keys[j])] = j
 	}
 	return true
 }
@@ -96,6 +137,7 @@ func (d *Dict) Len() int { return len(d.keys) }
 func (d *Dict) Copy() *Dict {
 	c := NewDict()
 	c.Dot = d.Dot
+	c.Normalized = d.Normalized
 	for _, k := range d.keys {
 		v, _ := d.Get(k)
 		c.Set(k, v)

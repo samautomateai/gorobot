@@ -703,6 +703,126 @@ func (r *Runner) variableName(raw string) (string, byte, error) {
 	return base, name[0], nil
 }
 
+// newText ports BuiltIn._get_new_text.
+func newText(old, new string, appendText, handleHTML bool, separator string) string {
+	if !appendText || old == "" {
+		return new
+	}
+	if handleHTML {
+		if rest, ok := strings.CutPrefix(new, "*HTML*"); ok {
+			new = strings.TrimLeft(rest, " \t\n\r\v\f")
+			if !strings.HasPrefix(old, "*HTML*") {
+				old = "*HTML* " + htmlEscape(old)
+			}
+			separator = htmlEscape(separator)
+		} else if strings.HasPrefix(old, "*HTML*") {
+			new = htmlEscape(new)
+			separator = htmlEscape(separator)
+		}
+	}
+	return old + separator + new
+}
+
+// getVarName ports BuiltIn._get_var_name: it accepts ${name}, $name and
+// \${name} forms, resolves nested variables in the base and returns the
+// normalized decorated name such as ${name}.
+func (r *Runner) getVarName(original string, requireAssign bool) (string, error) {
+	replaced, err := r.res.ReplaceString(original)
+	if err != nil {
+		replaced = original
+	}
+	name, ok := r.resolveVarName(replaced)
+	if !ok {
+		name = original
+	}
+	m, found := searchAssignable(name)
+	valid := false
+	if found {
+		m, err = r.resolveMatchBase(m)
+		if err != nil {
+			return "", err
+		}
+		if requireAssign {
+			_, nested := variables.Search(m.Base, 0)
+			valid = len(m.Items) == 0 && !nested
+		} else {
+			valid = true
+		}
+	}
+	if !valid {
+		return "", dataErrorf("Invalid variable name '%s'.", name)
+	}
+	return m.Full(), nil
+}
+
+func searchAssignable(name string) (variables.Match, bool) {
+	m, ok := variables.Search(name, 0)
+	if !ok || m.Start != 0 || m.End != len(name) || m.Identifier == '%' {
+		return m, false
+	}
+	return m, true
+}
+
+func (r *Runner) resolveVarName(name string) (string, bool) {
+	name = strings.TrimPrefix(name, "\\")
+	if len(name) < 2 || !strings.ContainsRune("$@&", rune(name[0])) {
+		return "", false
+	}
+	if name[1] != '{' {
+		name = name[:1] + "{" + name[1:] + "}"
+	}
+	m, ok := searchAssignable(name)
+	if !ok {
+		return "", false
+	}
+	m, err := r.resolveMatchBase(m)
+	if err != nil {
+		return "", false
+	}
+	if _, nested := variables.Search(m.Base, 0); nested || len(m.Items) > 0 {
+		return "", false
+	}
+	return m.Full(), true
+}
+
+func (r *Runner) resolveMatchBase(m variables.Match) (variables.Match, error) {
+	if _, nested := variables.Search(m.Base, 0); !nested {
+		return m, nil
+	}
+	base, err := r.res.ReplaceString(m.Base)
+	if err != nil {
+		return m, err
+	}
+	m.Base = base
+	return m, nil
+}
+
+func (r *Runner) variableShouldExist(raw []string, negate bool) error {
+	kwName := map[bool]string{false: "Variable Should Exist", true: "Variable Should Not Exist"}[negate]
+	if len(raw) == 0 || len(raw) > 2 {
+		return failf("Keyword 'BuiltIn.%s' expected 1 to 2 arguments, got %d.", kwName, len(raw))
+	}
+	name, err := r.getVarName(raw[0], true)
+	if err != nil {
+		return err
+	}
+	_, lookupErr := r.res.ReplaceScalar(name)
+	if (lookupErr == nil) != negate {
+		return nil
+	}
+	if len(raw) == 2 && raw[1] != "" {
+		m, err := r.res.ReplaceString(raw[1])
+		if err != nil {
+			return err
+		}
+		return &ExecError{Message: m}
+	}
+	if negate {
+		return failf("Variable '%s' exists.", name)
+	}
+	return failf("Variable '%s' does not exist.", name)
+}
+
 func (r *Runner) varValue(name string, ident byte, values []string) (any, error) {
 	if len(values) == 0 {
 		v, ok := r.scopes.Get(name)
@@ -1326,44 +1446,10 @@ func newBuiltIn() *Library {
 			return nil, r.setScopedVariable(raw, "Local")
 		}),
 		lazy("Variable Should Exist", "Fails unless the given variable exists within the current scope.", func(r *Runner, raw []string) (any, error) {
-			if len(raw) == 0 || len(raw) > 2 {
-				return nil, failf("Keyword 'BuiltIn.Variable Should Exist' expected 1 to 2 arguments, got %d.", len(raw))
-			}
-			name, ident, err := r.variableName(raw[0])
-			if err != nil {
-				return nil, err
-			}
-			if _, ok := r.scopes.Get(name); ok {
-				return nil, nil
-			}
-			if len(raw) == 2 {
-				m, err := r.res.ReplaceString(raw[1])
-				if err != nil {
-					return nil, err
-				}
-				return nil, &ExecError{Message: m}
-			}
-			return nil, failf("Variable '%c{%s}' does not exist.", ident, name)
+			return nil, r.variableShouldExist(raw, false)
 		}),
 		lazy("Variable Should Not Exist", "Fails if the given variable exists within the current scope.", func(r *Runner, raw []string) (any, error) {
-			if len(raw) == 0 || len(raw) > 2 {
-				return nil, failf("Keyword 'BuiltIn.Variable Should Not Exist' expected 1 to 2 arguments, got %d.", len(raw))
-			}
-			name, ident, err := r.variableName(raw[0])
-			if err != nil {
-				return nil, err
-			}
-			if _, ok := r.scopes.Get(name); !ok {
-				return nil, nil
-			}
-			if len(raw) == 2 {
-				m, err := r.res.ReplaceString(raw[1])
-				if err != nil {
-					return nil, err
-				}
-				return nil, &ExecError{Message: m}
-			}
-			return nil, failf("Variable '%c{%s}' exists.", ident, name)
+			return nil, r.variableShouldExist(raw, true)
 		}),
 		lazy("Get Variable Value", "Returns variable value or default if the variable does not exist.", func(r *Runner, raw []string) (any, error) {
 			if len(raw) == 0 || len(raw) > 2 {
@@ -1607,12 +1693,15 @@ func newBuiltIn() *Library {
 			if r.testMessage == nil || r.test == nil {
 				return nil, failf("'Set Test Message' keyword cannot be used in suite setup or teardown.")
 			}
-			msg := a.Str("message")
-			if a.Bool("append") && *r.testMessage != "" {
-				msg = *r.testMessage + a.Str("separator") + msg
+			*r.testMessage = newText(*r.testMessage, a.Str("message"), a.Bool("append"), true, a.Str("separator"))
+			if r.inTestTeardown {
+				r.scopes.SetTest("TEST MESSAGE", *r.testMessage)
 			}
-			*r.testMessage = msg
-			r.Log("INFO", "Set test message to:\n"+msg, false)
+			if rest, ok := strings.CutPrefix(*r.testMessage, "*HTML*"); ok {
+				r.Log("INFO", "Set test message to:\n"+strings.TrimLeft(rest, " \t\n\r\v\f"), true)
+			} else {
+				r.Log("INFO", "Set test message to:\n"+*r.testMessage, false)
+			}
 			return nil, nil
 		}),
 		kw("Set Test Documentation", "doc, append=False, separator=' '", "Sets documentation for the current test case.", func(r *Runner, a *Bound) (any, error) {
@@ -1650,16 +1739,15 @@ func newBuiltIn() *Library {
 				}
 			}
 			name, value := a.Str("name"), a.Str("value")
-			for i, m := range s.Metadata {
-				if normName(m[0]) == normName(name) {
-					if a.Bool("append") && m[1] != "" {
-						value = m[1] + a.Str("separator") + value
-					}
-					s.Metadata[i][1] = value
-					return nil, nil
-				}
+			s.Metadata = setMetadataItem(s.Metadata, name, value, a.Bool("append"), a.Str("separator"))
+			md := metadataDict(s.Metadata)
+			if a.Bool("top") {
+				r.scopes.SetTopSuite("SUITE_METADATA", md)
+			} else {
+				r.scopes.SetSuite("SUITE_METADATA", md)
 			}
-			s.Metadata = append(s.Metadata, [2]string{name, value})
+			v, _ := md.Get(name)
+			r.Log("INFO", fmt.Sprintf("Set suite metadata '%s' to value '%s'.", name, v), false)
 			return nil, nil
 		}),
 		kw("Set Library Search Order", "*search_order", "Sets the resolution order to use when a name matches multiple keywords.", func(r *Runner, a *Bound) (any, error) {
@@ -2423,13 +2511,24 @@ func (r *Runner) setTestMetadata(a *Bound) error {
 		return failf("'Set Test Metadata' keyword cannot be used in suite setup or teardown.")
 	}
 	name, value := a.Str("name"), a.Str("value")
-	for _, m := range r.test.Metadata {
-		if normName(m[0]) == normName(name) && a.Bool("append") && m[1] != "" {
-			value = m[1] + a.Str("separator") + value
+	r.test.Metadata = setMetadataItem(r.test.Metadata, name, value, a.Bool("append"), a.Str("separator"))
+	md := metadataDict(r.test.Metadata)
+	r.scopes.SetTest("TEST_METADATA", md)
+	v, _ := md.Get(name)
+	r.Log("INFO", fmt.Sprintf("Set test metadata '%s' to value '%s'.", name, v), false)
+	return nil
+}
+
+// setMetadataItem sets metadata[name] = _get_new_text(original, value, ...)
+// using NormalizedDict semantics (the first spelling of a name is kept).
+func setMetadataItem(md [][2]string, name, value string, appendText bool, sep string) [][2]string {
+	for i, m := range md {
+		if normName(m[0]) == normName(name) {
+			md[i][1] = newText(m[1], value, appendText, false, sep)
+			return md
 		}
 	}
-	r.test.setMetadata(name, value)
-	return nil
+	return append(md, [2]string{name, value})
 }
 
 // convertToBytes ports BuiltIn.convert_to_bytes.

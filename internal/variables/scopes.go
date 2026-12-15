@@ -258,6 +258,15 @@ func (s *Scopes) SetSuite(name string, v any) {
 	}
 }
 
+// SetTopSuite assigns in the top-level suite scope only (set_suite(top=True)).
+func (s *Scopes) SetTopSuite(name string, v any) {
+	if len(s.suites) == 0 {
+		s.Global.Set(name, v)
+		return
+	}
+	s.suites[0].Set(name, v)
+}
+
 // SetSuiteChildren assigns in the suite scope and makes the variable visible
 // in child suites started afterwards (Set Suite Variable children=True, VAR scope=SUITES).
 func (s *Scopes) SetSuiteChildren(name string, v any) {
