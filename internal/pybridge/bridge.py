@@ -279,6 +279,8 @@ def _encode(value):
         return {"__bytes__": base64.b64encode(value).decode("ascii")}
     if isinstance(value, tuple):
         return {"__tuple__": [encode(v) for v in value]}
+    if gorobot_typeconv._is_secret_type(type(value)):
+        return {"__secret__": encode(value.value)}
     if type(value) in (set, frozenset):
         return {"__set__": [encode(v) for v in value], "frozen": type(value) is frozenset}
     if type(value) is datetime.datetime and value.tzinfo is None:
@@ -303,6 +305,17 @@ def _encode(value):
 
 
 _DECODED = {}
+
+
+def _secret_class():
+    try:
+        return sys.modules["robot.api.types"].Secret
+    except (KeyError, AttributeError):
+        try:
+            from robot.api.types import Secret
+            return Secret
+        except ImportError:
+            return gorobot_typeconv.Secret
 
 
 def decode(value):
@@ -333,6 +346,8 @@ def decode(value):
             return base64.b64decode(value["__bytes__"])
         if "__tuple__" in value:
             return tuple(decode(v) for v in value["__tuple__"])
+        if "__secret__" in value:
+            return _secret_class()(decode(value["__secret__"]))
         if "__generator__" in value:
             return eval("(item for item in items)", {"items": [decode(v) for v in value["__generator__"]]})
         if "__set__" in value:

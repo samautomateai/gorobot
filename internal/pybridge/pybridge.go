@@ -535,6 +535,8 @@ func Encode(v any) any {
 		return map[string]any{"__dict__": pairs, "oid": fmt.Sprintf("%p", x)}
 	case *Ref:
 		return map[string]any{"__ref__": x.ID}
+	case *pyexpr.Secret:
+		return map[string]any{"__secret__": Encode(x.Value)}
 	case *pyexpr.Datetime:
 		t := x.T
 		return map[string]any{"__datetime__": []any{t.Year(), int(t.Month()), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond() / 1000}}
@@ -603,6 +605,9 @@ func Decode(v any) any {
 			l := Decode(t).(*pyexpr.List)
 			l.Tuple = true
 			return l
+		}
+		if v, ok := x["__secret__"]; ok {
+			return pyexpr.NewSecret(Decode(v))
 		}
 		if t, ok := x["__set__"].([]any); ok {
 			l := Decode(t).(*pyexpr.List)

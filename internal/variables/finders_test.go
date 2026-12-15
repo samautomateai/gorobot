@@ -148,3 +148,16 @@ func TestEvaluateExpressionFallback(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestSearchIdentifiers(t *testing.T) {
+	m, ok, err := SearchIdentifiers("@{a} &{b} %{c}", 0, "$%")
+	if err != nil || !ok || m.Identifier != '%' || m.Base != "c" {
+		t.Fatalf("%+v %v %v", m, ok, err)
+	}
+	if _, ok, _ := SearchIdentifiers("@{a}", 0, "$%"); ok {
+		t.Fatal("unexpected match")
+	}
+	if _, _, err := SearchIdentifiers("${broken", 0, "$"); err == nil {
+		t.Fatal("expected error")
+	}
+}

@@ -107,6 +107,21 @@ func SearchStrict(s string, start int) (Match, bool, error) {
 	return Match{}, false, &UnclosedError{Incomplete: s[vs:], Item: left == '['}
 }
 
+// SearchIdentifiers is search_variable(s, identifiers=...): only variables
+// with the given identifiers are found, others are ordinary text.
+func SearchIdentifiers(s string, start int, identifiers string) (Match, bool, error) {
+	for {
+		vs := findVariableStart(s, start)
+		if vs < 0 {
+			return Match{}, false, nil
+		}
+		if strings.IndexByte(identifiers, s[vs]) >= 0 {
+			return SearchStrict(s, vs)
+		}
+		start = vs + 1
+	}
+}
+
 func findVariableStart(s string, from int) int {
 	for i := from; i+1 < len(s); i++ {
 		c := s[i]

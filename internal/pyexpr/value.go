@@ -89,6 +89,8 @@ func hashKey(k any) string {
 		return "s:" + v
 	case nil:
 		return "none"
+	case Identified:
+		return "i:" + v.Identity()
 	}
 	return "r:" + Repr(k)
 }

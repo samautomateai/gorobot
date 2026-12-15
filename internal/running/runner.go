@@ -144,10 +144,39 @@ func NewRunner(opts Options) *Runner {
 		r.scopes.SetCommandLine(nv.Name, nv.Value)
 	}
 	for _, v := range opts.Variables {
-		name, value, _ := strings.Cut(v, ":")
+		name, value, err := cliVariable(v)
+		if err != nil {
+			r.reportError(err.Error())
+			continue
+		}
 		r.scopes.SetCommandLine(name, value)
 	}
 	return r
+}
+
+var cliTypedVariable = regexp.MustCompile(`^([^:]+): ([^:]+):(.*)$`)
+
+// cliVariable parses NAME:value and NAME: type:value (VariableScopes._set_cli_variables).
+func cliVariable(spec string) (string, any, error) {
+	m := cliTypedVariable.FindStringSubmatch(spec)
+	if m == nil {
+		name, value, _ := strings.Cut(spec, ":")
+		return name, value, nil
+	}
+	name, typ, value := m[1], m[2], m[3]
+	decorated := "${" + name + ": " + typ + "}"
+	info, err := TypeFromVariable('$', typ)
+	if err != nil {
+		return "", nil, dataErrorf("Invalid command line variable '%s': %s", decorated, err.Error())
+	}
+	if info.Kind == "secret" {
+		return name, pyexpr.NewSecret(value), nil
+	}
+	converted, err := info.Convert(value, &decorated, "Command line variable")
+	if err != nil {
+		return "", nil, dataErrorf("%s", err.Error())
+	}
+	return name, converted, nil
 }
 
 // Errors returns WARN/ERROR execution messages.
@@ -2169,17 +2198,11 @@ func (r *Runner) runVar(st Step) error {
 	setFailed := func(err error) error {
 		return r.finish(res, failf("Setting variable '%s' failed: %s", name, errorText(err)))
 	}
-	var value any
-	var err error
-	if name[0] == '$' {
-		value, err = r.scalarValue(values, sepOpt)
-	} else {
-		value, err = r.variableValue(name[0], values)
-	}
+	rawBase, rawType := splitTyped(name[2 : len(name)-1])
+	value, err := r.typedValue(name[0], values, sepOpt, rawType)
 	if err != nil {
 		return setFailed(err)
 	}
-	rawBase, rawType := splitTyped(name[2 : len(name)-1])
 	if rawType != "" {
 		info, _ := TypeFromVariable(name[0], rawType)
 		converted, cerr := info.Convert(value, nil, "Value")

@@ -402,6 +402,16 @@ func (t *TypeInfo) Convert(v any, name *string, kind string) (any, error) {
 	if t.noConversionNeeded(v) {
 		return v, nil
 	}
+	if t.Kind == "secret" {
+		// SecretConverter: only Secret objects are accepted.
+		if kind == strings.ToLower(kind) {
+			kind = strings.ToUpper(kind[:1]) + kind[1:]
+		}
+		if name == nil {
+			return nil, &convError{fmt.Sprintf("%s must have type 'Secret', got %s.", kind, typeNameRF(v))}
+		}
+		return nil, &convError{fmt.Sprintf("%s '%s' must have type 'Secret', got %s.", kind, *name, typeNameRF(v))}
+	}
 	if !t.handlesValue(v) {
 		return nil, t.conversionError(v, name, kind, nil)
 	}
@@ -453,6 +463,9 @@ func (t *TypeInfo) noConversionNeeded(v any) bool {
 		return false
 	case "str":
 		_, ok := v.(string)
+		return ok
+	case "secret":
+		_, ok := v.(*pyexpr.Secret)
 		return ok
 	case "bool":
 		_, ok := v.(bool)
@@ -600,6 +613,9 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 	case "str":
 		if isStr {
 			return s, nil
+		}
+		if _, secret := v.(*pyexpr.Secret); secret {
+			return nil, &convError{}
 		}
 		return safeStrValue(v), nil
 	case "bool":

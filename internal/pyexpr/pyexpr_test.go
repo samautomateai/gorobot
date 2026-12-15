@@ -838,3 +838,25 @@ func TestBigIntegersAreReported(t *testing.T) {
 		t.Error("negative shift")
 	}
 }
+
+func TestSecretValue(t *testing.T) {
+	s := NewSecret("x")
+	if Str(s) != "<secret>" || Repr(s) != "Secret(value=<secret>)" || TypeName(s) != "Secret" {
+		t.Fatal(Str(s), Repr(s))
+	}
+	if v, err := GetAttr(s, "value"); err != nil || v != "x" {
+		t.Fatal(v, err)
+	}
+	if _, err := GetAttr(s, "other"); err == nil {
+		t.Fatal("expected error")
+	}
+	if _, err := s.Call(nil, nil); err == nil {
+		t.Fatal("expected error")
+	}
+	d := NewDict()
+	d.Set(s, 1)
+	d.Set(NewSecret("x"), 2)
+	if d.Len() != 2 || Equal(s, NewSecret("x")) || !Equal(s, s) {
+		t.Fatal("secrets compare by identity")
+	}
+}

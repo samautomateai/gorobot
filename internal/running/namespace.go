@@ -928,9 +928,9 @@ func (r *Runner) resolveVariableDecl(v syntax.Instruction) (string, any, error) 
 	args := v.Arguments
 	if n := len(args); name[0] == '$' && n > 0 && strings.HasPrefix(args[n-1], "separator=") {
 		sep := strings.TrimPrefix(args[n-1], "separator=")
-		value, err = r.scalarValue(args[:n-1], &sep)
+		value, err = r.typedValue('$', args[:n-1], &sep, typ)
 	} else {
-		value, err = r.variableValue(name[0], args)
+		value, err = r.typedValue(name[0], args, nil, typ)
 	}
 	if err != nil || info == nil {
 		return base, value, err
@@ -940,6 +940,135 @@ func (r *Runner) resolveVariableDecl(v syntax.Instruction) (string, any, error) 
 		return "", nil, dataErrorf("%s", cerr.Error())
 	}
 	return base, converted, nil
+}
+
+func isSecretType(t string) bool { return t != "" && syntax.PyTitle(t) == "Secret" }
+
+// typedValue is variableValue honouring Secret types like VariableResolver:
+// environment variables and existing secrets produce Secret objects.
+func (r *Runner) typedValue(ident byte, args []string, separator *string, typ string) (any, error) {
+	switch ident {
+	case '$':
+		if isSecretType(typ) && separator == nil && len(args) == 1 && !isListVariable(args[0]) && !strings.HasPrefix(args[0], "SEPARATOR=") {
+			return r.handleSecrets(args[0])
+		}
+		return r.scalarValue(args, separator)
+	case '@':
+		if !isSecretType(typ) {
+			return r.variableValue(ident, args)
+		}
+		var items []any
+		for _, a := range args {
+			if isListVariable(a) {
+				v, err := r.res.ReplaceList([]string{a})
+				if err != nil {
+					return nil, err
+				}
+				items = append(items, v...)
+				continue
+			}
+			v, err := r.handleSecrets(a)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, v)
+		}
+		return pyexpr.NewList(items...), nil
+	}
+	secretKey, secretValue := false, false
+	if k, v, found := strings.Cut(typ, "="); found {
+		secretKey, secretValue = isSecretType(k), isSecretType(v)
+	} else {
+		secretValue = isSecretType(typ)
+	}
+	if !secretKey && !secretValue {
+		return r.variableValue(ident, args)
+	}
+	value, err := r.variableValue(ident, nil)
+	if err != nil {
+		return nil, err
+	}
+	d := value.(*pyexpr.Dict)
+	for _, a := range args {
+		if isDictVariable(a) {
+			src, err := r.variableValue(ident, []string{a})
+			if err != nil {
+				return nil, err
+			}
+			sd := src.(*pyexpr.Dict)
+			for _, k := range sd.Keys() {
+				v, _ := sd.Get(k)
+				d.Set(k, v)
+			}
+			continue
+		}
+		k, v, ok := splitFromEquals(a)
+		if !ok {
+			return r.variableValue(ident, args) // reports the invalid item
+		}
+		resolve := func(s string, secret bool) (any, error) {
+			if secret {
+				return r.handleSecrets(s)
+			}
+			return r.res.ReplaceScalar(s)
+		}
+		key, err := resolve(k, secretKey)
+		if err != nil {
+			return nil, err
+		}
+		val, err := resolve(v, secretValue)
+		if err != nil {
+			return nil, err
+		}
+		if !hashable(key) {
+			return nil, dataErrorf("Creating dictionary variable failed: unhashable type: '%s'", pyexpr.TypeName(key))
+		}
+		d.Set(key, val)
+	}
+	return d, nil
+}
+
+// handleSecrets is VariableResolver._handle_secrets.
+func (r *Runner) handleSecrets(value string) (any, error) {
+	m, ok, err := variables.SearchIdentifiers(value, 0, "$%")
+	if err != nil {
+		return nil, err
+	}
+	if ok && m.Start == 0 && m.End == len(value) {
+		v, err := r.res.ReplaceScalar(value)
+		if err != nil {
+			return nil, err
+		}
+		if m.Identifier == '%' {
+			return pyexpr.NewSecret(v), nil
+		}
+		return v, nil
+	}
+	var b strings.Builder
+	seen := false
+	rest := value
+	for ok {
+		v, err := r.res.ReplaceScalar(rest[m.Start:m.End])
+		if err != nil {
+			return nil, err
+		}
+		if m.Identifier == '%' {
+			seen = true
+		} else if s, isSecret := v.(*pyexpr.Secret); isSecret {
+			v, seen = s.Value, true
+		}
+		b.WriteString(variables.Unescape(rest[:m.Start]))
+		b.WriteString(safeStrValue(v))
+		rest = rest[m.End:]
+		if m, ok, err = variables.SearchIdentifiers(rest, 0, "$%"); err != nil {
+			return nil, err
+		}
+	}
+	b.WriteString(variables.Unescape(rest))
+	if seen {
+		return pyexpr.NewSecret(b.String()), nil
+	}
+	return b.String(), nil
 }
 
 // variableValue builds a value for ${}, @{} or &{} declarations (also used by VAR).
