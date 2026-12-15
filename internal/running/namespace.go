@@ -844,19 +844,6 @@ func multipleError(name string, found []*handler, implicit bool) error {
 // setVariableSection resolves a *** Variables *** section into the suite scope.
 // Global variables (for example from the command line) always win; resource
 // variables never overwrite existing suite variables.
-func (r *Runner) setVariableSection(vars []syntax.Instruction, source string, isResource bool) {
-	r.resolveVariableSection(vars, source, isResource, true)
-}
-
-// pendingVariables are Variables section entries that could not be resolved
-// before imports: like Robot Framework's delayed variable table values they
-// are resolved after imports (VariableStore.resolve_delayed).
-type pendingVariables struct {
-	vars       []syntax.Instruction
-	source     string
-	isResource bool
-}
-
 // resolveVariableSection resolves entries until no more can be resolved.
 // Unresolved entries are reported when report is set and returned otherwise
 // (their names are reserved so that variable files do not override them).
