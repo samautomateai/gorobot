@@ -98,3 +98,22 @@ func TestParseLanguageConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestBooleanStrings(t *testing.T) {
+	l, err := NewLanguages("fi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trues, falses := l.BooleanStrings()
+	has := func(list []string, s string) bool {
+		for _, x := range list {
+			if x == s {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(trues, "Tosi") || !has(trues, "True") || !has(falses, "Epätosi") || !has(falses, "") {
+		t.Fatalf("unexpected booleans %v %v", trues, falses)
+	}
+}
