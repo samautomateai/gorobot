@@ -161,6 +161,7 @@ jobs:
             compatibility/execution/nesting.robot \
             compatibility/execution/parsing_recovery.robot \
             compatibility/execution/embedded.robot \
+            compatibility/execution/arguments.robot \
             compatibility/execution/tree
       - name: M14 localisation table matches reference Robot Framework
         if: always()

@@ -1172,30 +1172,35 @@ func newBuiltIn() *Library {
 		kw("Create List", "*items", "Returns a list containing given items.", func(r *Runner, a *Bound) (any, error) {
 			return pyexpr.NewList(append([]any{}, a.VarArgs...)...), nil
 		}),
-		kw("Create Dictionary", "*items, **kwargs", "Creates and returns a dictionary based on the given items.", func(r *Runner, a *Bound) (any, error) {
+		// run_keyword_variant(resolve=0): items are resolved here so that
+		// keys and values keep their types.
+		lazy("Create Dictionary", "Creates and returns a dictionary based on the given items.", func(r *Runner, raw []string) (any, error) {
+			split := len(raw)
+			for i, it := range raw {
+				if _, _, ok := splitFromEquals(it); ok || isDictVariable(it) {
+					split = i
+					break
+				}
+			}
+			separate, err := r.res.ReplaceList(raw[:split])
+			if err != nil {
+				return nil, err
+			}
+			if len(separate)%2 != 0 {
+				return nil, failf("Expected even number of keys and values, got %d.", len(separate))
+			}
 			d := pyexpr.NewDict()
-			items := a.VarArgs
-			var pairs []any
-			for _, it := range items {
-				if s, ok := it.(string); ok {
-					if k, v, named := splitNamed(s); named {
-						d.Set(variables.Unescape(k), variables.Unescape(v))
-						continue
-					}
-				}
-				pairs = append(pairs, it)
+			for i := 0; i < len(separate); i += 2 {
+				d.Set(separate[i], separate[i+1])
 			}
-			if len(pairs)%2 != 0 {
-				return nil, failf("Expected even number of keys and values, got %d.", len(pairs))
+			combined, err := r.variableValue('&', raw[split:])
+			if err != nil {
+				return nil, err
 			}
-			for i := 0; i < len(pairs); i += 2 {
-				d.Set(pairs[i], pairs[i+1])
-			}
-			if a.KwArgs != nil {
-				for _, k := range a.KwArgs.Keys() {
-					v, _ := a.KwArgs.Get(k)
-					d.Set(k, v)
-				}
+			cd := combined.(*pyexpr.Dict)
+			for _, k := range cd.Keys() {
+				v, _ := cd.Get(k)
+				d.Set(k, v)
 			}
 			return d, nil
 		}),

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 
 	"github.com/samautomateai/gorobot/internal/pyexpr"
 )
@@ -41,6 +42,15 @@ func (r *Ref) GetAttr(name string) (any, error) {
 		return nil, &pyexpr.Error{Type: "AttributeError", Message: fmt.Sprintf("'%s' object has no attribute '%s'", r.Type, name)}
 	}
 	return r.provider.simple(map[string]any{"method": "getattr", "ref": r.ID, "name": name})
+}
+
+// SetAttr sets an attribute on the Python object (extended assignment).
+func (r *Ref) SetAttr(name string, value any) error {
+	if r.provider == nil {
+		return &pyexpr.Error{Type: "AttributeError", Message: fmt.Sprintf("'%s' object has no attribute '%s'", r.Type, name)}
+	}
+	_, err := r.provider.simple(map[string]any{"method": "setattr", "ref": r.ID, "name": name, "value": Encode(value)})
+	return err
 }
 
 // Call invokes the Python object.
@@ -106,6 +116,8 @@ type Spec struct {
 	KwArgs     string            `json:"kwargs"`
 	NamedOnly  []string          `json:"named_only"`
 	Types      map[string]string `json:"types"`
+	// PositionalOnly is the number of leading positional-only parameters.
+	PositionalOnly int `json:"positional_only"`
 }
 
 // Keyword is a keyword exposed by a Python library.
@@ -115,6 +127,10 @@ type Keyword struct {
 	Spec   Spec     `json:"spec"`
 	Doc    string   `json:"doc"`
 	Tags   []string `json:"tags"`
+	// Dynamic keywords run through run_keyword; NamedSupport tells whether
+	// it accepts (name, args, kwargs).
+	Dynamic      bool `json:"dynamic"`
+	NamedSupport bool `json:"named_support"`
 }
 
 // Log is a message emitted by Python code during a call.
@@ -137,6 +153,10 @@ func (f *Failure) Error() string { return f.Message }
 
 // Callback handles requests from Python code back into the engine.
 type Callback func(name string, args []any, kwargs [][2]any) (any, error)
+
+// Unresolved marks a callback argument that must be resolved like keyword
+// data (variables and escapes), as BuiltIn.run_keyword does.
+type Unresolved string
 
 // Provider is a running Python keyword provider process. It is not safe for
 // concurrent use; nested requests issued from callbacks are supported.
@@ -231,6 +251,11 @@ func (p *Provider) request(req map[string]any, cb Callback) (*response, error) {
 			args := make([]any, len(resp.Args))
 			for i, a := range resp.Args {
 				args[i] = Decode(a)
+				// BuiltIn.run_keyword from Python: string arguments are
+				// resolved again like keyword data.
+				if str, ok := args[i].(string); ok && resp.Callback == "run_keyword_raw" {
+					args[i] = Unresolved(str)
+				}
 			}
 			kwargs := make([][2]any, len(resp.Kwargs))
 			for i, kv := range resp.Kwargs {
@@ -270,7 +295,9 @@ func (p *Provider) Import(name string, args []any, kwargs [][2]any, paths []stri
 		Handle   string    `json:"handle"`
 		Keywords []Keyword `json:"keywords"`
 	}
-	if err := json.Unmarshal(resp.Result, &result); err != nil {
+	dec := json.NewDecoder(bytesReader(resp.Result))
+	dec.UseNumber() // keep 3 and 3.0 distinct in argument defaults
+	if err := dec.Decode(&result); err != nil {
 		return "", nil, err
 	}
 	sort.SliceStable(result.Keywords, func(i, j int) bool { return result.Keywords[i].Name < result.Keywords[j].Name })
@@ -279,6 +306,12 @@ func (p *Provider) Import(name string, args []any, kwargs [][2]any, paths []stri
 
 // Call runs a keyword method with arguments.
 func (p *Provider) Call(handle, method string, args []any, kwargs [][2]any, cb Callback) (any, []Log, error) {
+	return p.CallKeyword(handle, method, args, kwargs, false, cb)
+}
+
+// CallKeyword is Call with dynamic library named-argument support: when
+// namedSupport is set, run_keyword receives (name, args, kwargs).
+func (p *Provider) CallKeyword(handle, method string, args []any, kwargs [][2]any, namedSupport bool, cb Callback) (any, []Log, error) {
 	enc := make([]any, len(args))
 	for i, a := range args {
 		enc[i] = Encode(a)
@@ -287,7 +320,7 @@ func (p *Provider) Call(handle, method string, args []any, kwargs [][2]any, cb C
 	for i, kv := range kwargs {
 		kw[i] = [2]any{kv[0], Encode(kv[1])}
 	}
-	resp, err := p.request(map[string]any{"method": "call", "handle": handle, "method_name": method, "args": enc, "kwargs": kw}, cb)
+	resp, err := p.request(map[string]any{"method": "call", "handle": handle, "method_name": method, "args": enc, "kwargs": kw, "named_support": namedSupport}, cb)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -320,6 +353,9 @@ func Encode(v any) any {
 			return map[string]any{"__float__": "inf"}
 		case math.IsInf(x, -1):
 			return map[string]any{"__float__": "-inf"}
+		case x == math.Trunc(x):
+			// JSON would turn 2.0 into the integer 2.
+			return map[string]any{"__float__": strconv.FormatFloat(x, 'f', 1, 64)}
 		}
 		return x
 	case []byte:

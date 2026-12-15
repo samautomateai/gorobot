@@ -28,6 +28,16 @@ def _log(message, level="INFO", html=False):
     _LOGS.append({"level": level.upper(), "message": str(message), "html": bool(html)})
 
 
+class ExecutionFailed(Exception):
+    """robot.errors.ExecutionFailed raised by BuiltIn().run_keyword failures."""
+
+    ROBOT_SUPPRESS_NAME = True
+
+    def __init__(self, message):
+        super().__init__(message)
+        self.message = message
+
+
 def _callback(kind, **payload):
     """Ask the GoRobot engine to do something (for example run a keyword)."""
     payload["callback"] = kind
@@ -39,7 +49,7 @@ def _callback(kind, **payload):
         # The engine may call back into Python while serving this callback.
         _write(_dispatch(reply))
     if "callback_error" in reply:
-        raise AssertionError(reply["callback_error"])
+        raise ExecutionFailed(reply["callback_error"])
     return decode(reply.get("callback_result"))
 
 
@@ -62,7 +72,7 @@ class _BuiltInShim:
         return call
 
     def run_keyword(self, name, *args, **kwargs):
-        return _callback("run_keyword", name=name, args=[encode(a) for a in args],
+        return _callback("run_keyword_raw", name=name, args=[encode(a) for a in args],
                          kwargs=[[k, encode(v)] for k, v in kwargs.items()])
 
 
@@ -156,6 +166,10 @@ def _install_shim():
         setattr(api, cls.__name__, cls)
     api.deco, api.exceptions = deco, exceptions
     robot.api = api
+    errors = types.ModuleType("robot.errors")
+    errors.ExecutionFailed = ExecutionFailed
+    robot.errors = errors
+    sys.modules["robot.errors"] = errors
     libraries = types.ModuleType("robot.libraries")
     builtin = types.ModuleType("robot.libraries.BuiltIn")
     builtin.BuiltIn = _BuiltInShim
@@ -314,8 +328,11 @@ def _spec(func):
         sig = inspect.signature(func)
     except (TypeError, ValueError):
         return {"positional": [], "defaults": [], "varargs": "args", "kwargs": "", "named_only": [], "types": {}}
-    spec = {"positional": [], "defaults": [], "varargs": "", "kwargs": "", "named_only": [], "types": {}}
+    spec = {"positional": [], "defaults": [], "varargs": "", "kwargs": "", "named_only": [], "types": {},
+            "positional_only": 0}
     for p in sig.parameters.values():
+        if p.kind == p.POSITIONAL_ONLY:
+            spec["positional_only"] += 1
         if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD):
             spec["positional"].append(p.name)
         elif p.kind == p.VAR_POSITIONAL:
@@ -350,14 +367,25 @@ def _keywords(lib):
                            "tags": list(getattr(attr, "robot_tags", ()) or ())})
         return result
     if callable(getter) and callable(runner):
+        # RunKeyword.supports_named_args: run_keyword(name, args, kwargs).
+        try:
+            named_support = len([p for p in inspect.signature(runner).parameters.values()
+                                 if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]) == 3
+        except (TypeError, ValueError):
+            named_support = False
         for name in dict.fromkeys(getter()):
-            spec = {"positional": [], "defaults": [], "varargs": "args", "kwargs": "", "named_only": [], "types": {}}
             arg_getter = getattr(lib, "get_keyword_arguments", None)
-            if callable(arg_getter):
-                spec = _dynamic_spec(arg_getter(name))
+            args = arg_getter(name) if callable(arg_getter) else None
+            if args is None:
+                args = ["*varargs", "**kwargs"] if named_support else ["*varargs"]
+            spec = _dynamic_spec(args)
+            if not named_support and (spec["named_only"] or spec["kwargs"]):
+                continue  # Too few 'run_keyword' method parameters (keyword not created).
             doc_getter = getattr(lib, "get_keyword_documentation", None)
             doc = doc_getter(name) if callable(doc_getter) else ""
-            result.append({"name": name, "method": "__dynamic__:" + name, "spec": spec, "doc": doc or "", "tags": []})
+            result.append({"name": _printable_name(name, code_style=True), "method": "__dynamic__:" + name,
+                           "spec": spec, "doc": doc or "", "tags": [],
+                           "dynamic": True, "named_support": named_support})
         return result
     for name in dir(lib):
         if not _is_included(lib, name):
@@ -387,27 +415,39 @@ def _keywords(lib):
 
 
 def _dynamic_spec(args):
-    spec = {"positional": [], "defaults": [], "varargs": "", "kwargs": "", "named_only": [], "types": {}}
-    star = False
+    """DynamicArgumentParser.parse (errors make the spec accept anything)."""
+    spec = {"positional": [], "defaults": [], "varargs": "", "kwargs": "", "named_only": [], "types": {},
+            "positional_only": 0}
+    named_only_seen = False
     for a in args or []:
         if isinstance(a, tuple):
-            name, default = a[0], a[1]
-            spec["positional" if not star else "named_only"].append(name)
-            spec["defaults"].append([name, encode(default)])
-            continue
-        if a.startswith("**"):
-            spec["kwargs"] = a[2:]
-        elif a.startswith("*"):
-            star = True
-            if a[1:]:
-                spec["varargs"] = a[1:]
+            if not (len(a) in (1, 2) and isinstance(a[0], str) and not (a[0].startswith("*") and len(a) == 2)):
+                continue
+            name, default = a[0], a[1] if len(a) == 2 else _NOT_SET
         elif "=" in a:
             name, default = a.split("=", 1)
-            spec["positional" if not star else "named_only"].append(name)
-            spec["defaults"].append([name, default])
         else:
-            spec["positional" if not star else "named_only"].append(a)
+            name, default = a, _NOT_SET
+        target = "named_only" if named_only_seen else "positional"
+        if spec["kwargs"]:
+            continue
+        if name == "/":
+            spec["positional_only"] = len(spec["positional"])
+        elif default is not _NOT_SET:
+            spec[target].append(name)
+            spec["defaults"].append([name, encode(default)])
+        elif name.startswith("**"):
+            spec["kwargs"] = name[2:]
+        elif name.startswith("*"):
+            if not named_only_seen and name != "*":
+                spec["varargs"] = name[1:]
+            named_only_seen = True
+        else:
+            spec[target].append(name)
     return spec
+
+
+_NOT_SET = object()
 
 
 _CONVERTERS = {
@@ -434,6 +474,16 @@ def _convert(func, args, kwargs):
     for name, value in list(bound.arguments.items()):
         param = sig.parameters[name]
         ann = param.annotation
+        if ann is param.empty and param.default is not param.empty and param.default is not None:
+            # Implicit conversion based on the default value type: failures
+            # keep the original value.
+            dname = type(param.default).__name__
+            if isinstance(value, str) and dname in _CONVERTERS and dname != "str":
+                try:
+                    bound.arguments[name] = _CONVERTERS[dname](value)
+                except Exception:
+                    pass
+            continue
         tname = ann if isinstance(ann, str) else getattr(ann, "__name__", None)
         if tname not in _CONVERTERS or not isinstance(value, str) or (tname == "str"):
             continue
@@ -549,7 +599,11 @@ def _dispatch(request):
             kwargs = {k: decode(v) for k, v in (request.get("kwargs") or [])}
             method_name = request["method_name"]
             if method_name.startswith("__dynamic__:"):
-                value = lib.run_keyword(method_name[len("__dynamic__:"):], args, kwargs) if kwargs else lib.run_keyword(method_name[len("__dynamic__:"):], args)
+                # RunKeyword.__call__ passes positional arguments as a tuple.
+                if request.get("named_support"):
+                    value = lib.run_keyword(method_name[len("__dynamic__:"):], tuple(args), kwargs)
+                else:
+                    value = lib.run_keyword(method_name[len("__dynamic__:"):], tuple(args))
             else:
                 func = getattr(lib, method_name)
                 args, kwargs = _convert(func, args, kwargs)
@@ -588,6 +642,9 @@ def _dispatch(request):
             response["result"] = None
         elif method == "getattr":
             response["result"] = encode(getattr(_REFS[request["ref"]], request["name"]))
+        elif method == "setattr":
+            setattr(_REFS[request["ref"]], request["name"], decode(request.get("value")))
+            response["result"] = None
         elif method == "call_ref":
             target = _REFS[request["ref"]]
             args = [decode(a) for a in (request.get("args") or [])]

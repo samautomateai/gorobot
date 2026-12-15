@@ -75,7 +75,9 @@ func (e *pythonError) Error() string { return e.msg }
 var errNoPython = &pythonError{"No Python interpreter available for Python keyword libraries"}
 
 func (r *Runner) pythonKeyword(handle string, k pybridge.Keyword) *LibKeyword {
-	spec := ArgSpec{Positional: k.Spec.Positional, VarArgs: k.Spec.VarArgs, KwArgs: k.Spec.KwArgs, NamedOnly: k.Spec.NamedOnly, Defaults: map[string]any{}}
+	spec := ArgSpec{Positional: k.Spec.Positional, VarArgs: k.Spec.VarArgs, KwArgs: k.Spec.KwArgs, NamedOnly: k.Spec.NamedOnly,
+		PositionalOnly: k.Spec.PositionalOnly, Defaults: map[string]any{}}
+	rawDefaults := map[string]any{}
 	for _, d := range k.Spec.Defaults {
 		repr := "None"
 		if d[1] != nil {
@@ -85,9 +87,13 @@ func (r *Runner) pythonKeyword(handle string, k pybridge.Keyword) *LibKeyword {
 			}
 		}
 		spec.Defaults[d[0].(string)] = pythonDefault{repr: repr}
+		rawDefaults[d[0].(string)] = pybridge.Decode(d[1])
 	}
 	method := k.Method
 	return &LibKeyword{Name: k.Name, Spec: spec, Doc: k.Doc, Types: k.Spec.Types, Run: func(r *Runner, b *Bound) (any, error) {
+		if k.Dynamic {
+			return r.callDynamic(handle, method, k, spec, rawDefaults, b)
+		}
 		var pos []any
 		var kwargs [][2]any
 		positional := true
@@ -122,18 +128,7 @@ func (r *Runner) pythonKeyword(handle string, k pybridge.Keyword) *LibKeyword {
 			r.Log(l.Level, l.Message, l.HTML)
 		}
 		if err != nil {
-			if f, ok := err.(*pybridge.Failure); ok {
-				e := &ExecError{Message: f.Message, Continuable: f.Continuable}
-				switch {
-				case f.Skip:
-					e.Kind = KindSkip
-				case f.Fatal:
-					e.Kind, e.Exit = KindFatal, true
-					r.fatal = true
-				}
-				return nil, e
-			}
-			return nil, err
+			return nil, providerFailure(r, err)
 		}
 		return value, nil
 	}}
@@ -143,7 +138,14 @@ func (r *Runner) pythonKeyword(handle string, k pybridge.Keyword) *LibKeyword {
 type pythonDefault struct{ repr string }
 
 func (r *Runner) pythonCallback(name string, args []any, kwargs [][2]any) (any, error) {
-	items := valueItems(args)
+	items := make([]argItem, len(args))
+	for i, a := range args {
+		if raw, ok := a.(pybridge.Unresolved); ok {
+			items[i] = argItem{raw: string(raw), lazy: true}
+		} else {
+			items[i] = argItem{value: a}
+		}
+	}
 	for _, kv := range kwargs {
 		items = append(items, argItem{name: kv[0].(string), named: true, value: kv[1]})
 	}
@@ -166,4 +168,57 @@ func (r *Runner) Close() {
 func (r *Runner) Finish() {
 	r.CloseListeners()
 	r.Close()
+}
+
+// callDynamic runs a dynamic library keyword. With named-argument support the
+// arguments are passed as given; otherwise ArgumentSpec.map fills positional
+// slots, using defaults for omitted middle arguments.
+func (r *Runner) callDynamic(handle, method string, k pybridge.Keyword, spec ArgSpec, defaults map[string]any, b *Bound) (any, error) {
+	var pos []any
+	var kwargs [][2]any
+	if k.NamedSupport {
+		pos = b.Positional
+		kwargs = b.Named
+	} else {
+		last := -1
+		for i, p := range spec.Positional {
+			if b.given[p] {
+				last = i
+			}
+		}
+		for i := 0; i <= last; i++ {
+			p := spec.Positional[i]
+			if b.given[p] {
+				pos = append(pos, b.Values[p])
+			} else {
+				pos = append(pos, defaults[p])
+			}
+		}
+		pos = append(pos, b.VarArgs...)
+	}
+	value, logs, err := r.python.CallKeyword(handle, method, pos, kwargs, k.NamedSupport, r.pythonCallback)
+	for _, l := range logs {
+		r.Log(l.Level, l.Message, l.HTML)
+	}
+	if err != nil {
+		return nil, providerFailure(r, err)
+	}
+	return value, nil
+}
+
+// providerFailure converts a provider failure into an execution error.
+func providerFailure(r *Runner, err error) error {
+	f, ok := err.(*pybridge.Failure)
+	if !ok {
+		return err
+	}
+	e := &ExecError{Message: f.Message, Continuable: f.Continuable}
+	switch {
+	case f.Skip:
+		e.Kind = KindSkip
+	case f.Fatal:
+		e.Kind, e.Exit = KindFatal, true
+		r.fatal = true
+	}
+	return e
 }

@@ -7,7 +7,7 @@ import (
 	"github.com/samautomateai/gorobot/internal/pyexpr"
 )
 
-var typeRe = regexp.MustCompile(`^[A-Za-z_][\w\[\], |.'"-]*$`)
+var typeRe = regexp.MustCompile(`^[A-Za-z_][\w\[\], |.'"=-]*$`)
 
 // splitTyped separates "name: type" (Robot Framework 7.3 typed variables).
 func splitTyped(base string) (string, string) {

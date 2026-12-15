@@ -8,27 +8,21 @@ import (
 	"time"
 
 	"github.com/samautomateai/gorobot/internal/pyexpr"
-	"github.com/samautomateai/gorobot/internal/variables"
 )
 
 // ArgSpec describes the arguments a keyword accepts.
 type ArgSpec struct {
-	Positional []string
-	Defaults   map[string]any // for library keywords: Go values; for user keywords: raw strings
-	VarArgs    string
-	NamedOnly  []string
-	KwArgs     string
-}
-
-// withoutPositional drops the first n positional arguments (used for
-// library keywords whose first arguments are embedded in the name).
-func (s ArgSpec) withoutPositional(n int) ArgSpec {
-	out := s
-	if n > len(s.Positional) {
-		n = len(s.Positional)
-	}
-	out.Positional = s.Positional[n:]
-	return out
+	// Name and Type are used in error messages ("Keyword 'X' ...").
+	Name string
+	// PositionalOnly is how many leading Positional arguments are
+	// positional-only; Embedded how many are embedded in the keyword name.
+	PositionalOnly int
+	Embedded       int
+	Positional     []string
+	Defaults       map[string]any // for library keywords: Go values; for user keywords: raw strings
+	VarArgs        string
+	NamedOnly      []string
+	KwArgs         string
 }
 
 // ParseLibSpec builds a spec from "a, b=1, *args, c=2, **kw" style text.
@@ -79,75 +73,11 @@ func libDefault(def string) any {
 	return def
 }
 
-// UserSpec builds a spec from user keyword [Arguments].
-func UserSpec(args []string) (ArgSpec, error) {
-	s := ArgSpec{Defaults: map[string]any{}}
-	afterVar := false
-	for _, a := range args {
-		name, def, hasDef := strings.Cut(a, "=")
-		name = strings.TrimSpace(name)
-		if a == "@{}" {
-			afterVar = true
-			continue
-		}
-		if !variables.IsVariable(name) {
-			return s, dataErrorf("Invalid argument syntax '%s'.", a)
-		}
-		base := name[2 : len(name)-1]
-		switch name[0] {
-		case '$':
-			if hasDef {
-				s.Defaults[base] = def
-			} else if !afterVar && len(s.Defaults) > 0 && len(s.Positional) > 0 {
-				if _, prevDef := s.Defaults[s.Positional[len(s.Positional)-1]]; prevDef {
-					return s, dataErrorf("Non-default argument after default arguments.")
-				}
-			}
-			if afterVar {
-				s.NamedOnly = append(s.NamedOnly, base)
-			} else {
-				s.Positional = append(s.Positional, base)
-			}
-		case '@':
-			if afterVar || s.KwArgs != "" {
-				return s, dataErrorf("Cannot have multiple varargs.")
-			}
-			s.VarArgs = base
-			afterVar = true
-		case '&':
-			s.KwArgs = base
-		default:
-			return s, dataErrorf("Invalid argument syntax '%s'.", a)
-		}
-	}
-	return s, nil
-}
-
 func plural(n int, word string) string {
 	if n == 1 {
 		return fmt.Sprintf("%d %s", n, word)
 	}
 	return fmt.Sprintf("%d %ss", n, word)
-}
-
-func (s ArgSpec) countError(name string, got int) error {
-	min := 0
-	for _, p := range s.Positional {
-		if _, ok := s.Defaults[p]; !ok {
-			min++
-		}
-	}
-	max := len(s.Positional)
-	var expected string
-	switch {
-	case s.VarArgs != "":
-		expected = "at least " + plural(min, "argument")
-	case min == max:
-		expected = plural(min, "argument")
-	default:
-		expected = fmt.Sprintf("%d to %d arguments", min, max)
-	}
-	return &ExecError{Message: fmt.Sprintf("Keyword '%s' expected %s, got %d.", name, expected, got)}
 }
 
 // argItem is one call argument after list/dict expansion.
@@ -159,49 +89,16 @@ type argItem struct {
 	lazy  bool
 }
 
-func (s ArgSpec) accepts(name string) bool {
-	if s.KwArgs != "" {
-		return true
-	}
-	return s.argName(name) != ""
-}
-
-// argName maps a call-site argument name to the declared (possibly typed) name.
-func (s ArgSpec) argName(name string) string {
-	for _, list := range [][]string{s.Positional, s.NamedOnly} {
-		for _, p := range list {
-			if base, _ := splitTyped(p); base == name || p == name {
-				return p
-			}
-		}
-	}
-	return ""
-}
-
-// splitNamed detects name=value in a string argument.
-func splitNamed(s string) (string, string, bool) {
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' {
-			i++
-			continue
-		}
-		if s[i] == '=' {
-			name := s[:i]
-			if name == "" || strings.ContainsAny(name, "${}@&%") && variables.IsVariable(name) {
-				return "", "", false
-			}
-			return name, s[i+1:], true
-		}
-	}
-	return "", "", false
-}
-
 // Bound holds arguments bound to a spec.
 type Bound struct {
 	Values  map[string]any
 	VarArgs []any
 	KwArgs  *pyexpr.Dict
 	given   map[string]bool
+	// Positional and Named are the validated arguments as given, before
+	// mapping (used by dynamic libraries that accept kwargs).
+	Positional []any
+	Named      [][2]any
 }
 
 // Get returns a bound value.
@@ -241,93 +138,6 @@ func IsTruthy(v any) bool {
 		return true
 	}
 	return pyexpr.Truthy(v)
-}
-
-func bind(name string, s ArgSpec, items []argItem) (*Bound, error) {
-	b := &Bound{Values: map[string]any{}, given: map[string]bool{}}
-	var positional []any
-	seenNamed := false
-	named := map[string]any{}
-	var namedOrder []string
-	for _, it := range items {
-		if it.named {
-			if declared := s.argName(it.name); declared != "" {
-				it.name = declared
-			}
-			if _, dup := named[it.name]; dup {
-				return nil, &ExecError{Message: fmt.Sprintf("Keyword '%s' got multiple values for argument '%s'.", name, it.name)}
-			}
-			named[it.name] = it.value
-			namedOrder = append(namedOrder, it.name)
-			seenNamed = true
-			continue
-		}
-		if seenNamed {
-			return nil, &ExecError{Message: fmt.Sprintf("Keyword '%s' got positional argument after named arguments.", name)}
-		}
-		positional = append(positional, it.value)
-	}
-	if len(positional) > len(s.Positional) && s.VarArgs == "" {
-		return nil, s.countError(name, len(positional)+len(namedPositional(s, named)))
-	}
-	for i, p := range s.Positional {
-		if i < len(positional) {
-			if _, dup := named[p]; dup {
-				return nil, &ExecError{Message: fmt.Sprintf("Keyword '%s' got multiple values for argument '%s'.", name, p)}
-			}
-			b.Values[p] = positional[i]
-			b.given[p] = true
-		}
-	}
-	if len(positional) > len(s.Positional) {
-		b.VarArgs = positional[len(s.Positional):]
-	}
-	if s.KwArgs != "" {
-		b.KwArgs = pyexpr.NewDict()
-	}
-	for _, n := range namedOrder {
-		v := named[n]
-		if contains(s.Positional, n) || contains(s.NamedOnly, n) {
-			b.Values[n] = v
-			b.given[n] = true
-			continue
-		}
-		if b.KwArgs == nil {
-			return nil, &ExecError{Message: fmt.Sprintf("Keyword '%s' got unexpected named argument '%s'.", name, n)}
-		}
-		b.KwArgs.Set(n, v)
-	}
-	for _, p := range s.Positional {
-		if _, ok := b.Values[p]; ok {
-			continue
-		}
-		if _, ok := s.Defaults[p]; ok {
-			continue
-		}
-		if len(named) == 0 {
-			return nil, s.countError(name, len(positional))
-		}
-		return nil, &ExecError{Message: fmt.Sprintf("Keyword '%s' missing value for argument '%s'.", name, p)}
-	}
-	for _, p := range s.NamedOnly {
-		if _, ok := b.Values[p]; ok {
-			continue
-		}
-		if _, ok := s.Defaults[p]; !ok {
-			return nil, &ExecError{Message: fmt.Sprintf("Keyword '%s' missing named-only argument '%s'.", name, p)}
-		}
-	}
-	return b, nil
-}
-
-func namedPositional(s ArgSpec, named map[string]any) []string {
-	var out []string
-	for _, p := range s.Positional {
-		if _, ok := named[p]; ok {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 func contains(items []string, s string) bool {

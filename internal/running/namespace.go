@@ -798,7 +798,7 @@ func (r *Runner) variableValue(ident byte, args []string) (any, error) {
 			}
 			continue
 		}
-		k, val, ok := splitNamed(a)
+		k, val, ok := splitFromEquals(a)
 		if !ok {
 			return nil, dataErrorf("Invalid dictionary variable item '%s'. Items must use 'name=value' syntax or be dictionary variables themselves.", a)
 		}

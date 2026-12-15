@@ -349,17 +349,28 @@ func (r *Resolver) Resolve(m Match) (any, error) {
 	if len(m.Items) == 0 {
 		switch m.Identifier {
 		case '@':
-			if _, ok := v.(*pyexpr.List); !ok {
+			// Replacer._validate_value returns list(value): a new list.
+			l, ok := v.(*pyexpr.List)
+			if !ok {
 				d, isDict := v.(*pyexpr.Dict)
 				if !isDict {
 					return nil, errf("Value of variable '%s' is not list or list-like.", name)
 				}
 				return pyexpr.NewList(d.Keys()...), nil
 			}
+			return pyexpr.NewList(append([]any(nil), l.Items...)...), nil
 		case '&':
-			if _, ok := v.(*pyexpr.Dict); !ok {
+			d, ok := v.(*pyexpr.Dict)
+			if !ok {
 				return nil, errf("Value of variable '%s' is not dictionary or dictionary-like.", name)
 			}
+			// DotDict(value): a new dictionary.
+			c := pyexpr.NewDict()
+			for _, k := range d.Keys() {
+				val, _ := d.Get(k)
+				c.Set(k, val)
+			}
+			return c, nil
 		}
 	}
 	return v, nil

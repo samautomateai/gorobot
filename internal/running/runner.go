@@ -912,99 +912,25 @@ func valueItems(values []any) []argItem {
 	return items
 }
 
-// expandItems resolves raw items: list/dict expansion and named arguments.
-func (r *Runner) expandItems(items []argItem, spec ArgSpec, lazy bool) ([]argItem, error) {
-	var out []argItem
-	for _, it := range items {
-		if !it.lazy {
-			if s, ok := it.value.(string); ok {
-				if n, v, isNamed := splitNamed(s); isNamed && spec.accepts(n) {
-					out = append(out, argItem{name: n, named: true, value: variables.Unescape(v)})
-					continue
-				}
-			}
-			out = append(out, it)
-			continue
-		}
-		raw := it.raw
-		if m, ok := variables.Search(raw, 0); ok && m.Start == 0 && m.End == len(raw) && len(m.Items) == 0 && !lazy {
-			switch m.Identifier {
-			case '@':
-				v, err := r.res.Resolve(m)
-				if err != nil {
-					return nil, err
-				}
-				for _, x := range v.(*pyexpr.List).Items {
-					out = append(out, argItem{value: x})
-				}
-				continue
-			case '&':
-				v, err := r.res.Resolve(m)
-				if err != nil {
-					return nil, err
-				}
-				d := v.(*pyexpr.Dict)
-				for _, k := range d.Keys() {
-					val, _ := d.Get(k)
-					out = append(out, argItem{name: pyexpr.Str(k), named: true, value: val})
-				}
-				continue
-			}
-		}
-		if lazy {
-			out = append(out, argItem{value: raw})
-			continue
-		}
-		if n, v, isNamed := splitNamed(raw); isNamed && spec.accepts(n) {
-			val, err := r.res.ReplaceScalar(v)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, argItem{name: n, named: true, value: val})
-			continue
-		}
-		v, err := r.res.ReplaceScalar(raw)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, argItem{value: v})
-	}
-	return out, nil
-}
-
 // invoke runs a resolved keyword handler with call items.
 func (r *Runner) invoke(h *handler, items []argItem, res *Result) (any, error) {
 	if h.lib != nil {
 		if h.lib.embErr != "" {
 			return nil, &ExecError{Message: h.lib.embErr, Syntax: true}
 		}
+		spec := h.lib.Spec
+		spec.Name = h.fullName()
 		if h.embedded != nil {
 			// LibraryKeyword EmbeddedArgumentsRunner: embedded values come
-			// first as positional arguments. They are resolved as scalars, so
-			// list and dictionary variables are not expanded.
-			var emb []argItem
-			for _, raw := range h.embedded {
-				v, err := r.res.ReplaceScalar(raw)
-				if err != nil {
-					return nil, err
-				}
-				emb = append(emb, argItem{value: v})
-			}
-			// ArgumentSpec.embedded: counts in errors exclude embedded args.
-			normal, err := r.expandItems(items, h.lib.Spec, h.lib.Lazy)
-			if err != nil {
-				return nil, err
-			}
-			if _, err := bind(h.fullName(), h.lib.Spec.withoutPositional(len(emb)), normal); err != nil {
-				return nil, err
-			}
-			items = append(emb, items...)
+			// first as positional arguments (ArgumentSpec.embedded).
+			items = append(rawItems(h.embedded), items...)
+			spec.Embedded = len(h.embedded)
 		}
-		items, err := r.expandItems(items, h.lib.Spec, h.lib.Lazy)
+		items, err := r.expandItems(items, spec, h.lib.Lazy)
 		if err != nil {
 			return nil, err
 		}
-		b, err := bind(h.fullName(), h.lib.Spec, items)
+		b, err := bind(spec.Name, spec, items)
 		if err != nil {
 			return nil, err
 		}
@@ -1034,6 +960,7 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 	if err != nil {
 		return nil, &ExecError{Message: err.Error(), Syntax: true}
 	}
+	spec.Name = k.Name
 	// Normal arguments are resolved before embedded ones, as in
 	// EmbeddedArgumentsRunner._resolve_arguments.
 	items, err = r.expandItems(items, spec, false)
@@ -1086,7 +1013,7 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 		if !ok {
 			dv, err := r.res.ReplaceScalar(spec.Defaults[p].(string))
 			if err != nil {
-				return nil, err
+				return nil, failf("Resolving argument default values failed: %s", err.Error())
 			}
 			v = dv
 		}
@@ -1102,7 +1029,7 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 		if !ok {
 			dv, err := r.res.ReplaceScalar(spec.Defaults[p].(string))
 			if err != nil {
-				return nil, err
+				return nil, failf("Resolving argument default values failed: %s", err.Error())
 			}
 			v = dv
 		}
@@ -1150,7 +1077,7 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 		}
 	}
 	var returns []any
-	returned := false
+	returned, listReturn := false, false
 	if bodyErr == nil {
 		cont := hasTag(k.Tags, "robot:continue-on-failure") || r.recursiveContinue()
 		if hasTag(k.Tags, "robot:stop-on-failure") {
@@ -1160,18 +1087,18 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 		if err != nil {
 			e := asExec(err)
 			if e.Kind == KindReturn {
-				returns, returned = e.Returns, true
+				returns, returned, listReturn = e.Returns, true, e.ListReturn
 			} else {
 				bodyErr = e
 			}
 		}
 	}
 	if bodyErr == nil && !returned && len(k.Return) > 0 {
-		vals, err := r.res.ReplaceList(k.Return)
+		vals, listRet, err := r.returnValues(k.Return)
 		if err != nil {
 			bodyErr = asExec(err)
 		} else {
-			returns, returned = vals, true
+			returns, returned, listReturn = vals, true, listRet
 		}
 	}
 	if k.Teardown != nil {
@@ -1189,6 +1116,9 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 	}
 	if !returned {
 		return nil, nil
+	}
+	if listReturn {
+		return pyexpr.NewList(returns...), nil
 	}
 	switch len(returns) {
 	case 0:
@@ -1323,6 +1253,9 @@ func (r *Runner) assignOne(target string, value any) error {
 		case *pyexpr.Dict:
 			c.Set(key, value)
 		case *pyexpr.List:
+			if ks, isStr := key.(string); isStr && strings.Contains(ks, ":") {
+				return r.assignSlice(c, ks, value, m.Name())
+			}
 			idx, ok := key.(int64)
 			if !ok {
 				n, perr := fmt.Sscan(pyexpr.Str(key), &idx)
@@ -1347,12 +1280,16 @@ func (r *Runner) assignOne(target string, value any) error {
 	if err != nil {
 		return err
 	}
+	// ReturnValueResolver converts typed values before (extended) assignment.
 	if base, typ := splitTyped(name); typ != "" {
-		converted, cerr := convertTyped(value, typ)
+		converted, cerr := convertVariableTyped(m.Identifier, value, typ)
 		if cerr != nil {
 			return failf("Setting variable '%s' failed: %s", target, cerr.Error())
 		}
 		name, value = base, converted
+	}
+	if done, err := r.extendedAssign(target[:1], name, value); done || err != nil {
+		return err
 	}
 	switch m.Identifier {
 	case '@':
@@ -1522,15 +1459,15 @@ func (r *Runner) runFlow(st Step) error {
 	res := r.startResult(&Result{Type: st.Kind, Values: st.Args})
 	switch st.Kind {
 	case "RETURN":
-		vals, err := r.res.ReplaceList(st.Args)
-		if err != nil {
-			return r.finish(res, err)
-		}
 		if len(r.kwStack) == 0 {
 			return r.finish(res, &ExecError{Message: "RETURN can only be used inside a user keyword.", Syntax: true})
 		}
+		vals, listRet, err := r.returnValues(st.Args)
+		if err != nil {
+			return r.finish(res, err)
+		}
 		r.finish(res, nil)
-		return &ExecError{Kind: KindReturn, Returns: vals}
+		return &ExecError{Kind: KindReturn, Returns: vals, ListReturn: listRet}
 	case "BREAK":
 		if len(st.Args) > 0 {
 			return r.finish(res, &ExecError{Message: "BREAK does not accept arguments, got " + quoteList(st.Args) + ".", Syntax: true})
@@ -1689,4 +1626,180 @@ func formatTemplate(template string, args []string) (string, []string) {
 	}
 	b.WriteString(template[pos:])
 	return b.String(), nil
+}
+
+var validExtendedAttr = regexp.MustCompile(`^[_a-zA-Z]\w*$`)
+
+// extendedAssign is VariableAssigner._extended_assign: ${obj.attr} = value
+// sets an attribute (a key for dictionaries) on an existing object.
+func (r *Runner) extendedAssign(identifier, name string, value any) (bool, error) {
+	if !strings.Contains(name, ".") {
+		return false, nil
+	}
+	if _, exists := r.scopes.Get(name); exists {
+		return false, nil
+	}
+	i := strings.LastIndex(name, ".")
+	base, attr := strings.TrimSpace(name[:i]), strings.TrimSpace(name[i+1:])
+	obj, err := r.res.ReplaceScalar("${" + base + "}")
+	if err != nil {
+		return false, nil
+	}
+	switch obj.(type) {
+	case string, int64, float64, bool:
+		return false, nil
+	}
+	if !validExtendedAttr.MatchString(attr) {
+		return false, nil
+	}
+	full := identifier + "{" + name + "}"
+	if identifier == "@" {
+		items, lerr := listLike(value)
+		if lerr != nil {
+			return true, failf("Setting '%s' failed: Expected list-like value, got %s.", full, typeNameRF(value))
+		}
+		value = pyexpr.NewList(items...)
+	}
+	if identifier == "&" {
+		if _, isDict := value.(*pyexpr.Dict); !isDict {
+			return true, failf("Setting '%s' failed: Expected dictionary-like value, got %s.", full, typeNameRF(value))
+		}
+	}
+	switch o := obj.(type) {
+	case *pyexpr.Dict:
+		o.Set(attr, value)
+	case interface{ SetAttr(string, any) error }:
+		if err := o.SetAttr(attr, value); err != nil {
+			return true, failf("Setting '%s' failed: %s", full, errorText(err))
+		}
+	default:
+		return true, failf("Setting '%s' failed: AttributeError: '%s' object has no attribute '%s'", full, pyexpr.TypeName(obj), attr)
+	}
+	r.Log("INFO", fmt.Sprintf("%s = %s", full, pyexpr.Str(value)), false)
+	return true, nil
+}
+
+// returnValues is UserKeywordRunner._handle_return_value: values are resolved
+// as a list; a single value is returned as such unless a list variable was
+// used.
+func (r *Runner) returnValues(raw []string) ([]any, bool, error) {
+	listRet := false
+	for _, v := range raw {
+		listRet = listRet || isListVariable(v)
+	}
+	vals, err := r.res.ReplaceList(raw)
+	if err != nil {
+		return nil, false, failf("Replacing variables from keyword return value failed: %s", err.Error())
+	}
+	return vals, listRet, nil
+}
+
+// typeNameRF is robot.utils.type_name used in assignment errors.
+func typeNameRF(v any) string {
+	switch v.(type) {
+	case string:
+		return "string"
+	case int64:
+		return "integer"
+	case float64:
+		return "float"
+	case bool:
+		return "boolean"
+	case nil:
+		return "None"
+	}
+	return pyexpr.TypeName(v)
+}
+
+func errorText(err error) string {
+	if f, ok := err.(interface{ Text() string }); ok {
+		return f.Text()
+	}
+	return err.Error()
+}
+
+// convertVariableTyped applies a variable type: @{x: T} converts items and
+// &{x: K=V} (or &{x: V}) converts keys and values, like
+// TypeInfo.from_variable(handle_list_and_dict=True).
+func convertVariableTyped(identifier byte, value any, typ string) (any, error) {
+	switch identifier {
+	case '@':
+		items, err := listLike(value)
+		if err != nil {
+			return convertTyped(value, typ)
+		}
+		out := make([]any, len(items))
+		for i, it := range items {
+			c, err := convertTyped(it, typ)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = c
+		}
+		return pyexpr.NewList(out...), nil
+	case '&':
+		d, ok := value.(*pyexpr.Dict)
+		if !ok {
+			return convertTyped(value, typ)
+		}
+		keyType, valType, hasKey := strings.Cut(typ, "=")
+		if !hasKey {
+			keyType, valType = "", typ
+		}
+		out := pyexpr.NewDict()
+		for _, k := range d.Keys() {
+			v, _ := d.Get(k)
+			if keyType != "" {
+				ck, err := convertTyped(k, strings.TrimSpace(keyType))
+				if err != nil {
+					return nil, err
+				}
+				k = ck
+			}
+			cv, err := convertTyped(v, strings.TrimSpace(valType))
+			if err != nil {
+				return nil, err
+			}
+			out.Set(k, cv)
+		}
+		return out, nil
+	}
+	return convertTyped(value, typ)
+}
+
+// assignSlice implements ${list}[start:end] = values.
+func (r *Runner) assignSlice(l *pyexpr.List, index string, value any, name string) error {
+	parts := strings.Split(index, ":")
+	if len(parts) > 2 {
+		return failf("List '%s' used with invalid index '%s'.", name, index)
+	}
+	n := len(l.Items)
+	bound := func(s string, def int) (int, error) {
+		if strings.TrimSpace(s) == "" {
+			return def, nil
+		}
+		var v int
+		if _, err := fmt.Sscan(s, &v); err != nil {
+			return 0, err
+		}
+		if v < 0 {
+			v += n
+		}
+		return max(0, min(v, n)), nil
+	}
+	start, err1 := bound(parts[0], 0)
+	end, err2 := bound(parts[1], n)
+	if err1 != nil || err2 != nil {
+		return failf("List '%s' used with invalid index '%s'.", name, index)
+	}
+	if end < start {
+		end = start
+	}
+	items, err := listLike(value)
+	if err != nil {
+		return failf("Setting value to list '%s' failed: Expected list-like value, got %s.", name, pyexpr.TypeName(value))
+	}
+	out := append(append(append([]any{}, l.Items[:start]...), items...), l.Items[end:]...)
+	l.Items = out
+	return nil
 }

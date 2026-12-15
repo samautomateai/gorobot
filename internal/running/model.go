@@ -423,6 +423,11 @@ func parseFile(path, source, kind string) (*Suite, error) {
 			continue
 		}
 		kw := buildKeyword(def, path, suite.Resource.Name)
+		if _, err := UserSpec(kw.Args); err != nil && kw.Error == "" {
+			// KeywordBuilder.visit_Arguments reports and stores the error.
+			kw.Error = err.Error()
+			suite.Resource.Errors = append(suite.Resource.Errors, fmt.Sprintf("Error in file '%s' on line %d: Creating keyword '%s' failed: %s", path, def.Line, kw.Name, kw.Error))
+		}
 		if kw.emb == nil {
 			// KeywordBuilder._handle_duplicates: the first definition stays
 			// but fails when used; later ones are dropped.

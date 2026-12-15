@@ -24,8 +24,10 @@ type ExecError struct {
 	Continuable bool
 	Syntax      bool
 	Returns     []any
-	Errors      []*ExecError
-	HTML        bool
+	// ListReturn is set when a list variable was returned.
+	ListReturn bool
+	Errors     []*ExecError
+	HTML       bool
 	// Exit marks an error raised with ROBOT_EXIT_ON_FAILURE semantics.
 	Exit bool
 }
