@@ -1095,12 +1095,14 @@ func newBuiltIn() *Library {
 			old := levelName(r.threshold)
 			r.threshold = n
 			r.scopes.SetGlobal("LOG LEVEL", lvl)
+			r.Log("DEBUG", fmt.Sprintf("Log level changed from %s to %s.", old, lvl), false)
 			return old, nil
 		}),
 		kw("Reset Log Level", "", "Resets the log level to the value it was originally.", func(r *Runner, a *Bound) (any, error) {
 			old := levelName(r.threshold)
 			r.threshold = r.initialThreshold
 			r.scopes.SetGlobal("LOG LEVEL", levelName(r.threshold))
+			r.Log("DEBUG", fmt.Sprintf("Log level changed from %s to %s.", old, levelName(r.threshold)), false)
 			return old, nil
 		}),
 		kw("Set Test Metadata", "name, value, append=False, separator=' '", "Sets metadata for the current test.", func(r *Runner, a *Bound) (any, error) {

@@ -105,7 +105,10 @@ type Runner struct {
 	python            *pybridge.Provider
 	// extraListeners are listeners loaded from --listener (Python).
 	extraListeners []Listener
-	inListener     bool
+	// libListeners are library listeners, one list per running suite.
+	libListeners  [][]*pyListener
+	pyHandleNames map[string]string
+	inListener    bool
 }
 
 // NewRunner creates a runner.
@@ -227,7 +230,7 @@ func (r *Runner) reportError(text string) {
 		return
 	}
 	r.inListener = true
-	for _, l := range r.extraListeners {
+	for _, l := range r.activeListeners() {
 		l.Message(m)
 	}
 	r.inListener = false
@@ -277,6 +280,7 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure, parentSk
 	res := &SuiteResult{ID: s.ID, Name: s.Name, Source: s.Source, Doc: s.Doc, Metadata: s.Metadata, Parent: parent, RPA: s.RPA, Start: time.Now()}
 	prevSuite, prevModel, prevNS := r.suite, r.suiteModel, r.ns
 	r.suite, r.suiteModel = res, s
+	r.libListeners = append(r.libListeners, nil) // new_suite_scope
 	r.scopes.StartSuite()
 	r.ns = r.newNamespace(s)
 	r.setSuiteVariables(s, res)
@@ -351,7 +355,11 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure, parentSk
 		r.scopes.SetGlobal(name, v)
 	}
 	r.pythonScope(r.ns, "end_suite")
+	if parent == nil {
+		r.pythonScope(r.ns, "close_global") // close_global_library_listeners
+	}
 	r.scopes.EndSuite()
+	r.libListeners = r.libListeners[:len(r.libListeners)-1] // discard_suite_scope
 	r.suite, r.suiteModel, r.ns = prevSuite, prevModel, prevNS
 	return res
 }
@@ -543,13 +551,12 @@ func (r *Runner) runTest(t *Test, suite *SuiteResult, parentFailure, parentSkip 
 		res.setMetadata(r.res.ReplaceStringIgnoreErrors(m[0]), r.res.ReplaceStringIgnoreErrors(m[1]))
 	}
 	r.setTestVariables(res)
+	r.ns.runningTest = true
+	r.pythonScope(r.ns, "start_test")
 	for _, l := range r.listeners() {
 		l.StartTest(t, res)
 	}
-	r.ns.runningTest = true
-	r.pythonScope(r.ns, "start_test")
 	r.execTest(t, res, parentFailure, parentSkip)
-	r.pythonScope(r.ns, "end_test")
 	if res.Status == FAIL && (hasTag(res.Tags, "robot:skip-on-failure") || anyTag(res.Tags, r.opts.SkipOnFailure)) {
 		how := "'robot:skip-on-failure' tag"
 		if anyTag(res.Tags, r.opts.SkipOnFailure) {
@@ -565,6 +572,7 @@ func (r *Runner) runTest(t *Test, suite *SuiteResult, parentFailure, parentSkip 
 	for _, l := range r.listeners() {
 		l.EndTest(t, res)
 	}
+	r.pythonScope(r.ns, "end_test")
 	r.scopes.EndTest()
 	// ExecutionContext.end_test.
 	for i, name := range prevTestVariables {
@@ -957,13 +965,27 @@ func (r *Runner) listeners() []Listener {
 		out = append(out, r.opts.Listener)
 	}
 	if !r.inListener {
-		out = append(out, r.extraListeners...)
+		out = append(out, r.activeListeners()...)
+	}
+	return out
+}
+
+// activeListeners are --listener listeners followed by the listeners of
+// libraries in the current suite scope.
+func (r *Runner) activeListeners() []Listener {
+	if len(r.libListeners) == 0 || len(r.libListeners[len(r.libListeners)-1]) == 0 {
+		return r.extraListeners
+	}
+	out := append([]Listener{}, r.extraListeners...)
+	for _, l := range r.libListeners[len(r.libListeners)-1] {
+		out = append(out, l)
 	}
 	return out
 }
 
 func (r *Runner) keywordEvent(res *Result, start bool) {
-	if r.inListener || len(r.extraListeners) == 0 || start && res.startNotified {
+	active := r.activeListeners()
+	if r.inListener || len(active) == 0 || start && res.startNotified {
 		return
 	}
 	if start {
@@ -971,7 +993,7 @@ func (r *Runner) keywordEvent(res *Result, start bool) {
 	}
 	r.inListener = true
 	defer func() { r.inListener = false }()
-	for _, l := range r.extraListeners {
+	for _, l := range active {
 		if kl, ok := l.(KeywordListener); ok {
 			if start {
 				kl.StartKeyword(res)
@@ -983,12 +1005,13 @@ func (r *Runner) keywordEvent(res *Result, start bool) {
 }
 
 func (r *Runner) notifyLog(m Message) {
-	if r.inListener || len(r.extraListeners) == 0 {
+	active := r.activeListeners()
+	if r.inListener || len(active) == 0 {
 		return
 	}
 	r.inListener = true
 	defer func() { r.inListener = false }()
-	for _, l := range r.extraListeners {
+	for _, l := range active {
 		if pl, ok := l.(*pyListener); ok {
 			pl.LogMessage(m)
 		}

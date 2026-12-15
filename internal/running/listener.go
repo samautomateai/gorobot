@@ -25,6 +25,8 @@ type FileListener interface {
 type pyListener struct {
 	r *Runner
 	l *pybridge.Listener
+	// library is the handle of the library this is a library listener of.
+	library string
 }
 
 func v2time(t time.Time) string {

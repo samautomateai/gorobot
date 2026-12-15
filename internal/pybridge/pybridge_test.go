@@ -272,7 +272,7 @@ class Scoped:
 		}
 		return v
 	}
-	if err := p.Scope(handle, "start_suite"); err != nil {
+	if _, err := p.Scope(handle, "start_suite"); err != nil {
 		t.Fatal(err)
 	}
 	if v := call(handle); v != int64(2) {
@@ -379,5 +379,46 @@ class Dyn_:
 	}
 	if v, _, err := p.CallKeyword(dyn, "__dynamic__:kw", []any{"42"}, nil, true, nil); err != nil || v != int64(42) {
 		t.Fatalf("dyn: %v %v", v, err)
+	}
+}
+
+func TestLibraryListenerActions(t *testing.T) {
+	p := provider(t)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "LibListeners.py"), []byte(`
+class Listener:
+    ROBOT_LISTENER_API_VERSION = 2
+    def start_test(self, name, attrs):
+        pass
+
+class BadVersion:
+    ROBOT_LISTENER_API_VERSION = 5
+
+class LibListeners:
+    ROBOT_LIBRARY_SCOPE = "SUITE"
+    def __init__(self, kind="ok"):
+        self.ROBOT_LIBRARY_LISTENER = {"ok": ["LibListeners.Listener", Listener()], "bad": BadVersion(),
+                                       "missing": "NoSuchModule:arg"}[kind]
+`), 0o644)
+	for kind, want := range map[string]string{"ok": "register", "bad": "error", "missing": "error"} {
+		handle, _, err := p.Import(filepath.Join(dir, "LibListeners.py"), []any{kind}, nil, []string{dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		actions, err := p.Scope(handle, "start_suite")
+		if err != nil || len(actions) != 1 || actions[0].Kind != want {
+			t.Fatalf("%s: %+v %v", kind, actions, err)
+		}
+		if kind == "ok" {
+			if len(actions[0].Listeners) != 2 || !actions[0].Listeners[0].Events["start_test"] {
+				t.Fatalf("listeners %+v", actions[0].Listeners)
+			}
+			actions, _ = p.Scope(handle, "end_suite")
+			if len(actions) != 1 || actions[0].Kind != "unregister" || !actions[0].Close {
+				t.Fatalf("end_suite %+v", actions)
+			}
+		} else if actions[0].Error == "" {
+			t.Fatal("missing error text")
+		}
 	}
 }

@@ -352,9 +352,9 @@ func (r *Runner) importLibrary(ns *Namespace, name string, args []any, alias str
 			}
 		}
 		ns.pyHandles = append(ns.pyHandles, lib.handle)
-		_ = r.python.Scope(lib.handle, "start_suite")
+		r.libraryScopeEvent(lib.handle, "start_suite")
 		if ns.runningTest {
-			_ = r.python.Scope(lib.handle, "start_test")
+			r.libraryScopeEvent(lib.handle, "start_test")
 		}
 	}
 	if err != nil {

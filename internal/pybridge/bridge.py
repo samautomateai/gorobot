@@ -551,30 +551,125 @@ def _instance(handle):
 
 
 def _scope_event(handle, event):
-    """Suite and test scope managers of robot.running.libraryscopes."""
+    """Scope managers of robot.running.libraryscopes. Returns library listener
+    actions ("register", "unregister" and "error") for the engine."""
+    actions = []
     info = _STATE["scopes"].get(handle)
-    if info is None:
-        return
-    if info["scope"] == "GLOBAL":
-        _check_listeners(handle)
-        return
+    scope = info["scope"] if info is not None else "GLOBAL"
     libraries = _STATE["libraries"]
-    if event == "start_test" and info["scope"] == "TEST":
-        _check_listeners(handle)  # unregister_listeners
-    if event == "start_suite" or (event == "start_test" and info["scope"] == "TEST"):
+    if scope == "GLOBAL":
+        if event == "start_suite":
+            _register_listeners(handle, actions)
+        elif event == "end_suite":
+            _unregister_listeners(handle, actions)
+        elif event == "close_global":
+            _register_listeners(handle, actions)
+            _unregister_listeners(handle, actions, close=True)
+        return actions
+    if event == "start_suite":
         info["cache"].append(libraries[handle])
         libraries[handle] = None
-        _check_listeners(handle)  # register_listeners
-    elif (event == "end_suite" or (event == "end_test" and info["scope"] == "TEST")) and info["cache"]:
-        libraries[handle] = info["cache"].pop()
+        _register_listeners(handle, actions)
+    elif event == "end_suite":
+        _unregister_listeners(handle, actions, close=True)
+        if info["cache"]:
+            libraries[handle] = info["cache"].pop()
+    elif scope == "TEST" and event == "start_test":
+        _unregister_listeners(handle, actions)
+        info["cache"].append(libraries[handle])
+        libraries[handle] = None
+        _register_listeners(handle, actions)
+    elif scope == "TEST" and event == "end_test":
+        _unregister_listeners(handle, actions, close=True)
+        if info["cache"]:
+            libraries[handle] = info["cache"].pop()
+        _register_listeners(handle, actions)
+    return actions
 
 
-def _check_listeners(handle):
-    """TestLibrary.listeners: the first check reads the current instance."""
-    info = _STATE["scopes"].get(handle)
-    if info is not None and not info.get("listeners_known", True):
-        info["listeners_known"] = True
-        _instance(handle)
+def _library_listeners(handle):
+    """TestLibrary.listeners: whether the library has listeners is checked
+    from the first instance."""
+    state = _STATE["listeners"].setdefault(handle, {"has": None})
+    if state["has"] is None:
+        state["has"] = getattr(_instance(handle), "ROBOT_LIBRARY_LISTENER", None) is not None
+    if not state["has"]:
+        return []
+    listener = _instance(handle).ROBOT_LIBRARY_LISTENER
+    return list(listener) if _is_list_like(listener) else [listener]
+
+
+def _register_listeners(handle, actions):
+    try:
+        listeners = _library_listeners(handle)
+        descriptors = [_listener_descriptor(listener, library=True) for listener in listeners]
+    except Exception as err:
+        _STATE["listeners"][handle] = {"has": False}
+        actions.append(["error", f"Registering listeners failed: {_error(err)['message']}"])
+        return
+    if descriptors:
+        actions.append(["register", descriptors])
+
+
+def _unregister_listeners(handle, actions, close=False):
+    try:
+        has = bool(_library_listeners(handle))
+    except Exception:
+        has = False
+    if has:
+        actions.append(["unregister", close])
+
+
+_LISTENER_EVENTS = ("start_suite", "end_suite", "start_test", "end_test", "start_keyword", "end_keyword",
+                    "log_message", "message", "output_file", "log_file", "report_file", "xunit_file", "close")
+
+
+def _listener_descriptor(listener, library=False, args=(), paths=()):
+    """ListenerFacade: import string listeners and describe the events."""
+    if isinstance(listener, str):
+        name, largs = _split_args_from_name_or_path(listener)
+        listener, _ = _import(name, largs, [])
+    libraries = _STATE["libraries"]
+    handle = str(len(libraries) + 1)
+    libraries[handle] = listener
+    version = getattr(listener, "ROBOT_LISTENER_API_VERSION", 3)
+    try:
+        version = int(version)
+    except (TypeError, ValueError):
+        raise ValueError(f"Listener '{_listener_name(listener)}' uses unsupported API version '{version}'.")
+    if version not in (2, 3):
+        raise ValueError(f"Listener '{_listener_name(listener)}' uses unsupported API version '{version}'.")
+    events = []
+    for event in _LISTENER_EVENTS:
+        method = None
+        candidates = [event, "".join([event.split("_")[0]] + [t.capitalize() for t in event.split("_")[1:]])]
+        if library:
+            candidates += ["_" + c for c in candidates]
+        for candidate in candidates:
+            attr = getattr(listener, candidate, None)
+            if callable(attr):
+                method = candidate
+                break
+        if method:
+            events.append(event)
+            _STATE["listener_methods"][(handle, event)] = method
+    return {"handle": handle, "version": version, "events": events}
+
+
+def _split_args_from_name_or_path(name):
+    """robot.utils.split_args_from_name_or_path."""
+    if os.path.exists(name):
+        return name, []
+    sep = ";" if ";" in name else ":"
+    if sep == ":" and len(name) > 2 and name[1] == ":" and name[2] in "/\\":
+        head, *args = name[2:].split(sep)
+        return name[:2] + head, args
+    head, *args = name.split(sep)
+    return head, args
+
+
+def _listener_name(listener):
+    return getattr(listener, "__name__", None) or type(listener).__name__
 
 
 def _printable_name(string, code_style=False):
@@ -1230,7 +1325,7 @@ def _capture_stdout():
             _log(line, level)
 
 
-_STATE = {"libraries": {}, "scopes": {}}
+_STATE = {"libraries": {}, "scopes": {}, "listeners": {}, "listener_methods": {}}
 
 
 def _dispatch(request):
@@ -1252,8 +1347,7 @@ def _dispatch(request):
                 if scope != "GLOBAL":
                     libraries[handle] = None
         elif method == "scope":
-            _scope_event(request["handle"], request["event"])
-            response["result"] = None
+            response["result"] = encode(_scope_event(request["handle"], request["event"]))
         elif method == "copy":
             # TestLibrary.copy(name=alias): same code, own instance handling.
             source = request["handle"]
@@ -1261,8 +1355,7 @@ def _dispatch(request):
             libraries[handle] = _instance(source)
             info = _STATE["scopes"].get(source)
             if info is not None:
-                _STATE["scopes"][handle] = {"factory": info["factory"], "scope": info["scope"], "cache": [],
-                                            "listeners_known": False}
+                _STATE["scopes"][handle] = {"factory": info["factory"], "scope": info["scope"], "cache": []}
             response["result"] = handle
         elif method == "evaluate":
             for d in request.get("paths") or []:
@@ -1316,16 +1409,10 @@ def _dispatch(request):
             response["result"] = _variables(request["path"], (request.get("args") or []))
         elif method == "listener":
             target, _ = _import(request["name"], request.get("args") or [], request.get("paths") or [])
-            handle = str(len(libraries) + 1)
-            libraries[handle] = target
-            version = int(getattr(target, "ROBOT_LISTENER_API_VERSION", 3))
-            events = [e for e in ("start_suite", "end_suite", "start_test", "end_test", "start_keyword",
-                                  "end_keyword", "log_message", "message", "output_file", "log_file",
-                                  "report_file", "xunit_file", "close") if callable(getattr(target, e, None))]
-            response["result"] = encode({"handle": handle, "version": version, "events": events})
+            response["result"] = encode(_listener_descriptor(target))
         elif method == "event":
             target = libraries[request["handle"]]
-            func = getattr(target, request["event"])
+            func = getattr(target, _STATE["listener_methods"].get((request["handle"], request["event"]), request["event"]))
             payload = decode(request.get("payload"))
             if request["event"] in ("close",):
                 func()

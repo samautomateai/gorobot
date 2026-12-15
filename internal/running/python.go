@@ -69,6 +69,10 @@ func (r *Runner) pythonLibraryFor(libName, handle string, kws []pybridge.Keyword
 	lib := NewLibrary(libName, false, keywords)
 	lib.Errors = append(errs, lib.Errors...)
 	lib.handle, lib.pyKeywords = handle, kws
+	if r.pyHandleNames == nil {
+		r.pyHandleNames = map[string]string{}
+	}
+	r.pyHandleNames[handle] = libName
 	return lib
 }
 
@@ -78,7 +82,46 @@ func (r *Runner) pythonScope(ns *Namespace, event string) {
 		return
 	}
 	for _, h := range ns.pyHandles {
-		_ = r.python.Scope(h, event)
+		r.libraryScopeEvent(h, event)
+	}
+}
+
+// libraryScopeEvent sends a scope event to a Python library and applies the
+// resulting library listener changes (output.listeners.LibraryListeners).
+func (r *Runner) libraryScopeEvent(handle, event string) {
+	actions, err := r.python.Scope(handle, event)
+	if err != nil {
+		return
+	}
+	for _, a := range actions {
+		switch a.Kind {
+		case "register":
+			if len(r.libListeners) == 0 {
+				r.libListeners = append(r.libListeners, nil)
+			}
+			top := len(r.libListeners) - 1
+			for _, l := range a.Listeners {
+				r.libListeners[top] = append(r.libListeners[top], &pyListener{r: r, l: l, library: handle})
+			}
+		case "unregister":
+			if len(r.libListeners) == 0 {
+				continue
+			}
+			top := len(r.libListeners) - 1
+			var remaining []*pyListener
+			for _, l := range r.libListeners[top] {
+				if l.library != handle {
+					remaining = append(remaining, l)
+				} else if a.Close {
+					r.inListener = true
+					l.Close()
+					r.inListener = false
+				}
+			}
+			r.libListeners[top] = remaining
+		case "error":
+			r.reportError(fmt.Sprintf("Error in library '%s': %s", r.pyHandleNames[handle], a.Error))
+		}
 	}
 }
 

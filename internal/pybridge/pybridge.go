@@ -408,9 +408,47 @@ func (p *Provider) Import(name string, args []any, kwargs [][2]any, paths []stri
 
 // Scope sends a library scope event (start_suite, end_suite, start_test or
 // end_test) so suite and test scoped libraries get fresh instances.
-func (p *Provider) Scope(handle, event string) error {
-	_, err := p.simple(map[string]any{"method": "scope", "handle": handle, "event": event})
-	return err
+func (p *Provider) Scope(handle, event string) ([]ScopeAction, error) {
+	v, err := p.simple(map[string]any{"method": "scope", "handle": handle, "event": event})
+	if err != nil {
+		return nil, err
+	}
+	var actions []ScopeAction
+	list, _ := v.(*pyexpr.List)
+	if list == nil {
+		return nil, nil
+	}
+	for _, item := range list.Items {
+		parts, ok := item.(*pyexpr.List)
+		if !ok || len(parts.Items) != 2 {
+			continue
+		}
+		a := ScopeAction{Kind: pyexpr.Str(parts.Items[0])}
+		switch a.Kind {
+		case "register":
+			if descs, ok := parts.Items[1].(*pyexpr.List); ok {
+				for _, d := range descs.Items {
+					if dd, ok := d.(*pyexpr.Dict); ok {
+						a.Listeners = append(a.Listeners, listenerFromDict(dd))
+					}
+				}
+			}
+		case "unregister":
+			a.Close, _ = parts.Items[1].(bool)
+		case "error":
+			a.Error = pyexpr.Str(parts.Items[1])
+		}
+		actions = append(actions, a)
+	}
+	return actions, nil
+}
+
+// ScopeAction is a library listener change caused by a scope event.
+type ScopeAction struct {
+	Kind      string // register, unregister or error
+	Listeners []*Listener
+	Close     bool
+	Error     string
 }
 
 // Copy returns a new handle for an aliased import of the same library.
@@ -713,15 +751,21 @@ func (p *Provider) ImportListener(name string, args []any, paths []string) (*Lis
 	if err != nil {
 		return nil, err
 	}
-	d := v.(*pyexpr.Dict)
+	return listenerFromDict(v.(*pyexpr.Dict)), nil
+}
+
+func listenerFromDict(d *pyexpr.Dict) *Listener {
 	handle, _ := d.Get("handle")
 	version, _ := d.Get("version")
 	events, _ := d.Get("events")
-	l := &Listener{Handle: pyexpr.Str(handle), Version: int(version.(int64)), Events: map[string]bool{}}
-	for _, e := range events.(*pyexpr.List).Items {
-		l.Events[pyexpr.Str(e)] = true
+	n, _ := version.(int64)
+	l := &Listener{Handle: pyexpr.Str(handle), Version: int(n), Events: map[string]bool{}}
+	if list, ok := events.(*pyexpr.List); ok {
+		for _, e := range list.Items {
+			l.Events[pyexpr.Str(e)] = true
+		}
 	}
-	return l, nil
+	return l
 }
 
 // Event sends a listener event; callbacks let listeners run keywords.
