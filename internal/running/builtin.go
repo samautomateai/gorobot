@@ -1930,7 +1930,7 @@ func newBuiltIn() *Library {
 			}
 			return r.runKeywordIf(items)
 		}),
-		lazy("Run Keyword Unless", "Runs the given keyword with the given arguments if condition is false.", func(r *Runner, raw []string) (any, error) {
+		lazy("Run Keyword Unless", "*DEPRECATED since RF 5.0. Use native IF/ELSE or `Run Keyword If` instead.*\n\nRuns the given keyword with the given arguments if condition is false.", func(r *Runner, raw []string) (any, error) {
 			items, err := r.variantItems(raw, 1, 2, "Run Keyword Unless")
 			if err != nil {
 				return nil, err

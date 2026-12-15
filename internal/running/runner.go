@@ -1017,6 +1017,7 @@ func (r *Runner) runKeywordStep(st Step) error {
 	}
 	r.keywordEvent(res, true)
 	r.stack = append(r.stack, res)
+	r.warnIfDeprecated(res)
 	r.depth++
 	value, err := r.invoke(h, rawItems(st.Args), res)
 	r.depth--
@@ -1053,6 +1054,20 @@ func (r *Runner) describe(res *Result, h *handler) {
 	} else {
 		res.Name = h.user.Name
 	}
+}
+
+// warnIfDeprecated is StatusReporter._warn_if_deprecated.
+func (r *Runner) warnIfDeprecated(res *Result) {
+	doc := res.Doc
+	if !strings.HasPrefix(doc, "*DEPRECATED") || !strings.Contains(doc[1:], "*") {
+		return
+	}
+	parts := strings.SplitN(doc, "*", 3)
+	name := res.Name
+	if res.Owner != "" {
+		name = res.Owner + "." + name
+	}
+	r.Log("WARN", fmt.Sprintf("Keyword '%s' is deprecated. %s", name, strings.TrimSpace(parts[len(parts)-1])), false)
 }
 
 func firstLine(s string) string {
@@ -1596,6 +1611,7 @@ func (r *Runner) RunKeywordItems(name string, items []argItem) (any, error) {
 	r.describe(res, h)
 	r.keywordEvent(res, true)
 	r.stack = append(r.stack, res)
+	r.warnIfDeprecated(res)
 	r.depth++
 	v, err := r.invoke(h, items, res)
 	r.depth--

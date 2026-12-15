@@ -219,3 +219,33 @@ func TestReadXMLRoundTripAndCombine(t *testing.T) {
 		t.Fatalf("legacy parse: %v", err)
 	}
 }
+
+func TestWriteXUnit(t *testing.T) {
+	res, _, _ := execute(t, fixture("tree"))
+	var buf bytes.Buffer
+	if err := WriteXUnit(&buf, res); err != nil {
+		t.Fatal(err)
+	}
+	dec := xml.NewDecoder(&buf)
+	suites, cases := 0, 0
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			if err.Error() != "EOF" {
+				t.Fatalf("invalid xUnit XML: %v", err)
+			}
+			break
+		}
+		if se, ok := tok.(xml.StartElement); ok {
+			switch se.Name.Local {
+			case "testsuite":
+				suites++
+			case "testcase":
+				cases++
+			}
+		}
+	}
+	if suites == 0 || cases != len(res.AllTests()) {
+		t.Errorf("suites %d cases %d (tests %d)", suites, cases, len(res.AllTests()))
+	}
+}
