@@ -163,6 +163,15 @@ func TestEvaluateRepr(t *testing.T) {
 		"isinstance([], dict)":                         "False",
 		"type(1)":                                      `<class 'int'>`,
 		"type([]) == list":                             "True",
+		"bytes(bytearray(int(i) for i in [72, 255]))":  `b'H\xff'`,
+		"bytes(2)":                                     `b'\x00\x00'`,
+		"bytes('ä', 'latin-1')":                        `b'\xe4'`,
+		"bytes('ä', 'utf-8')":                          `b'\xc3\xa4'`,
+		"list(b'ab')":                                  "[97, 98]",
+		"sys.version_info[0] == 3":                     "True",
+		`b'hyv\xe4'`:                                   `b'hyv\xe4'`,
+		`b'a' + b"'"`:                                  `b"a'"`,
+		`b'\x00\t'`:                                    `b'\x00\t'`,
 		"type(1).__name__":                             "'int'",
 		"type(type(1)).__name__":                       "'type'",
 		"type(1)('5')":                                 "5",
@@ -621,5 +630,16 @@ func TestTypeObjectErrors(t *testing.T) {
 		if _, err := Evaluate(src, testEnv()); err == nil {
 			t.Errorf("%s: expected error", src)
 		}
+	}
+}
+
+func TestBytesErrors(t *testing.T) {
+	for _, src := range []string{"bytes(-1)", "bytes('x')", "bytes([256])", "bytes(['a'])", "bytes(1.5)", "bytes('ä', 'ascii')", "bytes('€', 'latin-1')"} {
+		if _, err := Evaluate(src, testEnv()); err == nil {
+			t.Errorf("%s: expected error", src)
+		}
+	}
+	if v, err := Evaluate("bytes() + bytes(b'x')", testEnv()); err != nil || Repr(v) != "b'x'" {
+		t.Errorf("concat: %v %v", v, err)
 	}
 }

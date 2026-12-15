@@ -6,6 +6,7 @@ package pyexpr
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -115,6 +116,8 @@ func TypeName(v any) string {
 		return "float"
 	case string:
 		return "str"
+	case []byte:
+		return "bytes"
 	case *List:
 		if x.Tuple {
 			return "tuple"
@@ -211,7 +214,7 @@ func Repr(v any) string {
 	case string:
 		return reprString(x)
 	case []byte:
-		return "b" + reprString(string(x))
+		return reprBytes(x)
 	case *List:
 		parts := make([]string, len(x.Items))
 		for i, it := range x.Items {
@@ -329,6 +332,15 @@ func Equal(a, b any) bool {
 			}
 		}
 		return true
+	case []byte:
+		y, ok := b.([]byte)
+		return ok && string(x) == string(y)
+	}
+	// Python == never raises for unrelated types; Go panics when comparing
+	// uncomparable dynamic types, so check comparability first.
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta == nil || tb == nil || ta != tb || !ta.Comparable() {
+		return false
 	}
 	return a == b
 }
@@ -414,4 +426,37 @@ func (e *Error) Error() string {
 
 func errorf(kind, format string, args ...any) error {
 	return &Error{Type: kind, Message: fmt.Sprintf(format, args...)}
+}
+
+// reprBytes mirrors Python's bytes repr: printable ASCII as is, common
+// escapes, other bytes as \xNN.
+func reprBytes(b []byte) string {
+	quote := byte('\'')
+	if strings.IndexByte(string(b), '\'') >= 0 && strings.IndexByte(string(b), '"') < 0 {
+		quote = '"'
+	}
+	var sb strings.Builder
+	sb.WriteString("b")
+	sb.WriteByte(quote)
+	for _, c := range b {
+		switch {
+		case c == '\\':
+			sb.WriteString(`\\`)
+		case c == quote:
+			sb.WriteByte('\\')
+			sb.WriteByte(c)
+		case c == '\t':
+			sb.WriteString(`\t`)
+		case c == '\n':
+			sb.WriteString(`\n`)
+		case c == '\r':
+			sb.WriteString(`\r`)
+		case c >= 32 && c < 127:
+			sb.WriteByte(c)
+		default:
+			fmt.Fprintf(&sb, `\x%02x`, c)
+		}
+	}
+	sb.WriteByte(quote)
+	return sb.String()
 }

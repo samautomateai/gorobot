@@ -731,7 +731,15 @@ func (p *parser) atom() (node, error) {
 		}
 		if len(parts) == 1 {
 			if lit, ok := parts[0].(*litNode); ok && kind == "b" {
-				return &litNode{v: []byte(lit.v.(string))}, nil
+				// Escapes like \xe4 denote single bytes, not UTF-8.
+				var raw []byte
+				for _, r := range lit.v.(string) {
+					raw = append(raw, byte(r))
+				}
+				if raw == nil {
+					raw = []byte{}
+				}
+				return &litNode{v: raw}, nil
 			}
 			return parts[0], nil
 		}

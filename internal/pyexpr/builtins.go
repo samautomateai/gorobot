@@ -65,6 +65,10 @@ func init() {
 			return len(args) > 0 && Truthy(args[0]), nil
 		}),
 		"list":  Callable(func(args []any, _ map[string]any) (any, error) { return seqFrom(args, false) }),
+		"bytes": Callable(func(args []any, _ map[string]any) (any, error) { return bytesFrom(args) }),
+		"bytearray": Callable(func(args []any, _ map[string]any) (any, error) {
+			return bytesFrom(args)
+		}),
 		"tuple": Callable(func(args []any, _ map[string]any) (any, error) { return seqFrom(args, true) }),
 		"set": Callable(func(args []any, _ map[string]any) (any, error) {
 			l, err := seqFrom(args, false)
@@ -307,7 +311,7 @@ func init() {
 			return FormatSpec(args[0], spec)
 		}),
 	}
-	for _, name := range []string{"int", "float", "str", "bool", "list", "tuple", "dict", "set"} {
+	for _, name := range []string{"int", "float", "str", "bool", "list", "tuple", "dict", "set", "bytes"} {
 		t := &Type{Name: name, ctor: builtins[name].(Callable)}
 		builtinTypes[name] = t
 		builtins[name] = t
@@ -1433,4 +1437,58 @@ func CompileRegexp(pattern string, flags int64) (*regexp.Regexp, error) {
 		return nil, errorf("re.error", "%v", err)
 	}
 	return re, nil
+}
+
+// bytesFrom implements bytes() and bytearray() (both produce bytes values).
+func bytesFrom(args []any) (any, error) {
+	if len(args) == 0 {
+		return []byte{}, nil
+	}
+	switch x := args[0].(type) {
+	case []byte:
+		return append([]byte{}, x...), nil
+	case int64:
+		if x < 0 {
+			return nil, errorf("ValueError", "negative count")
+		}
+		return make([]byte, x), nil
+	case string:
+		if len(args) < 2 {
+			return nil, errorf("TypeError", "string argument without an encoding")
+		}
+		switch strings.ToLower(strings.ReplaceAll(Str(args[1]), "-", "")) {
+		case "latin1", "iso88591":
+			out := make([]byte, 0, len(x))
+			for _, r := range x {
+				if r > 255 {
+					return nil, errorf("UnicodeEncodeError", "'latin-1' codec can't encode character")
+				}
+				out = append(out, byte(r))
+			}
+			return out, nil
+		case "ascii":
+			for _, r := range x {
+				if r > 127 {
+					return nil, errorf("UnicodeEncodeError", "'ascii' codec can't encode character")
+				}
+			}
+		}
+		return []byte(x), nil
+	}
+	items, err := Iterate(args[0])
+	if err != nil {
+		return nil, errorf("TypeError", "cannot convert '%s' object to bytes", TypeName(args[0]))
+	}
+	out := make([]byte, 0, len(items))
+	for _, it := range items {
+		n, ok := asInt(it)
+		if !ok {
+			return nil, errorf("TypeError", "'%s' object cannot be interpreted as an integer", TypeName(it))
+		}
+		if n < 0 || n > 255 {
+			return nil, errorf("ValueError", "bytes must be in range(0, 256)")
+		}
+		out = append(out, byte(n))
+	}
+	return out, nil
 }

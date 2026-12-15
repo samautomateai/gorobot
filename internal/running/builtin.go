@@ -265,55 +265,99 @@ func stripArg(a *Bound, name string) any {
 	return IsTruthy(v)
 }
 
-// ToInteger mirrors BuiltIn._convert_to_integer.
+// ToInteger mirrors BuiltIn._convert_to_integer: strings are normalized
+// (case, whitespace and underscores ignored) and may carry a 0b/0o/0x prefix.
 func ToInteger(v any, base any) (int64, error) {
-	b := int64(10)
-	hasBase := false
+	b := int64(0)
 	if base != nil {
-		bv, err := pyexpr.ToInt(pyexpr.Str(base), 10)
-		if err != nil {
-			return 0, failf("ValueError: '%s' cannot be converted to an integer: invalid literal for int() with base 10: '%s'", pyexpr.Str(base), pyexpr.Str(base))
+		if str, ok := base.(string); ok && strings.TrimSpace(str) == "" {
+			base = nil
 		}
-		b, hasBase = bv.(int64), true
 	}
-	switch x := v.(type) {
-	case int64:
-		return x, nil
-	case bool:
-		if x {
-			return 1, nil
+	if base != nil {
+		bv, err := convertTyped(base, "int")
+		if err != nil {
+			return 0, failf("ValueError: Argument 'base' got value '%s' that cannot be converted to integer or None.", pyexpr.Str(base))
 		}
-		return 0, nil
-	case float64:
-		if !hasBase {
+		b = bv.(int64)
+	}
+	orig := pyexpr.Str(v)
+	item, isStr := v.(string)
+	if isStr {
+		item = normalizeNumber(item)
+		if b == 0 {
+			item, b = numberBase(item)
+		}
+	}
+	fail := func(reason string) error {
+		return failf("ValueError: '%s' cannot be converted to an integer: %s", orig, reason)
+	}
+	if b == 0 {
+		switch x := v.(type) {
+		case int64:
+			return x, nil
+		case bool:
+			if x {
+				return 1, nil
+			}
+			return 0, nil
+		case float64:
+			if math.IsInf(x, 0) {
+				return 0, fail("cannot convert float infinity to integer")
+			}
+			if math.IsNaN(x) {
+				return 0, fail("cannot convert float NaN to integer")
+			}
 			return int64(x), nil
 		}
-	}
-	s := strings.TrimSpace(pyexpr.Str(v))
-	sign := ""
-	if strings.HasPrefix(s, "-") || strings.HasPrefix(s, "+") {
-		sign, s = s[:1], s[1:]
-	}
-	low := strings.ToLower(s)
-	if !hasBase {
-		for prefix, pb := range map[string]int64{"0x": 16, "0o": 8, "0b": 2} {
-			if strings.HasPrefix(low, prefix) {
-				b, s = pb, s[2:]
-				break
-			}
+		if !isStr {
+			return 0, fail(fmt.Sprintf("int() argument must be a string, a bytes-like object or a real number, not '%s'", pyexpr.TypeName(v)))
 		}
+		n, err := strconv.ParseInt(strings.TrimPrefix(item, "+"), 10, 64)
+		if err != nil {
+			return 0, fail(fmt.Sprintf("invalid literal for int() with base 10: %s", pyexpr.Repr(item)))
+		}
+		return n, nil
 	}
-	if sign == "+" {
-		sign = ""
+	if !isStr {
+		return 0, fail(fmt.Sprintf("%s objects do not support base.", typeNameRF(v)))
 	}
-	n, err := strconv.ParseInt(sign+strings.ReplaceAll(s, " ", ""), int(b), 64)
-	if err != nil {
-		return 0, failf("ValueError: '%s' cannot be converted to an integer: invalid literal for int() with base %d: '%s'", pyexpr.Str(v), b, sign+s)
+	digits := strings.TrimPrefix(item, "+")
+	neg := strings.HasPrefix(digits, "-")
+	digits = strings.TrimPrefix(digits, "-")
+	// int(text, base) accepts a prefix matching the base.
+	if prefix := map[int64]string{2: "0b", 8: "0o", 16: "0x"}[b]; prefix != "" {
+		digits = strings.TrimPrefix(digits, prefix)
+	}
+	n, err := strconv.ParseInt(digits, int(b), 64)
+	if err != nil || digits == "" {
+		return 0, fail(fmt.Sprintf("invalid literal for int() with base %d: %s", b, pyexpr.Repr(item)))
+	}
+	if neg {
+		n = -n
 	}
 	return n, nil
 }
 
-// ToNumber mirrors BuiltIn._convert_to_number.
+// normalizeNumber is robot.utils.normalize(item, ignore="_").
+func normalizeNumber(s string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.Join(strings.Fields(s), ""), "_", ""))
+}
+
+// numberBase is BuiltIn._get_base.
+func numberBase(value string) (string, int64) {
+	sign := ""
+	if strings.HasPrefix(value, "-") || strings.HasPrefix(value, "+") {
+		sign, value = value[:1], value[1:]
+	}
+	for prefix, b := range map[string]int64{"0b": 2, "0o": 8, "0x": 16} {
+		if strings.HasPrefix(value, prefix) {
+			return sign + value[2:], b
+		}
+	}
+	return sign + value, 0
+}
+
 func ToNumber(v any, precision any) (float64, error) {
 	var f float64
 	switch x := v.(type) {
@@ -325,12 +369,21 @@ func ToNumber(v any, precision any) (float64, error) {
 		if x {
 			f = 1
 		}
-	default:
-		fv, err := pyexpr.ToFloat(strings.TrimSpace(pyexpr.Str(v)))
-		if err != nil {
-			return 0, failf("ValueError: '%s' cannot be converted to a floating point number: could not convert string to float: '%s'", pyexpr.Str(v), pyexpr.Str(v))
+	case string:
+		// _convert_to_number: normalize, try float, then integer with base.
+		item := normalizeNumber(x)
+		fv, err := pyexpr.ToFloat(item)
+		if err == nil {
+			f = fv.(float64)
+			break
 		}
-		f = fv.(float64)
+		n, ierr := ToInteger(item, nil)
+		if ierr != nil {
+			return 0, failf("ValueError: '%s' cannot be converted to a floating point number: could not convert string to float: %s", item, pyexpr.Repr(item))
+		}
+		f = float64(n)
+	default:
+		return 0, failf("ValueError: '%s' cannot be converted to a floating point number: float() argument must be a string or a real number, not '%s'", pyexpr.Str(v), pyexpr.TypeName(v))
 	}
 	if precision != nil {
 		p, err := ToInteger(precision, nil)
@@ -1231,9 +1284,15 @@ func newBuiltIn() *Library {
 			return expr, nil
 		}),
 		kw("Convert To Integer", "item, base=None", "Converts the given item to an integer number.", func(r *Runner, a *Bound) (any, error) {
+			if err := optionalInts(a, "base"); err != nil {
+				return nil, err
+			}
 			return ToInteger(a.Get("item"), a.Get("base"))
 		}),
 		kw("Convert To Number", "item, precision=None", "Converts the given item to a floating point number.", func(r *Runner, a *Bound) (any, error) {
+			if err := optionalInts(a, "precision"); err != nil {
+				return nil, err
+			}
 			return ToNumber(a.Get("item"), a.Get("precision"))
 		}),
 		kw("Convert To String", "item", "Converts the given item to a Unicode string.", func(r *Runner, a *Bound) (any, error) {
@@ -1243,30 +1302,33 @@ func newBuiltIn() *Library {
 			return toBoolean(a.Get("item")), nil
 		}),
 		kw("Convert To Hex", "item, base=None, prefix=None, length=None, lowercase=False", "Converts the given item to a hexadecimal string.", func(r *Runner, a *Bound) (any, error) {
+			if err := optionalInts(a, "base", "length"); err != nil {
+				return nil, err
+			}
 			return convertBase(a, 16)
 		}),
 		kw("Convert To Octal", "item, base=None, prefix=None, length=None", "Converts the given item to an octal string.", func(r *Runner, a *Bound) (any, error) {
+			if err := optionalInts(a, "base", "length"); err != nil {
+				return nil, err
+			}
 			return convertBase(a, 8)
 		}),
 		kw("Convert To Binary", "item, base=None, prefix=None, length=None", "Converts the given item to a binary string.", func(r *Runner, a *Bound) (any, error) {
+			if err := optionalInts(a, "base", "length"); err != nil {
+				return nil, err
+			}
 			return convertBase(a, 2)
 		}),
 		kw("Convert To Bytes", "input, input_type=text", "Converts the given input to bytes according to the input_type.", func(r *Runner, a *Bound) (any, error) {
-			switch strings.ToLower(a.Str("input_type")) {
-			case "text", "":
-				return []byte(a.Str("input")), nil
-			case "int":
-				var out []byte
-				for _, f := range strings.Fields(a.Str("input")) {
-					n, err := strconv.Atoi(f)
-					if err != nil || n < 0 || n > 255 {
-						return nil, failf("Creating bytes failed: Invalid integer '%s'.", f)
-					}
-					out = append(out, byte(n))
-				}
-				return out, nil
+			inputType, err := convertTyped(a.Str("input_type"), "Literal['text', 'int', 'hex', 'bin']")
+			if err != nil {
+				return nil, failf("ValueError: Argument 'input_type' got value '%s' that cannot be converted to 'text', 'int', 'hex' or 'bin'.", a.Str("input_type"))
 			}
-			return nil, failf("Invalid input type '%s'.", a.Str("input_type"))
+			out, err := convertToBytes(a.Get("input"), inputType.(string))
+			if err != nil {
+				return nil, failf("Creating bytes failed: %s", errorText(err))
+			}
+			return out, nil
 		}),
 		kw("Get Time", "format=timestamp, time_=NOW", "Returns the given time in the requested format.", func(r *Runner, a *Bound) (any, error) {
 			return getTime(a.Str("format"), a.Str("time_"))
@@ -2096,5 +2158,139 @@ func (r *Runner) setTestMetadata(a *Bound) error {
 		}
 	}
 	r.test.setMetadata(name, value)
+	return nil
+}
+
+// convertToBytes ports BuiltIn.convert_to_bytes.
+func convertToBytes(input any, inputType string) ([]byte, error) {
+	test := func(n int64, original any, kind string) (byte, error) {
+		if n < 0 || n > 255 {
+			return 0, failf("%s '%s' cannot be represented as a byte.", kind, pyexpr.Str(original))
+		}
+		return byte(n), nil
+	}
+	var out []byte
+	switch strings.ToLower(inputType) {
+	case "text":
+		switch x := input.(type) {
+		case []byte:
+			return append([]byte{}, x...), nil
+		case string:
+			for _, c := range x {
+				b, err := test(int64(c), string(c), "Character")
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, b)
+			}
+		default:
+			items, err := listLike(input)
+			if err != nil {
+				return nil, failf("'%s' object is not iterable", pyexpr.TypeName(input))
+			}
+			for _, it := range items {
+				n, ok := it.(int64)
+				if !ok {
+					str := []rune(pyexpr.Str(it))
+					if len(str) != 1 {
+						return nil, failf("ord() expected a character, but string of length %d found", len(str))
+					}
+					n = int64(str[0])
+				}
+				b, err := test(n, it, "Character")
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, b)
+			}
+		}
+	case "int":
+		var items []any
+		switch x := input.(type) {
+		case string:
+			for _, f := range strings.Fields(x) {
+				items = append(items, f)
+			}
+		case int64:
+			items = []any{x}
+		default:
+			l, err := listLike(input)
+			if err != nil {
+				return nil, err
+			}
+			items = l
+		}
+		for _, it := range items {
+			n, err := ToInteger(it, nil)
+			if err != nil {
+				return nil, err
+			}
+			b, err := test(n, it, "Integer")
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, b)
+		}
+	case "hex", "bin":
+		length, base, kind := 2, int64(16), "Hex value"
+		if strings.ToLower(inputType) == "bin" {
+			length, base, kind = 8, 2, "Binary value"
+		}
+		var tokens []any
+		if str, ok := input.(string); ok {
+			str = strings.Join(strings.Fields(str), "")
+			if len(str)%length != 0 {
+				return nil, failf("Expected input to be multiple of %d.", length)
+			}
+			for i := 0; i < len(str); i += length {
+				tokens = append(tokens, str[i:i+length])
+			}
+		} else {
+			l, err := listLike(input)
+			if err != nil {
+				return nil, err
+			}
+			tokens = l
+		}
+		for _, t := range tokens {
+			n, err := ToInteger(t, base)
+			if err != nil {
+				return nil, err
+			}
+			b, err := test(n, t, kind)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, b)
+		}
+	default:
+		return nil, failf("Invalid input type '%s'.", inputType)
+	}
+	if out == nil {
+		out = []byte{}
+	}
+	return out, nil
+}
+
+// optionalInts converts arguments typed "int | None" in Robot Framework:
+// None, "" and "NONE" become None, other values must be integers.
+func optionalInts(a *Bound, names ...string) error {
+	for _, n := range names {
+		v, ok := a.Values[n]
+		if !ok || v == nil {
+			continue
+		}
+		if str, isStr := v.(string); isStr {
+			if strings.TrimSpace(str) == "" || strings.EqualFold(str, "NONE") {
+				a.Values[n] = nil
+				continue
+			}
+		}
+		i, err := convertTyped(v, "int")
+		if err != nil {
+			return failf("ValueError: Argument '%s' got value '%s' that cannot be converted to integer or None.", n, pyexpr.Str(v))
+		}
+		a.Values[n] = i
+	}
 	return nil
 }

@@ -571,7 +571,7 @@ func TestBuiltinKeywordsBroad(t *testing.T) {
 		"Conversions":                                {PASS, ""},
 		"Bad Bytes Type":                             {FAIL, "Invalid input type 'nope'."},
 		"Bad Bytes Int":                              {FAIL, "Creating bytes failed"},
-		"Bad Base":                                   {FAIL, "cannot be converted to an integer"},
+		"Bad Base":                                   {FAIL, "ValueError: Argument 'base' got value 'x' that cannot be converted to integer or None."},
 		"Dictionaries":                               {PASS, ""},
 		"Odd Dictionary":                             {FAIL, "Expected even number of keys and values, got 3."},
 		"Variables Keywords":                         {PASS, ""},

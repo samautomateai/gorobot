@@ -381,6 +381,11 @@ func boolInt(b bool) int64 {
 
 // BinaryOp applies a Python binary operator.
 func BinaryOp(op string, l, r any) (any, error) {
+	if lb, ok := l.([]byte); ok {
+		if rb, ok2 := r.([]byte); ok2 && op == "+" {
+			return append(append([]byte{}, lb...), rb...), nil
+		}
+	}
 	li, lInt := asInt(l)
 	ri, rInt := asInt(r)
 	if lInt && rInt {
@@ -598,6 +603,12 @@ func Iterate(v any) ([]any, error) {
 		var out []any
 		for _, r := range x {
 			out = append(out, string(r))
+		}
+		return out, nil
+	case []byte:
+		out := make([]any, len(x))
+		for i, c := range x {
+			out[i] = int64(c)
 		}
 		return out, nil
 	}

@@ -431,27 +431,74 @@ func (r *Resolver) ReplaceScalar(s string) (any, error) {
 	if ok && m.Start == 0 && m.End == len(s) {
 		return r.Resolve(m)
 	}
-	return r.ReplaceString(s)
+	return r.replaceParts(s)
 }
 
-// ReplaceString replaces all variables in s with their string forms.
-func (r *Resolver) ReplaceString(s string) (string, error) {
-	var b strings.Builder
+// replaceParts is VariableReplacer._replace for strings that are not a single
+// variable: when every part is bytes the result is bytes, otherwise parts are
+// joined with safe_str.
+func (r *Resolver) replaceParts(s string) (any, error) {
+	var parts []any
 	pos := 0
 	for {
 		m, ok := Search(s, pos)
 		if !ok {
-			b.WriteString(Unescape(s[pos:]))
-			return b.String(), nil
+			if pos < len(s) {
+				parts = append(parts, Unescape(s[pos:]))
+			}
+			break
 		}
-		b.WriteString(Unescape(s[pos:m.Start]))
+		if m.Start > pos {
+			parts = append(parts, Unescape(s[pos:m.Start]))
+		}
 		v, err := r.Resolve(m)
 		if err != nil {
 			return "", err
 		}
-		b.WriteString(pyexpr.Str(v))
+		parts = append(parts, v)
 		pos = m.End
 	}
+	allBytes := len(parts) > 0
+	for _, p := range parts {
+		if _, ok := p.([]byte); !ok {
+			allBytes = false
+		}
+	}
+	if allBytes {
+		var out []byte
+		for _, p := range parts {
+			out = append(out, p.([]byte)...)
+		}
+		return out, nil
+	}
+	var b strings.Builder
+	for _, p := range parts {
+		b.WriteString(SafeStr(p))
+	}
+	return b.String(), nil
+}
+
+// ReplaceString replaces all variables in s; the result is always a string
+// (replace_string followed by safe_str).
+func (r *Resolver) ReplaceString(s string) (string, error) {
+	v, err := r.ReplaceScalar(s)
+	if err != nil {
+		return "", err
+	}
+	return SafeStr(v), nil
+}
+
+// SafeStr is robot.utils.safe_str: bytes map each byte to the code point
+// with the same ordinal (latin-1); other values use str().
+func SafeStr(v any) string {
+	if b, ok := v.([]byte); ok {
+		runes := make([]rune, len(b))
+		for i, c := range b {
+			runes[i] = rune(c)
+		}
+		return string(runes)
+	}
+	return pyexpr.Str(v)
 }
 
 // ReplaceList expands an argument list: @{list} items are spread and

@@ -1770,8 +1770,9 @@ func convertVariableTyped(identifier byte, value any, typ string) (any, error) {
 // assignSlice implements ${list}[start:end] = values.
 func (r *Runner) assignSlice(l *pyexpr.List, index string, value any, name string) error {
 	parts := strings.Split(index, ":")
+	prefix := fmt.Sprintf("Setting value to list variable '%s' at index [%s] failed: TypeError: ", name, index)
 	if len(parts) > 2 {
-		return failf("List '%s' used with invalid index '%s'.", name, index)
+		return failf("%slist indices must be integers or slices, not str", prefix)
 	}
 	n := len(l.Items)
 	bound := func(s string, def int) (int, error) {
@@ -1790,14 +1791,14 @@ func (r *Runner) assignSlice(l *pyexpr.List, index string, value any, name strin
 	start, err1 := bound(parts[0], 0)
 	end, err2 := bound(parts[1], n)
 	if err1 != nil || err2 != nil {
-		return failf("List '%s' used with invalid index '%s'.", name, index)
+		return failf("%slist indices must be integers or slices, not str", prefix)
 	}
 	if end < start {
 		end = start
 	}
 	items, err := listLike(value)
 	if err != nil {
-		return failf("Setting value to list '%s' failed: Expected list-like value, got %s.", name, pyexpr.TypeName(value))
+		return failf("%smust assign iterable to extended slice", prefix)
 	}
 	out := append(append(append([]any{}, l.Items[:start]...), items...), l.Items[end:]...)
 	l.Items = out

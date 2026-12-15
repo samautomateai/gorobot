@@ -184,8 +184,9 @@ func init() {
 			}},
 		}},
 		"sys": {Name: "sys", Attrs: map[string]any{
-			"platform": sysPlatform(),
-			"maxsize":  int64(math.MaxInt64),
+			"platform":     sysPlatform(),
+			"maxsize":      int64(math.MaxInt64),
+			"version_info": &List{Items: []any{int64(3), int64(12), int64(0), "final", int64(0)}, Tuple: true},
 		}},
 		"string": {Name: "string", Attrs: map[string]any{
 			"ascii_lowercase": "abcdefghijklmnopqrstuvwxyz", "ascii_uppercase": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
