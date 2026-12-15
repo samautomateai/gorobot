@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,9 @@ import (
 
 //go:embed bridge.py
 var bridgeSource string
+
+//go:embed typeconv.py
+var typeconvSource string
 
 // Ref is an opaque Python object that stays in the provider process.
 type Ref struct {
@@ -269,16 +273,18 @@ func Start(python string) (*Provider, error) {
 	if python == "" {
 		return nil, fmt.Errorf("no Python interpreter found (set GOROBOT_PYTHON)")
 	}
-	f, err := os.CreateTemp("", "gorobot-bridge-*.py")
+	dir, err := os.MkdirTemp("", "gorobot-bridge-*")
 	if err != nil {
 		return nil, err
 	}
-	if _, err := f.WriteString(bridgeSource); err != nil {
-		f.Close()
-		return nil, err
+	script := filepath.Join(dir, "bridge.py")
+	for name, src := range map[string]string{"bridge.py": bridgeSource, "gorobot_typeconv.py": typeconvSource} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+			os.RemoveAll(dir)
+			return nil, err
+		}
 	}
-	f.Close()
-	cmd := exec.Command(python, "-u", f.Name())
+	cmd := exec.Command(python, "-u", script)
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -289,10 +295,10 @@ func Start(python string) (*Provider, error) {
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		os.Remove(f.Name())
+		os.RemoveAll(dir)
 		return nil, err
 	}
-	return &Provider{cmd: cmd, stdin: stdin, out: bufio.NewReaderSize(stdout, 1<<20), script: f.Name()}, nil
+	return &Provider{cmd: cmd, stdin: stdin, out: bufio.NewReaderSize(stdout, 1<<20), script: dir}, nil
 }
 
 type response struct {
@@ -447,7 +453,7 @@ func (p *Provider) Close() error {
 	_, _ = p.request(map[string]any{"method": "close"}, nil)
 	p.stdin.Close()
 	err := p.cmd.Wait()
-	os.Remove(p.script)
+	os.RemoveAll(p.script)
 	return err
 }
 

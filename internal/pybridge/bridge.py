@@ -20,6 +20,8 @@ import sys
 import traceback
 import types
 
+import gorobot_typeconv
+
 PROTOCOL_OUT = sys.stdout
 sys.stdout = io.StringIO()
 
@@ -157,11 +159,13 @@ def _install_shim():
             func = name
             func.robot_name = None
             func.robot_tags = ()
+            func.robot_types = ()
             return func
 
         def decorator(func):
             func.robot_name = name
             func.robot_tags = tags
+            func.robot_types = types
             return func
         return decorator
 
@@ -174,6 +178,8 @@ def _install_shim():
             c.ROBOT_AUTO_KEYWORDS = auto_keywords
             if scope:
                 c.ROBOT_LIBRARY_SCOPE = scope
+            if converters is not None:
+                c.ROBOT_LIBRARY_CONVERTERS = converters
             return c
         return decorator(cls) if cls is not None else decorator
 
@@ -562,6 +568,11 @@ def _static_tags(attr):
 def _static_entry(name, kw_name, attr):
     tags, error = _static_tags(attr)
     entry = {"name": kw_name, "method": name, "spec": _spec(attr), "doc": inspect.getdoc(attr) or "", "tags": tags}
+    if not error:
+        try:
+            _keyword_spec(attr)
+        except gorobot_typeconv.DataError as err:
+            error = str(err)
     if error:
         entry["error"] = error
     return entry
@@ -665,82 +676,52 @@ def _dynamic_spec(args):
 _NOT_SET = object()
 
 
-_CONVERTERS = {
-    "int": lambda v: int(v.replace("_", ""), 0) if v.strip().lower().startswith(("0x", "0o", "0b")) else int(v.replace("_", "")),
-    "float": float,
-    "bool": lambda v: {"true": True, "yes": True, "on": True, "1": True, "false": False, "no": False, "off": False,
-                       "0": False, "": False, "none": False}[v.strip().lower()],
-    "str": str,
-    "list": lambda v: list(__import__("ast").literal_eval(v)),
-    "tuple": lambda v: tuple(__import__("ast").literal_eval(v)),
-    "dict": lambda v: dict(__import__("ast").literal_eval(v)),
-    "bytes": lambda v: v.encode("latin-1"),
-}
-_NAMES = {"int": "integer", "float": "float", "bool": "boolean", "str": "string", "list": "list",
-          "tuple": "tuple", "dict": "dictionary", "bytes": "bytes"}
+_SPECS = {}
 
 
-def _convert(func, args, kwargs):
+def _keyword_spec(func):
+    """ArgumentSpec with type information for a keyword (cached per function)."""
+    key = getattr(func, "__func__", func)
     try:
-        sig = inspect.signature(func)
-        bound = sig.bind_partial(*args, **kwargs)
-    except (TypeError, ValueError):
-        return args, kwargs
-    for name, value in list(bound.arguments.items()):
-        param = sig.parameters[name]
-        ann = param.annotation
-        if ann is param.empty and param.default is not param.empty and param.default is not None:
-            # Implicit conversion based on the default value type: failures
-            # keep the original value.
-            dname = type(param.default).__name__
-            if isinstance(value, str) and dname in _CONVERTERS and dname != "str":
-                # An int default also accepts floats (TypeInfo int | float).
-                for conv in ([_CONVERTERS["int"], _CONVERTERS["float"]] if dname == "int" else [_CONVERTERS[dname]]):
-                    try:
-                        bound.arguments[name] = conv(value)
-                        break
-                    except Exception:
-                        pass
-            continue
-        members = _union_members(ann)
-        if members is not None:
-            if not isinstance(value, str) or "str" in members or not all(m in _CONVERTERS for m in members):
-                continue
-            for m in members:
-                try:
-                    bound.arguments[name] = _CONVERTERS[m](value)
-                    break
-                except Exception:
-                    pass
-            else:
-                names = [_NAMES[m] for m in members]
-                raise ValueError("Argument '%s' got value '%s' that cannot be converted to %s."
-                                 % (name, value, ", ".join(names[:-1]) + " or " + names[-1]))
-            continue
-        tname = ann if isinstance(ann, str) else getattr(ann, "__name__", None)
-        if tname == "str" and isinstance(value, (int, float)) and not isinstance(value, bool):
-            bound.arguments[name] = str(value)  # StringConverter accepts numbers
-            continue
-        if tname not in _CONVERTERS or not isinstance(value, str) or (tname == "str"):
-            continue
-        try:
-            bound.arguments[name] = _CONVERTERS[tname](value)
-        except Exception:
-            raise ValueError("Argument '%s' got value '%s' that cannot be converted to %s." % (name, value, _NAMES[tname]))
-    return bound.args, bound.kwargs
+        return _SPECS[key]
+    except (KeyError, TypeError):
+        pass
+    spec = gorobot_typeconv.ArgumentSpec.from_function(func)
+    try:
+        _SPECS[key] = spec
+    except TypeError:
+        pass
+    return spec
 
 
-def _union_members(ann):
-    """Member type names of a union annotation ('int | float', Union[...])."""
-    if isinstance(ann, str):
-        if "|" not in ann:
-            return None
-        return [m.strip() for m in ann.split("|")]
-    import typing
-    origin = typing.get_origin(ann)
-    if origin is typing.Union or type(ann).__name__ == "UnionType":
-        return [getattr(a, "__name__", str(a)) for a in typing.get_args(ann)]
-    return None
+_LIB_CONVERTERS = {}
+
+
+def _custom_converters(handle):
+    """ROBOT_LIBRARY_CONVERTERS of a library, created once per library."""
+    if handle in _LIB_CONVERTERS:
+        return _LIB_CONVERTERS[handle]
+    lib = _STATE["libraries"].get(handle)
+    info = _STATE["scopes"].get(handle)
+    owner = info["factory"][0] if info else lib
+    converters = getattr(owner, "ROBOT_LIBRARY_CONVERTERS", None)
+    result = None
+    if converters is not None:
+        if not isinstance(converters, dict):
+            _log(f"Error in library '{getattr(owner, '__name__', type(owner).__name__)}': Argument converters must "
+                 f"be given as a dictionary, got {gorobot_typeconv.type_name(converters)}.", "ERROR")
+        else:
+            result = gorobot_typeconv.CustomArgumentConverters.from_dict(
+                converters, library=lambda: _instance(handle),
+                report_error=lambda msg: _log(f"Error in library '{getattr(owner, '__name__', type(owner).__name__)}': {msg}", "ERROR"))
+    _LIB_CONVERTERS[handle] = result
+    return result
+
+
+def _convert(func, args, kwargs, handle=None):
+    spec = _keyword_spec(func)
+    converters = _custom_converters(handle) if handle is not None else None
+    return gorobot_typeconv.convert_arguments(spec, list(args), dict(kwargs), converters)
 
 
 def _variables(path, args):
@@ -949,7 +930,7 @@ def _dispatch(request):
                     value = lib.run_keyword(method_name[len("__dynamic__:"):], tuple(args))
             else:
                 func = getattr(lib, method_name)
-                args, kwargs = _convert(func, args, kwargs)
+                args, kwargs = _convert(func, args, kwargs, request["handle"])
                 value = func(*args, **kwargs)
             if inspect.iscoroutine(value) and not _loop_running():
                 value = _run_async(value)
