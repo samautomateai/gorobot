@@ -157,6 +157,8 @@ jobs:
             compatibility/execution/localisation.robot \
             compatibility/execution/settings_validation.robot \
             compatibility/execution/recommendations.robot \
+            compatibility/execution/invalid_structures.robot \
+            compatibility/execution/nesting.robot \
             compatibility/execution/tree
       - name: M14 localisation table matches reference Robot Framework
         if: always()

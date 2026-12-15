@@ -7,6 +7,8 @@ type Node struct {
 	Body        []Node      `json:"body,omitempty"`
 	Branches    []Node      `json:"branches,omitempty"`
 	EndLine     int         `json:"end_line,omitempty"`
+	// Errors are Robot Framework style structural errors (lenient builds only).
+	Errors []string `json:"errors,omitempty"`
 }
 
 type frame struct {

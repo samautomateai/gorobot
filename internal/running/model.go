@@ -397,7 +397,7 @@ func parseFile(path, source, kind string) (*Suite, error) {
 			return nil, dataErrorf("Parsing '%s' failed: %s with '%s' section is invalid.", path, what, strings.Trim(sec.Header.Cells[0].Text, "* "))
 		}
 	}
-	model, err := syntax.BuildModel(doc)
+	model, err := syntax.BuildModelLenient(doc)
 	if err != nil {
 		return nil, dataErrorf("Parsing '%s' failed: %v", path, err)
 	}
@@ -631,6 +631,11 @@ func convertBody(nodes []syntax.Node) []Step {
 func convertNode(n syntax.Node) Step {
 	in := n.Instruction
 	st := Step{Name: in.Name, Args: in.Arguments, Assign: in.Assignments, Line: in.Line}
+	if len(n.Errors) > 0 {
+		st.Kind = "ERROR"
+		st.Error = formatErrors(n.Errors)
+		return st
+	}
 	if in.Kind == "setting" {
 		st.Kind = "ERROR"
 		st.Error = fmt.Sprintf("Non-existing setting '%s'.", strings.Trim(in.Name, "[]"))
@@ -695,6 +700,20 @@ func inlineIf(in syntax.Instruction) Step {
 		if len(call) == 0 {
 			return Step{Kind: "ERROR", Line: in.Line, Error: kind + " branch cannot be empty."}
 		}
+		// Model validation (_validate_inline_if) runs before execution.
+		var errs []string
+		if len(in.Assignments) > 0 && controlWord(call[0]) {
+			errs = append(errs, "Inline IF with assignment can only contain keyword calls.")
+		}
+		if IsAssignTarget(call[0]) {
+			errs = append(errs, "Inline IF branches cannot contain assignments.")
+		}
+		if call[0] == "IF" {
+			errs = append(errs, "Inline IF cannot be nested.")
+		}
+		if len(errs) > 0 {
+			return Step{Kind: "ERROR", Line: in.Line, Error: formatErrors(errs)}
+		}
 		inner := Step{Kind: "KEYWORD", Name: call[0], Args: call[1:], Assign: in.Assignments, Line: in.Line}
 		switch call[0] {
 		case "RETURN", "BREAK", "CONTINUE":
@@ -743,4 +762,20 @@ func joinDoc(args []string, breaks []int) string {
 		b.WriteString(a)
 	}
 	return b.String()
+}
+
+// formatErrors is format_error from Robot Framework's running builder.
+func formatErrors(errs []string) string {
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	return strings.Join(append([]string{"Multiple errors:"}, errs...), "\n- ")
+}
+
+func controlWord(s string) bool {
+	switch s {
+	case "RETURN", "BREAK", "CONTINUE", "VAR", "GROUP", "FOR", "WHILE", "TRY", "END", "ELSE", "ELSE IF", "EXCEPT", "FINALLY":
+		return true
+	}
+	return false
 }

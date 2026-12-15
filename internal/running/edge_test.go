@@ -522,7 +522,7 @@ func TestEdgeCases(t *testing.T) {
 	}
 	check(t, got, map[string]outcome{
 		"Zip Strict Fails":                 {FAIL, "FOR IN ZIP items must have equal lengths in the STRICT mode, but lengths are 2 and 1."},
-		"Zip Bad Mode":                     {FAIL, "Invalid FOR IN ZIP mode 'bad'."},
+		"Zip Bad Mode":                     {FAIL, "FOR option 'mode' does not accept value 'bad'. Valid values are 'STRICT', 'SHORTEST' and 'LONGEST'."},
 		"Zip Not List":                     {FAIL, "FOR IN ZIP items must be list-like, but item 1 is int."},
 		"Zip Var Count":                    {FAIL, "FOR IN ZIP expects an equal number of variables and iterables. Got 2 variables and 3 iterables."},
 		"Enumerate Bad Start":              {FAIL, "Invalid FOR IN ENUMERATE start value 'x'."},
@@ -533,7 +533,7 @@ func TestEdgeCases(t *testing.T) {
 		"Range Not Number":                 {FAIL, "Converting FOR IN RANGE value 'abc' to number failed"},
 		"Range Not Number Type":            {FAIL, "Converting FOR IN RANGE value"},
 		"For Without In":                   {FAIL, "FOR loop has no 'IN' or other valid separator."},
-		"For Without Variables":            {FAIL, "FOR loop has no loop variables."},
+		"For Without Variables":            {FAIL, "FOR loop has no variables."},
 		"For Empty Body":                   {FAIL, "FOR loop cannot be empty."},
 		"For Bad Variable":                 {FAIL, "Invalid FOR loop variable 'i'."},
 		"For Dict Too Many Vars":           {FAIL, "Number of FOR loop variables must be 1 or 2 when iterating over dictionaries, got 3."},
@@ -542,12 +542,12 @@ func TestEdgeCases(t *testing.T) {
 		"While Time Limit":                 {FAIL, "did not finish within the limit of 10 milliseconds"},
 		"While Bad Limit":                  {FAIL, "Invalid WHILE loop limit: Iteration count must be a positive integer, got '-1'."},
 		"While Bad Limit String":           {FAIL, "Invalid WHILE loop limit: Invalid time string 'abc'."},
-		"While Bad On Limit":               {FAIL, "Invalid WHILE loop 'on_limit' value 'maybe'."},
-		"While Extra Condition":            {FAIL, "WHILE accepts only one condition, got 2 conditions 'True', 'extra'."},
+		"While Bad On Limit":               {FAIL, "WHILE option 'on_limit' does not accept value 'maybe'. Valid values are 'PASS' and 'FAIL'."},
+		"While Extra Condition":            {FAIL, "WHILE accepts only one condition, got 2 conditions 'True' and 'extra'."},
 		"While Empty":                      {FAIL, "WHILE loop cannot be empty."},
 		"While Bad Condition":              {FAIL, "Invalid WHILE loop condition: Evaluating expression '$nonexisting' failed"},
 		"While Continue On Failure":        {FAIL, "Several failures occurred:\n\n1) w\n\n2) w\n\n3) WHILE loop was aborted"},
-		"Try Bad Pattern Type":             {FAIL, "Invalid EXCEPT pattern type 'BOGUS'."},
+		"Try Bad Pattern Type":             {FAIL, "EXCEPT option 'type' does not accept value 'bogus'. Valid values are 'GLOB', 'REGEXP', 'START' and 'LITERAL'."},
 		"Try Bad Regexp":                   {FAIL, "Invalid regular expression '('"},
 		"Try Except Fails":                 {FAIL, "second"},
 		"Try Else Fails":                   {FAIL, "else failed"},
@@ -563,7 +563,7 @@ func TestEdgeCases(t *testing.T) {
 		"Var Bad Name":                     {FAIL, "Invalid variable name 'bad'."},
 		"Var No Name":                      {FAIL, "VAR requires a variable name."},
 		"Var Bad Value":                    {FAIL, "Variable '${missing}' not found."},
-		"Return Outside":                   {FAIL, "RETURN can only be used inside a user keyword."},
+		"Return Outside":                   {FAIL, "RETURN is not allowed in this context."},
 		"Break Args":                       {FAIL, "BREAK does not accept arguments, got 'x'."},
 		"Continue Args":                    {FAIL, "CONTINUE does not accept arguments, got 'x'."},
 		"Unknown Setting In Test":          {FAIL, "Non-existing setting 'Bogus'."},
@@ -625,9 +625,10 @@ func TestBuildErrorsAndOptions(t *testing.T) {
 	if _, err := Build([]string{bad}, BuildOptions{}); err == nil {
 		t.Fatal("bad section accepted")
 	}
+	// Like Robot Framework, structural errors fail the test, not the build.
 	unclosed := write("unclosed.robot", "*** Test Cases ***\nT\n    IF    True\n        Log    x\n")
-	if _, err := Build([]string{unclosed}, BuildOptions{}); err == nil {
-		t.Fatal("unclosed IF accepted")
+	if s, err := Build([]string{unclosed}, BuildOptions{}); err != nil || s.Tests[0].Body[0].Error != "IF must have closing END." {
+		t.Fatalf("unclosed IF: %v", err)
 	}
 	a := write("multi/a_tests.robot", "*** Tasks ***\nTask A\n    No Operation\n")
 	b := write("multi/b.txt", "*** Test Cases ***\nT\n    No Operation\n")
@@ -651,8 +652,8 @@ func TestBuildErrorsAndOptions(t *testing.T) {
 	if _, err := ParseResource("r.resource", "*** Test Cases ***\nT\n    Log    x\n"); err == nil {
 		t.Fatal("resource with tests accepted")
 	}
-	if _, err := ParseResource("r.resource", "*** Keywords ***\nK\n    IF    True\n"); err == nil {
-		t.Fatal("bad resource accepted")
+	if rf, err := ParseResource("r.resource", "*** Keywords ***\nK\n    IF    True\n"); err != nil || rf.Keywords[0].Body[0].Error != "Multiple errors:\n- IF branch cannot be empty.\n- IF must have closing END." {
+		t.Fatalf("resource keyword with unclosed IF: %v", err)
 	}
 	s2, err := ParseSuite("x_y.robot", "*** Test Cases ***\nT\n    No Operation\n")
 	if err != nil || s2.Name != "X Y" {

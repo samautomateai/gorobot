@@ -183,8 +183,9 @@ Structures
         EXCEPT    y
             BREAK
         FINALLY
-            CONTINUE
+            Log    f
         END
+        CONTINUE
     END
     GROUP    g
         VAR    ${x}    1

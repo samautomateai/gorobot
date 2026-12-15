@@ -106,7 +106,14 @@ func instruction(cells []string, line int, kind string) (Instruction, error) {
 }
 
 // BuildModel classifies declarations and body rows without evaluating them.
-func BuildModel(doc Document) (Model, error) {
+// Structural errors in control structures are returned as errors.
+func BuildModel(doc Document) (Model, error) { return buildModel(doc, false) }
+
+// BuildModelLenient is BuildModel with Robot Framework's error recovery:
+// control structure problems are attached to nodes (see BuildTreeLenient).
+func BuildModelLenient(doc Document) (Model, error) { return buildModel(doc, true) }
+
+func buildModel(doc Document, lenient bool) (Model, error) {
 	var m Model
 	for _, section := range doc.Sections {
 		var current *Definition
@@ -173,6 +180,10 @@ func BuildModel(doc Document) (Model, error) {
 	}
 	for _, defs := range [][]Definition{m.Tests, m.Keywords} {
 		for i := range defs {
+			if lenient {
+				defs[i].Tree = BuildTreeLenient(defs[i].Body, defs[i].Kind == "keyword")
+				continue
+			}
 			tree, err := BuildTree(defs[i].Body)
 			if err != nil {
 				return m, err
