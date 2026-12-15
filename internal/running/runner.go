@@ -1646,82 +1646,155 @@ func (r *Runner) runFlow(st Step) error {
 	return &ExecError{Kind: KindContinue}
 }
 
+// varOptions is VarLexer option lexing: trailing name=value arguments with
+// a known option name, each name at most once, are options.
+func varOptions(name string, args []string) (values []string, scope, separator *string) {
+	names := map[string]bool{"scope": true}
+	if strings.HasPrefix(name, "$") {
+		names["separator"] = true
+	}
+	seen := map[string]bool{}
+	end := len(args)
+	for end > 0 {
+		opt, value, ok := strings.Cut(args[end-1], "=")
+		if !ok || !names[opt] || seen[opt] {
+			break
+		}
+		seen[opt] = true
+		v := value
+		if opt == "scope" {
+			scope = &v
+		} else {
+			separator = &v
+		}
+		end--
+	}
+	return args[:end], scope, separator
+}
+
+// varErrors is the VAR statement validation (VariableValidator and option
+// validation).
+func varErrors(name string, values []string, scope *string) []string {
+	var errs []string
+	clean := strings.TrimSpace(strings.TrimSuffix(name, "="))
+	if !variables.IsAssign(clean, false) || strings.Contains(clean, "[") {
+		return []string{fmt.Sprintf("Invalid variable name '%s'.", name)}
+	}
+	if clean[0] == '&' {
+		for _, it := range values {
+			if _, _, ok := splitFromEquals(it); !ok && !isDictVariable(it) {
+				errs = append(errs, fmt.Sprintf("Invalid dictionary variable item '%s'. Items must use 'name=value' syntax or be dictionary variables themselves.", it))
+			}
+		}
+	}
+	if _, typ := splitTyped(clean[2 : len(clean)-1]); typ != "" {
+		if _, err := TypeFromVariable(clean[0], typ); err != nil {
+			errs = append(errs, fmt.Sprintf("Invalid variable '%s': %s", name, err.Error()))
+		}
+	}
+	if scope != nil && !strings.Contains(*scope, "{") {
+		switch strings.ToUpper(*scope) {
+		case "LOCAL", "TEST", "TASK", "SUITE", "SUITES", "GLOBAL":
+		default:
+			errs = append(errs, fmt.Sprintf("VAR option 'scope' does not accept value '%s'. Valid values are 'LOCAL', 'TEST', 'TASK', 'SUITE', 'SUITES' and 'GLOBAL'.", *scope))
+		}
+	}
+	return errs
+}
+
+func joinErrors(errs []string) string {
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	return "Multiple errors:\n- " + strings.Join(errs, "\n- ")
+}
+
+// runVar runs the VAR statement (running.model.Var).
 func (r *Runner) runVar(st Step) error {
 	res := r.startResult(&Result{Type: "VAR"})
-	if len(st.Args) == 0 {
-		return r.finish(res, &ExecError{Message: "VAR requires a variable name.", Syntax: true})
+	name := ""
+	var args []string
+	if len(st.Args) > 0 {
+		name, args = st.Args[0], st.Args[1:]
 	}
-	name := st.Args[0]
-	res.Name = name
-	args := st.Args[1:]
-	scope := "LOCAL"
-	var values []string
-	sep := ""
-	for _, a := range args {
-		switch {
-		case strings.HasPrefix(a, "scope="):
-			scope = strings.ToUpper(strings.TrimPrefix(a, "scope="))
-			res.Scope = scope
-			continue
-		case strings.HasPrefix(a, "separator=") && name != "" && name[0] == '$':
-			sep = a
-			res.Separator = strings.TrimPrefix(a, "separator=")
-			continue
-		}
-		values = append(values, a)
-	}
+	values, scopeOpt, sepOpt := varOptions(name, args)
+	res.Name = strings.TrimSpace(strings.TrimSuffix(name, "="))
 	res.Values = values
-	if !variables.IsAssign(name, false) {
-		return r.finish(res, &ExecError{Message: fmt.Sprintf("Invalid variable name '%s'.", name), Syntax: true})
+	if scopeOpt != nil {
+		res.Scope = *scopeOpt
 	}
-	sv, err := r.res.ReplaceString(scope)
-	if err == nil {
-		scope = strings.ToUpper(sv)
+	if sepOpt != nil {
+		res.Separator = *sepOpt
 	}
-	vals := values
-	if sep != "" {
-		vals = append(vals, sep)
+	if errs := varErrors(name, values, scopeOpt); len(errs) > 0 {
+		return r.finish(res, &ExecError{Message: joinErrors(errs), Syntax: true})
 	}
-	if name[0] == '$' && len(values) == 0 {
-		vals = []string{""}
+	name = res.Name
+	scope := "local"
+	children := false
+	if scopeOpt != nil {
+		sv, err := r.res.ReplaceString(*scopeOpt)
+		if err != nil {
+			return r.finish(res, failf("Invalid VAR scope: %s", errorText(err)))
+		}
+		switch strings.ToUpper(sv) {
+		case "TASK", "TEST":
+			scope = "test"
+		case "SUITES":
+			scope, children = "suite", true
+		case "LOCAL", "SUITE", "GLOBAL":
+			scope = strings.ToLower(sv)
+		default:
+			return r.finish(res, failf("Invalid VAR scope: Value '%s' is not accepted. Valid values are 'LOCAL', 'TEST', 'TASK', 'SUITE', 'SUITES' and 'GLOBAL'.", sv))
+		}
 	}
-	value, err := r.variableValue(name[0], vals)
+	if scope != "local" && len(values) == 0 && name[0] == '$' {
+		r.Log("WARN", fmt.Sprintf("Using the VAR syntax to create a scalar variable without a value in other than the local scope like 'VAR    %s    scope=%s' is deprecated. In the future this syntax will promote an existing variable to the new scope. Use 'VAR    %s    ${EMPTY}    scope=%s' instead.", name, *scopeOpt, name, *scopeOpt), false)
+	}
+	setFailed := func(err error) error {
+		return r.finish(res, failf("Setting variable '%s' failed: %s", name, errorText(err)))
+	}
+	var value any
+	var err error
+	if name[0] == '$' {
+		value, err = r.scalarValue(values, sepOpt)
+	} else {
+		value, err = r.variableValue(name[0], values)
+	}
 	if err != nil {
-		return r.finish(res, err)
+		return setFailed(err)
 	}
 	rawBase, rawType := splitTyped(name[2 : len(name)-1])
-	base, err := r.res.ReplaceString(rawBase)
-	if err != nil {
-		return r.finish(res, err)
-	}
 	if rawType != "" {
-		info, terr := TypeFromVariable(name[0], rawType)
-		if terr != nil {
-			return r.finish(res, &ExecError{Message: fmt.Sprintf("Invalid variable '%s': %s", name, terr.Error()), Syntax: true})
-		}
+		info, _ := TypeFromVariable(name[0], rawType)
 		converted, cerr := info.Convert(value, nil, "Value")
 		if cerr != nil {
-			return r.finish(res, failf("Setting variable '%s' failed: %s", name, cerr.Error()))
+			return setFailed(cerr)
 		}
 		value = converted
 	}
-	switch scope {
-	case "LOCAL":
-		r.scopes.SetLocal(base, value)
-	case "TEST", "TASK":
-		if err := r.scopes.SetTest(base, value); err != nil {
-			return r.finish(res, failf("Setting variable '%s' failed: %s", name, err.Error()))
-		}
-	case "SUITE":
-		r.scopes.SetSuite(base, value)
-	case "SUITES":
-		r.scopes.SetSuiteChildren(base, value)
-	case "GLOBAL":
-		r.scopes.SetGlobal(base, value)
-	default:
-		return r.finish(res, &ExecError{Message: fmt.Sprintf("VAR option 'scope' does not accept value '%s'. Valid values are 'LOCAL', 'TEST', 'TASK', 'SUITE', 'SUITES' and 'GLOBAL'.", scope), Syntax: true})
+	base, err := r.res.ReplaceString(rawBase)
+	if err != nil {
+		return setFailed(err)
 	}
-	r.Log("INFO", fmt.Sprintf("%s = %s", name, formatAssigned(name[0], value)), false)
+	switch scope {
+	case "local":
+		r.scopes.SetLocal(base, value)
+	case "test":
+		if err := r.scopes.SetTest(base, value); err != nil {
+			return setFailed(err)
+		}
+	case "suite":
+		if children {
+			r.scopes.SetSuiteChildren(base, value)
+		} else {
+			r.scopes.SetSuite(base, value)
+		}
+	case "global":
+		r.scopes.SetGlobal(base, value)
+	}
+	assigned := name[:2] + base + "}"
+	r.Log("INFO", fmt.Sprintf("%s = %s", assigned, formatAssigned(name[0], value)), false)
 	return r.finish(res, nil)
 }
 

@@ -717,7 +717,7 @@ func inlineIf(in syntax.Instruction) Step {
 		}
 		inner := Step{Kind: "KEYWORD", Name: call[0], Args: call[1:], Assign: in.Assignments, Line: in.Line}
 		switch call[0] {
-		case "RETURN", "BREAK", "CONTINUE":
+		case "RETURN", "BREAK", "CONTINUE", "VAR":
 			inner.Kind = call[0]
 			inner.Assign = nil
 		case "IF", "FOR", "WHILE", "TRY", "END", "ELSE IF", "ELSE":

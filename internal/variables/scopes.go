@@ -65,6 +65,14 @@ type Scopes struct {
 	// inherited holds, per suite, variables propagated to child suites.
 	inherited []*Store
 	testBase  int
+	// suiteLocals holds, per suite, test variables set on suite level
+	// (outside tests) and the suite values they replaced, which tests see.
+	suiteLocals []map[string]suiteLocal
+}
+
+type suiteLocal struct {
+	prev any
+	has  bool
 }
 
 // NewScopes creates scopes with built-in variables populated.
@@ -97,6 +105,7 @@ func (s *Scopes) StartSuite() {
 		suite = inherit.Copy()
 	}
 	s.inherited = append(s.inherited, inherit)
+	s.suiteLocals = append(s.suiteLocals, map[string]suiteLocal{})
 	s.suites = append(s.suites, suite)
 	s.suiteBases = append(s.suiteBases, len(s.frames))
 	s.frames = append(s.frames, NewStore())
@@ -106,6 +115,7 @@ func (s *Scopes) StartSuite() {
 func (s *Scopes) EndSuite() {
 	s.suites = s.suites[:len(s.suites)-1]
 	s.inherited = s.inherited[:len(s.inherited)-1]
+	s.suiteLocals = s.suiteLocals[:len(s.suiteLocals)-1]
 	s.frames = s.frames[:s.suiteBases[len(s.suiteBases)-1]]
 	s.suiteBases = s.suiteBases[:len(s.suiteBases)-1]
 }
@@ -150,12 +160,25 @@ func (s *Scopes) Get(name string) (any, bool) {
 			return v, true
 		}
 	}
+	if s.test != nil {
+		if local, ok := s.suiteLocal(name); ok {
+			return local.prev, local.has
+		}
+	}
 	if len(s.suites) > 0 {
 		if v, ok := s.Suite().Get(name); ok {
 			return v, true
 		}
 	}
 	return s.Global.Get(name)
+}
+
+func (s *Scopes) suiteLocal(name string) (suiteLocal, bool) {
+	if n := len(s.suiteLocals); n > 0 {
+		local, ok := s.suiteLocals[n-1][Normalize(name)]
+		return local, ok
+	}
+	return suiteLocal{}, false
 }
 
 func (s *Scopes) framesSince(base int) []*Store {
@@ -171,7 +194,15 @@ func (s *Scopes) SetLocal(name string, v any) { s.Current().Set(name, v) }
 // SetTest assigns in the test scope and every active local frame of the test.
 func (s *Scopes) SetTest(name string, v any) error {
 	if s.test == nil {
-		return errf("Cannot set test variable when no test is started.")
+		if len(s.suites) == 0 {
+			return errf("Cannot set test variable when no test is started.")
+		}
+		// Set on suite level and remember the replaced suite value, which
+		// tests started later still see (VariableScopes.set_test).
+		prev, has := s.Suite().Get(name)
+		s.SetSuite(name, v)
+		s.suiteLocals[len(s.suiteLocals)-1][Normalize(name)] = suiteLocal{prev: prev, has: has}
+		return nil
 	}
 	s.test.Set(name, v)
 	for _, f := range s.framesSince(s.testBase) {
@@ -182,6 +213,9 @@ func (s *Scopes) SetTest(name string, v any) error {
 
 // SetSuite assigns in the suite scope and all more-local scopes.
 func (s *Scopes) SetSuite(name string, v any) {
+	if n := len(s.suiteLocals); n > 0 {
+		delete(s.suiteLocals[n-1], Normalize(name))
+	}
 	s.Suite().Set(name, v)
 	if s.test != nil {
 		s.test.Set(name, v)

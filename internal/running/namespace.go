@@ -281,6 +281,36 @@ func (r *Runner) importVariableFile(path, name string, args []any, overwrite boo
 	return nil
 }
 
+// scalarValue is ScalarVariableResolver: values are joined with a separator
+// given explicitly (VAR) or as a leading "SEPARATOR=" value; a single value
+// keeps its type.
+func (r *Runner) scalarValue(values []string, separator *string) (any, error) {
+	if separator == nil && len(values) > 0 && strings.HasPrefix(values[0], "SEPARATOR=") {
+		sep := values[0][len("SEPARATOR="):]
+		separator, values = &sep, values[1:]
+	}
+	if separator == nil && len(values) == 1 && !isListVariable(values[0]) {
+		return r.res.ReplaceScalar(values[0])
+	}
+	sep := " "
+	if separator != nil {
+		s, err := r.res.ReplaceString(*separator)
+		if err != nil {
+			return nil, err
+		}
+		sep = s
+	}
+	items, err := r.res.ReplaceList(values)
+	if err != nil {
+		return nil, err
+	}
+	parts := make([]string, len(items))
+	for i, it := range items {
+		parts[i] = pyexpr.Str(it)
+	}
+	return strings.Join(parts, sep), nil
+}
+
 // loadVariableFile reads JSON variable files natively and Python or YAML
 // variable files through the Python provider.
 func (r *Runner) loadVariableFile(path, name string, args []any) ([]NamedValue, error) {
@@ -837,32 +867,26 @@ func (r *Runner) resolveVariableDecl(v syntax.Instruction) (string, any, error) 
 func (r *Runner) variableValue(ident byte, args []string) (any, error) {
 	switch ident {
 	case '$':
-		sep := " "
-		if len(args) > 1 && strings.HasPrefix(args[len(args)-1], "separator=") {
-			s, err := r.res.ReplaceString(strings.TrimPrefix(args[len(args)-1], "separator="))
-			if err != nil {
-				return nil, err
-			}
-			sep, args = s, args[:len(args)-1]
-		}
-		if len(args) == 1 {
-			return r.res.ReplaceScalar(args[0])
-		}
-		parts := make([]string, 0, len(args))
-		for _, a := range args {
-			s, err := r.res.ReplaceString(a)
-			if err != nil {
-				return nil, err
-			}
-			parts = append(parts, s)
-		}
-		return strings.Join(parts, sep), nil
+		return r.scalarValue(args, nil)
 	case '@':
 		items, err := r.res.ReplaceList(args)
 		if err != nil {
 			return nil, err
 		}
 		return pyexpr.NewList(items...), nil
+	}
+	var invalid []string
+	for _, a := range args {
+		if _, _, ok := splitFromEquals(a); !ok && !isDictVariable(a) {
+			invalid = append(invalid, fmt.Sprintf("Invalid dictionary variable item '%s'. Items must use 'name=value' syntax or be dictionary variables themselves.", a))
+		}
+	}
+	switch len(invalid) {
+	case 0:
+	case 1:
+		return nil, dataErrorf("%s", invalid[0])
+	default:
+		return nil, dataErrorf("Multiple errors:\n- %s", strings.Join(invalid, "\n- "))
 	}
 	d := pyexpr.NewDict()
 	for _, a := range args {
@@ -889,6 +913,9 @@ func (r *Runner) variableValue(ident byte, args []string) (any, error) {
 		value, err := r.res.ReplaceScalar(val)
 		if err != nil {
 			return nil, err
+		}
+		if !hashable(key) {
+			return nil, dataErrorf("Creating dictionary variable failed: unhashable type: '%s'", pyexpr.TypeName(key))
 		}
 		d.Set(key, value)
 	}

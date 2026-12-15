@@ -1311,6 +1311,26 @@ func dictMethod(d *Dict, name string) Callable {
 		}
 	case "copy":
 		return func([]any, map[string]any) (any, error) { return d.Copy(), nil }
+	case "fromkeys":
+		return func(args []any, _ map[string]any) (any, error) {
+			if err := fixedArgs("fromkeys", args, 1, 2); err != nil {
+				return nil, err
+			}
+			keys, err := Iterate(args[0])
+			if err != nil {
+				return nil, err
+			}
+			var value any
+			if len(args) == 2 {
+				value = args[1]
+			}
+			out := NewDict()
+			out.Dot = d.Dot
+			for _, k := range keys {
+				out.Set(k, value)
+			}
+			return out, nil
+		}
 	case "update":
 		return func(args []any, kw map[string]any) (any, error) {
 			if len(args) > 0 {

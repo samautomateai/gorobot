@@ -29,6 +29,15 @@ func (s *Scopes) Visible() map[string]any {
 	if len(s.suites) > 0 {
 		add(s.Suite())
 	}
+	if s.test != nil && len(s.suiteLocals) > 0 {
+		for k, local := range s.suiteLocals[len(s.suiteLocals)-1] {
+			if local.has {
+				norm[k] = entry{name: norm[k].name, value: local.prev}
+			} else {
+				delete(norm, k)
+			}
+		}
+	}
 	add(s.test)
 	add(s.Current())
 	out := make(map[string]any, len(norm))

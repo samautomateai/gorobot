@@ -4,6 +4,7 @@ package syntax
 import (
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -36,32 +37,54 @@ func Lex(source string) ([]Row, error) {
 			rows = append(rows, row)
 			continue
 		}
-		row := Row{Line: i + 1}
-		start := 0
-		for j := 0; j < len(line); {
-			if line[j] == '\\' && j+1 < len(line) {
-				j += 2
-				continue
-			}
-			if line[j] != ' ' && line[j] != '\t' {
-				j++
-				continue
-			}
-			end := j
-			for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
-				j++
-			}
-			if j-end >= 2 || strings.Contains(line[end:j], "\t") {
-				row.Cells = append(row.Cells, Cell{Text: line[start:end], Column: start + 1})
-				start = j
-			}
-		}
-		if start < len(line) {
-			row.Cells = append(row.Cells, Cell{Text: strings.TrimRight(line[start:], " "), Column: start + 1})
-		}
-		rows = append(rows, row)
+		rows = append(rows, splitSpaces(line, i+1))
 	}
 	return rows, nil
+}
+
+// isPySpace is Python's str.isspace() for one character, which is what the
+// `\s` of Robot Framework's separator regexp matches.
+func isPySpace(r rune) bool {
+	switch r {
+	case 0x1c, 0x1d, 0x1e, 0x1f:
+		return true
+	}
+	return unicode.IsSpace(r)
+}
+
+// splitSpaces is Tokenizer._split_from_spaces on the right-stripped line:
+// cells are separated by two or more whitespace characters or a tab.
+// Backslashes do not protect whitespace from being a separator.
+func splitSpaces(line string, number int) Row {
+	row := Row{Line: number}
+	line = strings.TrimRightFunc(line, isPySpace)
+	start := 0
+	for j := 0; j < len(line); {
+		r, size := utf8.DecodeRuneInString(line[j:])
+		if !isPySpace(r) {
+			j += size
+			continue
+		}
+		end := j
+		count, tab := 0, false
+		for j < len(line) {
+			r, size = utf8.DecodeRuneInString(line[j:])
+			if !isPySpace(r) {
+				break
+			}
+			count++
+			tab = tab || r == '\t'
+			j += size
+		}
+		if count >= 2 || tab {
+			row.Cells = append(row.Cells, Cell{Text: line[start:end], Column: start + 1})
+			start = j
+		}
+	}
+	if start < len(line) {
+		row.Cells = append(row.Cells, Cell{Text: line[start:], Column: start + 1})
+	}
+	return row
 }
 
 func lexPipe(line string, number int) (Row, error) {

@@ -741,10 +741,9 @@ func (r *Runner) setScopedVariable(raw []string, scope string) error {
 	}
 	switch scope {
 	case "Test", "Task":
-		if !r.scopes.InTest() {
-			return failf("Cannot set %s variable when no %s is started.", strings.ToLower(scope), strings.ToLower(scope))
+		if err := r.scopes.SetTest(name, v); err != nil {
+			return err
 		}
-		r.scopes.SetTest(name, v)
 	case "Suite":
 		if children {
 			r.scopes.SetSuiteChildren(name, v)
