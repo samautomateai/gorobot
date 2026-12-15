@@ -185,7 +185,7 @@ func (r *Runner) importOne(ns *Namespace, res *ResourceFile, imp Import, resolve
 	}
 	switch imp.Kind {
 	case "Library":
-		args, err := r.res.ReplaceList(imp.Args)
+		args, err := r.importArguments(imp.Args)
 		if err != nil {
 			return err
 		}
@@ -227,6 +227,72 @@ func (r *Runner) importOne(ns *Namespace, res *ResourceFile, imp Import, resolve
 	return nil
 }
 
+// importArguments resolves library import arguments. Literal name=value
+// arguments may be named arguments (decided against the library's
+// signature); values coming from variables are always positional.
+func (r *Runner) importArguments(raw []string) ([]any, error) {
+	var out []any
+	for _, a := range raw {
+		if isListVariable(a) || isDictVariable(a) {
+			items, err := r.res.ReplaceList([]string{a})
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, items...)
+			continue
+		}
+		if n, v, ok := splitNamed(a); ok {
+			name, err := r.res.ReplaceString(n)
+			if err != nil {
+				return nil, err
+			}
+			value, err := r.res.ReplaceScalar(v)
+			if err != nil {
+				return nil, err
+			}
+			full, err := r.res.ReplaceScalar(a)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, &pybridge.MaybeNamed{Name: name, Value: value, Full: full})
+			continue
+		}
+		v, err := r.res.ReplaceScalar(a)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// importCacheKey identifies an import by its arguments; name=value written
+// in the data differs from the same string coming from a variable.
+func importCacheKey(args []any) string {
+	parts := make([]string, len(args))
+	for i, a := range args {
+		if m, ok := a.(*pybridge.MaybeNamed); ok {
+			parts[i] = "named:" + m.Name + "=" + pyexpr.Repr(m.Value)
+		} else {
+			parts[i] = pyexpr.Repr(a)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// plainImportArguments converts possibly named arguments to their full form.
+func plainImportArguments(args []any) []any {
+	out := make([]any, len(args))
+	for i, a := range args {
+		if m, ok := a.(*pybridge.MaybeNamed); ok {
+			out[i] = m.Full
+		} else {
+			out[i] = a
+		}
+	}
+	return out
+}
+
 func resolvePath(name, from string) string {
 	if filepath.IsAbs(name) {
 		return name
@@ -261,10 +327,10 @@ func (r *Runner) importLibrary(ns *Namespace, name string, args []any, alias str
 		}
 		lib = r.builtin
 	} else if f, ok := libraryRegistry[normName(base)]; ok {
-		lib, err = f(r, args)
+		lib, err = f(r, plainImportArguments(args))
 	} else {
 		resolved := resolveLibraryPath(name, ns)
-		key := normName(resolved) + ":" + pyexpr.Repr(pyexpr.NewList(args...))
+		key := normName(resolved) + ":" + importCacheKey(args)
 		if cached, ok := r.pyLibCache[key]; ok {
 			lib = cached
 		} else {

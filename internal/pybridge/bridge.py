@@ -33,6 +33,42 @@ def _log(message, level="INFO", html=False):
     _LOGS.append({"level": level.upper(), "message": str(message), "html": bool(html)})
 
 
+_LOG_LEVELS = ("TRACE", "DEBUG", "INFO", "WARN", "ERROR")
+
+
+def _logger_write(msg, level="INFO", html=False, console=None):
+    """robot.api.logger.write semantics (HTML and CONSOLE pseudo levels)."""
+    if not isinstance(msg, str):
+        msg = _safe_str(msg)
+    upper = str(level).upper()
+    if upper == "HTML":
+        upper, html = "INFO", True
+    elif upper == "CONSOLE":
+        upper, console = "INFO", True
+    if upper not in _LOG_LEVELS:
+        raise ValueError(f"Invalid log level '{level}'.")
+    _log(msg, upper, html)
+    if console and upper not in ("WARN", "ERROR"):
+        _logger_console(msg)
+
+
+def _logger_console(msg, newline=True, stream="stdout"):
+    target = sys.__stderr__
+    target.write(str(msg) + ("\n" if newline else ""))
+    target.flush()
+
+
+def _install_logger(module):
+    module.write = _logger_write
+    module.trace = lambda msg, html=False: _logger_write(msg, "TRACE", html)
+    module.debug = lambda msg, html=False: _logger_write(msg, "DEBUG", html)
+    module.info = lambda msg, html=False, also_console=False, console=False: \
+        _logger_write(msg, "INFO", html, console or also_console)
+    module.warn = lambda msg, html=False, console=True: _logger_write(msg, "WARN", html, console)
+    module.error = lambda msg, html=False, console=True: _logger_write(msg, "ERROR", html, console)
+    module.console = _logger_console
+
+
 class ExecutionFailed(Exception):
     """robot.errors.ExecutionFailed raised by BuiltIn().run_keyword failures."""
 
@@ -89,16 +125,9 @@ def _patch_real_robot():
 
     builtin_module.BuiltIn = _BuiltInShim
 
-    def write(msg, level="INFO", html=False):
-        _log(msg, "INFO" if level.upper() == "HTML" else level, html or level.upper() == "HTML")
-
-    librarylogger.write = write
-    for lvl in ("trace", "debug", "info", "warn", "error"):
-        setattr(librarylogger, lvl, (lambda L: lambda msg, html=False, also_console=False: _log(msg, L.upper(), html))(lvl))
-    librarylogger.console = lambda msg, newline=True, stream="stdout": sys.stderr.write(str(msg) + ("\n" if newline else ""))
+    _install_logger(librarylogger)
     import robot.api.logger as api_logger
-    for name in ("write", "trace", "debug", "info", "warn", "error", "console"):
-        setattr(api_logger, name, getattr(librarylogger, name))
+    _install_logger(api_logger)
 
 
 _EVENT_LOOP = None
@@ -186,10 +215,7 @@ def _install_shim():
     for func in (keyword, not_keyword, library):
         func.robot_not_keyword = True
     deco.keyword, deco.not_keyword, deco.library = keyword, not_keyword, library
-    for lvl in ("trace", "debug", "info", "warn", "error"):
-        setattr(logger, lvl, (lambda L: lambda msg, html=False, also_console=False: _log(msg, L.upper(), html))(lvl))
-    logger.write = lambda msg, level="INFO", html=False: _log(msg, level, html)
-    logger.console = lambda msg, newline=True, stream="stdout": sys.stderr.write(str(msg) + ("\n" if newline else ""))
+    _install_logger(logger)
 
     class Failure(AssertionError):
         ROBOT_SUPPRESS_NAME = True
@@ -403,42 +429,102 @@ def _dot_tree(value):
     return value
 
 
+def _import_by_path(path):
+    """robot.utils.Importer._import_by_path: the module's directory is on
+    sys.path while the module is imported."""
+    if path.endswith(os.sep + "__init__.py"):
+        path = os.path.dirname(path)
+    module_dir, module_file = os.path.split(path)
+    module_name = os.path.splitext(module_file)[0]
+    if "." in module_name:
+        raise _PlainImportError("Module name cannot contain dots when importing by path.")
+    existing = sys.modules.get(module_name)
+    if existing is not None:
+        source = getattr(existing, "__file__", None)
+        imported_from = os.path.dirname(source) if source else None
+        if source and os.path.basename(source).startswith("__init__."):
+            imported_from = os.path.dirname(imported_from)
+        if not source or os.path.normcase(os.path.normpath(imported_from)) != os.path.normcase(module_dir):
+            del sys.modules[module_name]
+    sys.path.insert(0, module_dir)
+    try:
+        return importlib.import_module(module_name)
+    finally:
+        try:
+            sys.path.remove(module_dir)
+        except ValueError:
+            pass
+
+
+class _PlainImportError(Exception):
+    ROBOT_SUPPRESS_NAME = True
+
+
+def _possible_class(module, name=None):
+    """Importer._get_possible_class: a class matching the module name or the
+    only @library decorated class defined in the module."""
+    if not inspect.ismodule(module):
+        return module
+    cls = getattr(module, name or module.__name__, None)
+    if inspect.isclass(cls):
+        return cls
+    classes = [c for _, c in inspect.getmembers(
+        module, lambda item: inspect.isclass(item) and hasattr(item, "ROBOT_AUTO_KEYWORDS")
+        and item.__module__ == module.__name__)]
+    return classes[0] if len(classes) == 1 else module
+
+
 def _import(name, args, base_dirs):
     for d in base_dirs:
         if d and d not in sys.path:
             sys.path.insert(0, d)
     if name.endswith(".py") or os.sep in name or "/" in name:
-        path = os.path.abspath(name)
-        module_name = os.path.splitext(os.path.basename(path))[0]
-        if os.path.isdir(path):
-            sys.path.insert(0, os.path.dirname(path))
-            module = importlib.import_module(module_name)
-        else:
-            spec = importlib.util.spec_from_file_location(module_name, path)
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[module_name] = module
-            spec.loader.exec_module(module)
-        class_name = module_name
+        target = _possible_class(_import_by_path(os.path.normpath(os.path.abspath(name))))
+    elif "." not in name:
+        target = _possible_class(importlib.import_module(name))
     else:
-        module_name, _, class_name = name.rpartition(".")
+        # DottedImporter: the last part is an attribute of the parent.
+        parent_name, lib_name = name.rsplit(".", 1)
+        parent = __import__(parent_name, fromlist=[lib_name])
         try:
-            module = importlib.import_module(name)
-            module_name, class_name = name, name.split(".")[-1]
-        except ImportError:
-            if not module_name:
-                raise
-            module = importlib.import_module(module_name)
-            module = getattr(module, class_name)
-    target = module
-    if inspect.ismodule(module):
-        candidate = getattr(module, class_name, None)
-        if inspect.isclass(candidate):
-            target = candidate
+            imported = getattr(parent, lib_name)
+        except AttributeError:
+            raise _PlainImportError(f"Module '{parent_name}' does not contain '{lib_name}'.")
+        target = _possible_class(imported, lib_name)
+    if not (inspect.isclass(target) or inspect.ismodule(target)):
+        raise _PlainImportError(f"Expected class or module, got {_type_name(target)}.")
     if inspect.isclass(target):
-        pos = [decode(a) for a in args if not (isinstance(a, list) and len(a) == 2 and a[0] == "__named__")]
-        named = {a[1][0]: decode(a[1][1]) for a in args if isinstance(a, list) and len(a) == 2 and a[0] == "__named__"}
+        pos, named = _init_arguments(target, args)
         return target(*pos, **named), (target, pos, named)
     return target, None
+
+
+def _init_arguments(target, args):
+    """Library init arguments: named argument detection and type conversion."""
+    try:
+        spec = _keyword_spec(target)
+    except gorobot_typeconv.DataError:
+        spec = None
+    names = set()
+    if spec is not None:
+        names = set(spec.positional[spec.positional_only:]) | set(spec.named_only)
+    pos, named = [], {}
+    for a in args:
+        if isinstance(a, list) and len(a) == 2 and a[0] == "__named__":
+            named[a[1][0]] = decode(a[1][1])
+        elif isinstance(a, list) and len(a) == 2 and a[0] == "__maybe_named__":
+            name, value, full = a[1]
+            if spec is not None and (name in names or spec.var_named) and name not in named:
+                named[name] = decode(value)
+            elif named:
+                named[name] = decode(value)  # positional after named: let Python report it
+            else:
+                pos.append(decode(full))
+        else:
+            pos.append(decode(a))
+    if spec is not None:
+        pos, named = gorobot_typeconv.convert_arguments(spec, pos, named)
+    return pos, named
 
 
 def _library_scope(factory):

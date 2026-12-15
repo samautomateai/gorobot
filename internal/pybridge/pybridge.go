@@ -256,6 +256,9 @@ type Provider struct {
 	nextID int
 	script string
 	bools  string
+	// DefaultCallback handles callbacks during requests made without an
+	// explicit callback (for example BuiltIn() use while importing).
+	DefaultCallback Callback
 }
 
 // BooleanStrings, when set, returns the localized true and false strings
@@ -341,6 +344,9 @@ func (p *Provider) request(req map[string]any, cb Callback) (*response, error) {
 			return &resp, nil
 		}
 		reply := map[string]any{}
+		if cb == nil {
+			cb = p.DefaultCallback
+		}
 		if cb == nil {
 			reply["callback_error"] = "callbacks are not available"
 		} else {
@@ -486,6 +492,21 @@ func (p *Provider) Close() error {
 	return err
 }
 
+// MaybeNamed is a library import argument written as name=value in the
+// data: it is a named argument if the library accepts that name, otherwise
+// the full string is used positionally.
+type MaybeNamed struct {
+	Name  string
+	Value any
+	Full  any
+}
+
+// PyRepr is the repr of the positional form.
+func (m *MaybeNamed) PyRepr() string { return pyexpr.Repr(m.Full) }
+
+// String is the positional form.
+func (m *MaybeNamed) String() string { return pyexpr.Str(m.Full) }
+
 // Encode converts a Go value into the JSON wire format.
 func Encode(v any) any {
 	switch x := v.(type) {
@@ -539,6 +560,8 @@ func Encode(v any) any {
 		return map[string]any{"__ref__": x.ID}
 	case *pyexpr.Secret:
 		return map[string]any{"__secret__": Encode(x.Value)}
+	case *MaybeNamed:
+		return []any{"__maybe_named__", []any{x.Name, Encode(x.Value), Encode(x.Full)}}
 	case *pyexpr.Datetime:
 		t := x.T
 		return map[string]any{"__datetime__": []any{t.Year(), int(t.Month()), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond() / 1000}}

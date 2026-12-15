@@ -44,7 +44,7 @@ func importLibraryKeyword() *LibKeyword {
 		if err != nil {
 			return nil, err
 		}
-		args, err := r.res.ReplaceList(rawArgs)
+		args, err := r.importArguments(rawArgs)
 		if err != nil {
 			return nil, err
 		}

@@ -29,6 +29,7 @@ func (r *Runner) ensurePython() error {
 	if err != nil {
 		return err
 	}
+	p.DefaultCallback = r.pythonCallback
 	r.python = p
 	return nil
 }
@@ -43,18 +44,7 @@ func (r *Runner) pythonLibrary(name string, args []any) (*Library, error) {
 	if wd, err := os.Getwd(); err == nil {
 		paths = append(paths, wd)
 	}
-	var pos []any
-	var named [][2]any
-	for _, a := range args {
-		if s, ok := a.(string); ok {
-			if n, v, isNamed := splitNamed(s); isNamed && !strings.ContainsAny(n, " ") {
-				named = append(named, [2]any{n, v})
-				continue
-			}
-		}
-		pos = append(pos, a)
-	}
-	handle, kws, err := r.python.Import(name, pos, named, paths)
+	handle, kws, err := r.python.Import(name, args, nil, paths)
 	if err != nil {
 		return nil, err
 	}
