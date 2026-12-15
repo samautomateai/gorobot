@@ -678,14 +678,8 @@ func (r *Runner) runNested(raw []string, skip int) (any, error) {
 	if len(raw) <= skip {
 		return nil, failf("Keyword name cannot be empty.")
 	}
-	vals, rest, err := r.resolveFirst(raw[skip:], 1)
-	if err != nil {
-		return nil, err
-	}
-	if len(vals) == 0 {
-		return nil, failf("Keyword name cannot be empty.")
-	}
-	return r.RunKeywordItems(pyexpr.Str(vals[0]), rest)
+	items := lazyItems(raw[skip:])
+	return r.runKeyword(items[0], items[1:])
 }
 
 func (r *Runner) variableName(raw string) (string, byte, error) {
@@ -962,29 +956,6 @@ func (r *Runner) setScopedVariable(raw []string, scope string) error {
 	}
 	r.Log("INFO", fmt.Sprintf("%c{%s} = %s", ident, name, formatAssigned(ident, v)), false)
 	return nil
-}
-
-func splitAnd(raw []string) [][]string {
-	var out [][]string
-	var cur []string
-	hasAnd := false
-	for _, a := range raw {
-		if a == "AND" {
-			hasAnd = true
-			out = append(out, cur)
-			cur = nil
-			continue
-		}
-		cur = append(cur, a)
-	}
-	out = append(out, cur)
-	if !hasAnd {
-		out = nil
-		for _, a := range raw {
-			out = append(out, []string{a})
-		}
-	}
-	return out
 }
 
 func (r *Runner) expectError(expected, actual string) bool {
@@ -1490,30 +1461,11 @@ func newBuiltIn() *Library {
 			return pyexpr.NewList(a.VarArgs...), nil
 		}),
 		lazy("Set Variable If", "Sets variable based on the given condition.", func(r *Runner, raw []string) (any, error) {
-			for {
-				if len(raw) < 2 {
-					return nil, failf("At least one value is required.")
-				}
-				cond, err := r.res.ReplaceScalar(raw[0])
-				if err != nil {
-					return nil, err
-				}
-				ok, err := r.isTrue(cond)
-				if err != nil {
-					return nil, err
-				}
-				if ok {
-					return r.res.ReplaceScalar(raw[1])
-				}
-				rest := raw[2:]
-				if len(rest) == 0 {
-					return nil, nil
-				}
-				if len(rest) == 1 {
-					return r.res.ReplaceScalar(rest[0])
-				}
-				raw = rest
+			items, err := r.variantItems(raw, 1, 1, "Set Variable If")
+			if err != nil {
+				return nil, err
 			}
+			return r.setVariableIf(items[0].value, items[1:])
 		}),
 		lazy("Set Test Variable", "Makes a variable available everywhere within the scope of the current test.", func(r *Runner, raw []string) (any, error) {
 			return nil, r.setScopedVariable(raw, "Test")
@@ -1958,45 +1910,36 @@ func newBuiltIn() *Library {
 			return nil, r.loopControl("Continue For Loop", KindContinue)
 		}),
 		lazy("Run Keyword", "Executes the given keyword with the given arguments.", func(r *Runner, raw []string) (any, error) {
-			return r.runNested(raw, 0)
-		}),
-		lazy("Run Keywords", "Executes all the given keywords in a sequence.", func(r *Runner, raw []string) (any, error) {
-			var failures []*ExecError
-			for _, group := range splitAnd(raw) {
-				if len(group) == 0 {
-					return nil, failf("Incorrect use of AND.")
-				}
-				_, err := r.runNested(group, 0)
-				if err != nil {
-					e := asExec(err)
-					if e.canContinue(r.failureMode(false)) {
-						failures = append(failures, e)
-						continue
-					}
-					if len(failures) > 0 {
-						return nil, combine(append(failures, e))
-					}
-					return nil, e
-				}
-			}
-			return nil, failuresOrNil(failures)
-		}),
-		lazy("Run Keyword If", "Runs the given keyword with the given arguments, if condition is true.", func(r *Runner, raw []string) (any, error) {
-			return r.runKeywordIf(raw)
-		}),
-		lazy("Run Keyword Unless", "Runs the given keyword with the given arguments if condition is false.", func(r *Runner, raw []string) (any, error) {
-			if len(raw) < 2 {
-				return nil, failf("Keyword 'BuiltIn.Run Keyword Unless' expected at least 2 arguments, got %d.", len(raw))
-			}
-			cond, err := r.res.ReplaceScalar(raw[0])
+			items, err := r.variantItems(raw, 0, 1, "Run Keyword")
 			if err != nil {
 				return nil, err
 			}
-			ok, err := r.isTrue(cond)
+			return r.runKeyword(items[0], items[1:])
+		}),
+		lazy("Run Keywords", "Executes all the given keywords in a sequence.", func(r *Runner, raw []string) (any, error) {
+			calls, err := r.splitRunKeywords(lazyItems(raw))
+			if err != nil {
+				return nil, err
+			}
+			return nil, r.runKeywords(calls)
+		}),
+		lazy("Run Keyword If", "Runs the given keyword with the given arguments, if condition is true.", func(r *Runner, raw []string) (any, error) {
+			items, err := r.variantItems(raw, 1, 2, "Run Keyword If")
+			if err != nil {
+				return nil, err
+			}
+			return r.runKeywordIf(items)
+		}),
+		lazy("Run Keyword Unless", "Runs the given keyword with the given arguments if condition is false.", func(r *Runner, raw []string) (any, error) {
+			items, err := r.variantItems(raw, 1, 2, "Run Keyword Unless")
+			if err != nil {
+				return nil, err
+			}
+			ok, err := r.isTrue(items[0].value)
 			if err != nil || ok {
 				return nil, err
 			}
-			return r.runNested(raw, 1)
+			return r.runKeyword(items[1], items[2:])
 		}),
 		lazy("Run Keyword And Ignore Error", "Runs the given keyword with the given arguments and ignores possible error.", func(r *Runner, raw []string) (any, error) {
 			v, err := r.runNested(raw, 0)
@@ -2091,38 +2034,7 @@ func newBuiltIn() *Library {
 			return nil, &ExecError{Kind: KindReturn, Returns: []any{v}}
 		}),
 		lazy("Repeat Keyword", "Executes the specified keyword multiple times.", func(r *Runner, raw []string) (any, error) {
-			if len(raw) < 2 {
-				return nil, failf("Keyword 'BuiltIn.Repeat Keyword' expected at least 2 arguments, got %d.", len(raw))
-			}
-			rep, err := r.res.ReplaceString(raw[0])
-			if err != nil {
-				return nil, err
-			}
-			times := strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rep)), "times"), "x"))
-			if n, err := strconv.Atoi(strings.TrimSpace(times)); err == nil {
-				for i := 0; i < n; i++ {
-					r.Log("INFO", fmt.Sprintf("Repeating keyword, round %d/%d.", i+1, n), false)
-					if _, err := r.runNested(raw, 1); err != nil {
-						return nil, err
-					}
-				}
-				if n <= 0 {
-					r.Log("INFO", "Keyword '"+raw[1]+"' repeated zero times.", false)
-				}
-				return nil, nil
-			}
-			d, err := ParseTime(rep)
-			if err != nil {
-				return nil, failf("Invalid time string '%s'.", rep)
-			}
-			end := time.Now().Add(d)
-			for i := 1; time.Now().Before(end); i++ {
-				r.Log("INFO", fmt.Sprintf("Repeating keyword, round %d, %s remaining.", i, SecsToTimestr(time.Until(end))), false)
-				if _, err := r.runNested(raw, 1); err != nil {
-					return nil, err
-				}
-			}
-			return nil, nil
+			return nil, r.repeatKeyword(raw)
 		}),
 		lazy("Wait Until Keyword Succeeds", "Runs the specified keyword and retries if it fails.", func(r *Runner, raw []string) (any, error) {
 			return r.waitUntilSucceeds(raw)
@@ -2466,48 +2378,6 @@ func (r *Runner) alterTags(tags []any) {
 	r.refreshTags()
 }
 
-func (r *Runner) runKeywordIf(raw []string) (any, error) {
-	if len(raw) < 2 {
-		return nil, failf("Keyword 'BuiltIn.Run Keyword If' expected at least 2 arguments, got %d.", len(raw))
-	}
-	cond, err := r.res.ReplaceScalar(raw[0])
-	if err != nil {
-		return nil, err
-	}
-	rest := raw[1:]
-	branch := rest
-	var elseIdx = -1
-	for i, a := range rest {
-		if a == "ELSE IF" || a == "ELSE" {
-			elseIdx = i
-			break
-		}
-	}
-	if elseIdx >= 0 {
-		branch = rest[:elseIdx]
-	}
-	ok, err := r.isTrue(cond)
-	if err != nil {
-		return nil, err
-	}
-	if ok {
-		if len(branch) == 0 {
-			return nil, failf("Keyword name cannot be empty.")
-		}
-		return r.runNested(branch, 0)
-	}
-	if elseIdx < 0 {
-		return nil, nil
-	}
-	if rest[elseIdx] == "ELSE" {
-		if len(rest[elseIdx+1:]) == 0 {
-			return nil, failf("Keyword name cannot be empty.")
-		}
-		return r.runNested(rest[elseIdx+1:], 0)
-	}
-	return r.runKeywordIf(rest[elseIdx+1:])
-}
-
 func (r *Runner) runIfTestStatus(raw []string, status, name string) (any, error) {
 	if r.test == nil || r.teardown == 0 {
 		return nil, failf("Keyword '%s' can only be used in test teardown.", name)
@@ -2600,6 +2470,92 @@ func (r *Runner) waitUntilSucceeds(raw []string) (any, error) {
 	}
 }
 
+// repeatKeyword ports BuiltIn.repeat_keyword.
+func (r *Runner) repeatKeyword(raw []string) error {
+	items, err := r.variantItems(raw, 1, 2, "Repeat Keyword")
+	if err != nil {
+		return err
+	}
+	repeat, name, args := items[0].value, items[1], items[2:]
+	call := []argItem{name}
+	call = append(call, args...)
+	count, countErr := repeatCount(repeat, false)
+	if countErr == nil {
+		if count <= 0 {
+			r.Log("INFO", fmt.Sprintf("Keyword '%s' repeated zero times.", itemText(name)), false)
+		}
+		done := int64(0)
+		return r.runRepeated(func() string {
+			done++
+			return fmt.Sprintf("Repeating keyword, round %d/%d.", done, count)
+		}, func() ([]argItem, bool) { return call, done < count })
+	}
+	timeout, ok := repeatTimeout(repeat)
+	if !ok {
+		return countErr
+	}
+	if timeout <= 0 {
+		r.Log("INFO", fmt.Sprintf("Keyword '%s' repeated zero times.", itemText(name)), false)
+	}
+	end := time.Now().Add(timeout)
+	round := 0
+	return r.runRepeated(func() string {
+		round++
+		return fmt.Sprintf("Repeating keyword, round %d, %s remaining.", round, compactTimestr(time.Until(end)))
+	}, func() ([]argItem, bool) { return call, time.Now().Before(end) })
+}
+
+// runRepeated is BuiltIn._run_keywords over repeated calls: continuable
+// failures are collected and execution stops at other failures.
+func (r *Runner) runRepeated(message func() string, next func() ([]argItem, bool)) error {
+	var errs []*ExecError
+	for {
+		call, ok := next()
+		if !ok {
+			break
+		}
+		r.Log("INFO", message(), false)
+		_, err := r.runKeyword(call[0], call[1:])
+		if err == nil {
+			continue
+		}
+		e := asExec(err)
+		if isExecutionPassed(e) {
+			return withEarlierFailures(errs, e)
+		}
+		errs = append(errs, e)
+		if !e.canContinue(r.failureMode(false)) {
+			break
+		}
+	}
+	return failuresOrNil(errs)
+}
+
+// repeatTimeout is BuiltIn._get_repeat_timeout: plain numbers are not
+// accepted as timeouts.
+func repeatTimeout(v any) (time.Duration, bool) {
+	s := pyexpr.Str(v)
+	if _, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
+		return 0, false
+	}
+	switch v.(type) {
+	case int64, float64:
+		return 0, false
+	}
+	d, err := ParseTime(s)
+	if err != nil {
+		return 0, false
+	}
+	return d, true
+}
+
+func itemText(it argItem) string {
+	if it.lazy {
+		return it.raw
+	}
+	return pyexpr.Str(it.value)
+}
+
 // repeatCount ports BuiltIn._get_repeat_count.
 func repeatCount(times any, requirePostfix bool) (int64, error) {
 	t := normName(pyexpr.Str(times))
@@ -2610,9 +2566,6 @@ func repeatCount(times any, requirePostfix bool) (int64, error) {
 		t = t[:len(t)-1]
 	case requirePostfix:
 		return 0, failf("no postfix")
-	}
-	if _, isStr := times.(string); !isStr && !requirePostfix {
-		return ToInteger(times, nil)
 	}
 	return ToInteger(t, nil)
 }

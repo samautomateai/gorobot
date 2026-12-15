@@ -255,3 +255,32 @@ func SecsToTimestr(d time.Duration) string {
 	}
 	return s
 }
+
+// compactTimestr is robot.utils.secs_to_timestr(compact=True).
+func compactTimestr(d time.Duration) string {
+	ms := int64(math.Round(float64(d) / float64(time.Millisecond)))
+	neg := ms < 0
+	if neg {
+		ms = -ms
+	}
+	parts := []struct {
+		n    int64
+		unit string
+	}{
+		{ms / 86400000, "d"}, {ms / 3600000 % 24, "h"}, {ms / 60000 % 60, "min"}, {ms / 1000 % 60, "s"}, {ms % 1000, "ms"},
+	}
+	var out []string
+	for _, p := range parts {
+		if p.n > 0 {
+			out = append(out, fmt.Sprintf("%d%s", p.n, p.unit))
+		}
+	}
+	if len(out) == 0 {
+		return "0s"
+	}
+	s := strings.Join(out, " ")
+	if neg {
+		return "- " + s
+	}
+	return s
+}

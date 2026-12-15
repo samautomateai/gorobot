@@ -164,11 +164,11 @@ func (r *Runner) expandItems(items []argItem, spec ArgSpec, lazy bool) ([]argIte
 			}
 			continue
 		}
+		// Resolved values (for example extra items of list variables given to
+		// run keyword variants, which Robot Framework escapes) are never
+		// named arguments.
 		text, isText := it.raw, it.lazy
-		if !isText {
-			text, isText = it.value.(string)
-		}
-		if isText && it.lazy && isDictVariable(text) {
+		if isText && isDictVariable(text) {
 			named = append(named, namedArg{item: it, dict: true})
 			continue
 		}
