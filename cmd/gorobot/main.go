@@ -341,6 +341,16 @@ func execute(args []string, out, stderr io.Writer) int {
 	c.opts.Console = out
 	c.opts.Listener = console
 	c.opts.OutputDir = outDir
+	c.opts.ResultFiles = map[string]string{}
+	for name, value := range map[string]string{"OUTPUT FILE": c.output, "LOG FILE": c.log, "REPORT FILE": c.report, "DEBUG FILE": ""} {
+		path := resolveOut(value, outDir)
+		if path == "" {
+			path = "NONE"
+		} else if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+		c.opts.ResultFiles[name] = path
+	}
 	r := running.NewRunner(c.opts)
 	result := r.Run(suite)
 	if result.Stats().Total() == 0 && (len(c.opts.Include) > 0 || len(c.opts.Exclude) > 0 || len(c.opts.Tests) > 0 || len(c.opts.Suites) > 0) {

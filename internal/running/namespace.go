@@ -302,7 +302,7 @@ func (r *Runner) importVariableFile(path, name string, args []any, overwrite boo
 		return err
 	}
 	for _, nv := range vars {
-		if _, exists := r.scopes.Global.Get(nv.Name); exists && !overwrite {
+		if _, exists := r.scopes.Global.Get(nv.Name); exists && !overwrite && !r.scopes.IsBuiltin(nv.Name) {
 			continue
 		}
 		if !overwrite && r.reservedVariables[normName(variableDeclBase(nv.Name))] {
@@ -864,7 +864,7 @@ func (r *Runner) resolveVariableSection(vars []syntax.Instruction, source string
 				continue
 			}
 			delete(r.reservedVariables, normName(name))
-			if _, exists := r.scopes.Global.Get(name); exists {
+			if _, exists := r.scopes.Global.Get(name); exists && !r.scopes.IsBuiltin(name) {
 				continue
 			}
 			if _, exists := r.scopes.Suite().Get(name); exists && isResource {
@@ -915,7 +915,23 @@ func (r *Runner) resolveVariableDecl(v syntax.Instruction) (string, any, error) 
 			return "", nil, dataErrorf("Invalid variable '%s': %s", name, err.Error())
 		}
 	}
-	value, err := r.variableValue(name[0], v.Arguments)
+	if strings.Contains(base, "{") {
+		// Names may be based on other variables (RF 7.0).
+		resolved, err := r.res.ReplaceString(base)
+		if err != nil {
+			return "", nil, err
+		}
+		base = resolved
+	}
+	var value any
+	var err error
+	args := v.Arguments
+	if n := len(args); name[0] == '$' && n > 0 && strings.HasPrefix(args[n-1], "separator=") {
+		sep := strings.TrimPrefix(args[n-1], "separator=")
+		value, err = r.scalarValue(args[:n-1], &sep)
+	} else {
+		value, err = r.variableValue(name[0], args)
+	}
 	if err != nil || info == nil {
 		return base, value, err
 	}

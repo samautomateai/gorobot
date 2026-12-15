@@ -255,7 +255,13 @@ func (s *scope) eval(n node) (any, error) {
 		a, err := GetAttr(v, x.name)
 		if m, isModule := v.(*Module); err != nil && isModule && s.env.Import != nil {
 			// Native modules implement a subset: fall back to the real module.
-			if real, ierr := s.env.Import(m.Name); ierr == nil && real != nil {
+			parts := strings.Split(m.Name, ".")
+			if real, ierr := s.env.Import(parts[0]); ierr == nil && real != nil {
+				for _, p := range parts[1:] {
+					if real, ierr = GetAttr(real, p); ierr != nil {
+						return a, err
+					}
+				}
 				return GetAttr(real, x.name)
 			}
 		}

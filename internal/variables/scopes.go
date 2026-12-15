@@ -71,6 +71,8 @@ type Scopes struct {
 	// kwSets holds, per local frame, keyword variables (SetKeyword) that
 	// keywords started from that frame inherit (SetVariables.set_keyword).
 	kwSets map[*Store]*Store
+	// builtins are overridable built-in global variable names (normalized).
+	builtins map[string]bool
 }
 
 type suiteLocal struct {
@@ -82,19 +84,45 @@ type suiteLocal struct {
 func NewScopes() *Scopes {
 	g := NewStore()
 	sep := string(os.PathSeparator)
-	g.Set("/", sep)
-	g.Set(":", string(os.PathListSeparator))
-	g.Set("\\n", "\n")
-	g.Set("SPACE", " ")
-	g.Set("True", true)
-	g.Set("False", false)
-	g.Set("None", nil)
-	g.Set("null", nil)
-	g.Set("TEMPDIR", os.TempDir())
+	s := &Scopes{Global: g, frames: []*Store{NewStore()}, builtins: map[string]bool{}}
+	s.SetBuiltin("/", sep)
+	s.SetBuiltin(":", string(os.PathListSeparator))
+	s.SetBuiltin("\\n", "\n")
+	s.SetBuiltin("SPACE", " ")
+	s.SetBuiltin("True", true)
+	s.SetBuiltin("False", false)
+	s.SetBuiltin("None", nil)
+	s.SetBuiltin("null", nil)
+	s.SetBuiltin("TEMPDIR", os.TempDir())
 	if wd, err := os.Getwd(); err == nil {
-		g.Set("EXECDIR", wd)
+		s.SetBuiltin("EXECDIR", wd)
 	}
-	return &Scopes{Global: g, frames: []*Store{NewStore()}}
+	return s
+}
+
+// SetBuiltin sets a built-in global variable (GlobalVariableValue) that
+// Variables sections, resources and variable files may override.
+func (s *Scopes) SetBuiltin(name string, v any) {
+	s.Global.Set(name, v)
+	if s.builtins == nil {
+		s.builtins = map[string]bool{}
+	}
+	s.builtins[Normalize(name)] = true
+}
+
+// SetCommandLine sets a global variable from the command line; it is not
+// overridable by test data.
+func (s *Scopes) SetCommandLine(name string, v any) {
+	s.Global.Set(name, v)
+	delete(s.builtins, Normalize(name))
+}
+
+// IsBuiltin tells whether a global variable is still the built-in value.
+func (s *Scopes) IsBuiltin(name string) bool {
+	if m, ok := Search(name, 0); ok && m.Start == 0 && m.End == len(name) {
+		name = m.Base
+	}
+	return s.builtins[Normalize(name)]
 }
 
 // Current returns the store that receives local assignments.

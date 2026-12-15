@@ -19,12 +19,15 @@ import (
 
 // Options configure execution.
 type Options struct {
-	Include       []string
-	Exclude       []string
-	Tests         []string
-	Suites        []string
-	Variables     []string // NAME:value
-	LogLevel      string
+	Include   []string
+	Exclude   []string
+	Tests     []string
+	Suites    []string
+	Variables []string // NAME:value
+	LogLevel  string
+	// ResultFiles are ${OUTPUT FILE}, ${LOG FILE}, ${REPORT FILE} and
+	// ${DEBUG FILE}: absolute paths or NONE.
+	ResultFiles   map[string]string
 	Skip          []string
 	SkipOnFailure []string
 	ExitOnFailure bool
@@ -117,19 +120,32 @@ func NewRunner(opts Options) *Runner {
 	r.threshold = levels[lvl]
 	r.initialThreshold = r.threshold
 	r.builtin = newBuiltIn()
+	// Built-in variables (GlobalVariableValue) come first: command line
+	// variables and Variables sections may override them.
+	outDir := opts.OutputDir
+	if abs, err := filepath.Abs(outDir); err == nil && outDir != "" {
+		outDir = abs
+	}
+	r.scopes.SetBuiltin("OUTPUT DIR", outDir)
+	for _, name := range []string{"OUTPUT FILE", "LOG FILE", "REPORT FILE", "DEBUG FILE"} {
+		value := "NONE"
+		if v, ok := opts.ResultFiles[name]; ok {
+			value = v
+		}
+		r.scopes.SetBuiltin(name, value)
+	}
+	r.scopes.SetBuiltin("LOG LEVEL", lvl)
+	for _, name := range prevTestVariables {
+		r.scopes.SetBuiltin(name, "")
+	}
+	r.scopes.SetBuiltin("OPTIONS", optionsVariable(opts, false))
 	for _, nv := range opts.GlobalValues {
-		r.scopes.Global.Set(nv.Name, nv.Value)
+		r.scopes.SetCommandLine(nv.Name, nv.Value)
 	}
 	for _, v := range opts.Variables {
 		name, value, _ := strings.Cut(v, ":")
-		r.scopes.Global.Set(name, value)
+		r.scopes.SetCommandLine(name, value)
 	}
-	r.scopes.Global.Set("OUTPUT DIR", opts.OutputDir)
-	r.scopes.Global.Set("LOG LEVEL", lvl)
-	for _, name := range prevTestVariables {
-		r.scopes.Global.Set(name, "")
-	}
-	r.scopes.Global.Set("OPTIONS", optionsVariable(opts, false))
 	return r
 }
 
@@ -1735,12 +1751,24 @@ func handleListAndDict(value any, ident byte) (any, error) {
 
 func (r *Runner) assignOne(target string, value any) error {
 	m, _ := variables.Search(target, 0)
-	if len(m.Items) > 0 {
-		return r.itemAssign(target, m, value)
-	}
 	// The type is split before variables in the name are resolved, so it can
 	// never come from a variable (search_variable(parse_type=True)).
 	rawBase, rawType := splitTyped(m.Base)
+	if len(m.Items) > 0 {
+		if rawType != "" {
+			info, terr := TypeFromVariable(m.Identifier, rawType)
+			if terr != nil {
+				return failf("%s", terr.Error())
+			}
+			converted, cerr := convertNamed(info, value, nil, "Return value")
+			if cerr != nil {
+				return cerr
+			}
+			value = converted
+			m.Base = rawBase
+		}
+		return r.itemAssign(target, m, value)
+	}
 	// ReturnValueResolver converts typed values before assignment.
 	if rawType != "" {
 		info, terr := TypeFromVariable(m.Identifier, rawType)
@@ -2063,7 +2091,7 @@ func varOptions(name string, args []string) (values []string, scope, separator *
 func varErrors(name string, values []string, scope *string) []string {
 	var errs []string
 	clean := strings.TrimSpace(strings.TrimSuffix(name, "="))
-	if !variables.IsAssign(clean, false) || strings.Contains(clean, "[") {
+	if !variables.IsAssign(clean, false) {
 		return []string{fmt.Sprintf("Invalid variable name '%s'.", name)}
 	}
 	if clean[0] == '&' {

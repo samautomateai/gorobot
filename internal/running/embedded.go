@@ -39,6 +39,11 @@ func ParseEmbedded(name string) (*EmbeddedArgs, error) {
 			break
 		}
 		arg, typ, pattern, hasPattern := parseEmbeddedArg(m.Base)
+		if typ != "" {
+			if _, err := TypeFromVariable('$', typ); err != nil {
+				return nil, fmt.Errorf("Invalid embedded argument '%s': %s", name[m.Start:m.End], err.Error()) //lint:ignore ST1005 Robot Framework message
+			}
+		}
 		e.Args = append(e.Args, arg)
 		e.Types = append(e.Types, typ)
 		if hasPattern {
