@@ -60,7 +60,7 @@ func defaultRepr(v any) string {
 }
 
 func argDocs(spec ArgSpec, types map[string]string) []ArgDoc {
-	var out []ArgDoc
+	out := []ArgDoc{}
 	mk := func(name, kind string, def any, hasDef bool) ArgDoc {
 		base, typ := splitTyped(name)
 		if t, ok := types[base]; ok && typ == "" {

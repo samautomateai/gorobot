@@ -86,6 +86,11 @@ Bad Formatter
 Set Log Level
     ${old}=    Set Log Level    DEBUG
     Should Be Equal    ${old}    INFO
+    ${old}=    Reset Log Level
+    Should Be Equal    ${old}    DEBUG
+    Set Test Metadata    k    v
+    Set Test Metadata    k    w    append=True
+    Set Task Metadata    k2    x
     Set Log Level    INFO
 Bad Set Log Level
     Set Log Level    nope

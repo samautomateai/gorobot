@@ -69,29 +69,31 @@ const maxDepth = 100
 
 // Runner executes suites natively.
 type Runner struct {
-	opts        Options
-	scopes      *variables.Scopes
-	res         *variables.Resolver
-	ns          *Namespace
-	builtin     *Library
-	stack       []*Result
-	errors      Errors
-	fatal       bool
-	stopped     bool
-	threshold   int
-	kwStack     []*UserKeyword
-	depth       int
-	ctx         context.Context
-	timeoutMsg  string
-	test        *TestResult
-	testModel   *Test
-	suite       *SuiteResult
-	suiteModel  *Suite
-	prevTest    [3]string
-	teardown    int
-	template    string
-	testMessage *string
-	python      *pybridge.Provider
+	opts      Options
+	scopes    *variables.Scopes
+	res       *variables.Resolver
+	ns        *Namespace
+	builtin   *Library
+	stack     []*Result
+	errors    Errors
+	fatal     bool
+	stopped   bool
+	threshold int
+	// initialThreshold is the log level given on the command line.
+	initialThreshold int
+	kwStack          []*UserKeyword
+	depth            int
+	ctx              context.Context
+	timeoutMsg       string
+	test             *TestResult
+	testModel        *Test
+	suite            *SuiteResult
+	suiteModel       *Suite
+	prevTest         [3]string
+	teardown         int
+	template         string
+	testMessage      *string
+	python           *pybridge.Provider
 	// extraListeners are listeners loaded from --listener (Python).
 	extraListeners []Listener
 	inListener     bool
@@ -106,6 +108,7 @@ func NewRunner(opts Options) *Runner {
 	r.res = &variables.Resolver{Scopes: r.scopes}
 	lvl, _, _ := strings.Cut(strings.ToUpper(opts.LogLevel), ":")
 	r.threshold = levels[lvl]
+	r.initialThreshold = r.threshold
 	r.builtin = newBuiltIn()
 	for _, nv := range opts.GlobalValues {
 		r.scopes.Global.Set(nv.Name, nv.Value)

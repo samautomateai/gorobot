@@ -251,7 +251,7 @@ func removeMatching(root *Element, targets map[*Element]bool, keepTail bool) {
 
 func xmlKeywords() []*running.LibKeyword {
 	return []*running.LibKeyword{
-		k("Parse XML", "source, keep_clark_notation=False, strip_namespaces=False", "Parses the given XML file or string into an element structure.", func(r *running.Runner, a *running.Bound) (any, error) {
+		k("Parse Xml", "source, keep_clark_notation=False, strip_namespaces=False", "Parses the given XML file or string into an element structure.", func(r *running.Runner, a *running.Bound) (any, error) {
 			strip := running.IsTruthy(a.Get("strip_namespaces"))
 			src := a.Get("source")
 			s := pyexpr.Str(src)
@@ -273,6 +273,25 @@ func xmlKeywords() []*running.LibKeyword {
 				return nil, fail("ParseError: %v", err)
 			}
 			return el, nil
+		}),
+		k("Evaluate Xpath", "source, expression, context=.", "Evaluates the given xpath expression and returns results.", func(r *running.Runner, a *running.Bound) (any, error) {
+			_, ctx, err := findOne(a.Get("source"), a.Str("context"))
+			if err != nil {
+				return nil, err
+			}
+			expr := strings.TrimSpace(a.Str("expression"))
+			if strings.HasPrefix(expr, "count(") && strings.HasSuffix(expr, ")") {
+				els, err := newPathCtx(ctx).find(ctx, expr[6:len(expr)-1])
+				if err != nil {
+					return nil, fail("%v", err)
+				}
+				return float64(len(els)), nil
+			}
+			els, err := newPathCtx(ctx).find(ctx, expr)
+			if err != nil {
+				return nil, fail("%v", err)
+			}
+			return elementList(els), nil
 		}),
 		k("Get Element", "source, xpath=.", "Returns an element in the source matching the xpath.", func(r *running.Runner, a *running.Bound) (any, error) {
 			_, el, err := findOne(a.Get("source"), xpathArg(a))
@@ -593,7 +612,7 @@ func xmlKeywords() []*running.LibKeyword {
 			r.Log(a.Str("level"), s, false)
 			return s, nil
 		}),
-		k("Save XML", "source, path, encoding=UTF-8", "Saves the given element to the specified file.", func(r *running.Runner, a *running.Bound) (any, error) {
+		k("Save Xml", "source, path, encoding=UTF-8", "Saves the given element to the specified file.", func(r *running.Runner, a *running.Bound) (any, error) {
 			el, err := xmlSource(a.Get("source"))
 			if err != nil {
 				return nil, err

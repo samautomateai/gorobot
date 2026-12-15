@@ -378,6 +378,35 @@ func osKeywords() []*running.LibKeyword {
 		k("Move File", "source, destination", "Moves the source file into the destination.", func(r *running.Runner, a *running.Bound) (any, error) {
 			return copyOrMove(r, a.Str("source"), a.Str("destination"), true)
 		}),
+		k("Copy Files", "*sources_and_destination", "Copies specified files to the target directory.", func(r *running.Runner, a *running.Bound) (any, error) {
+			return copyOrMoveFiles(r, a.VarArgs, false)
+		}),
+		k("Move Files", "*sources_and_destination", "Moves specified files to the target directory.", func(r *running.Runner, a *running.Bound) (any, error) {
+			return copyOrMoveFiles(r, a.VarArgs, true)
+		}),
+		k("Set Modified Time", "path, mtime", "Sets the file modification and access times.", func(r *running.Runner, a *running.Bound) (any, error) {
+			p := absPath(a.Str("path"))
+			st, err := os.Stat(p)
+			if err != nil || st.IsDir() {
+				return nil, fail("File '%s' does not exist.", p)
+			}
+			t, err := modifiedTime(a.Get("mtime"))
+			if err != nil {
+				return nil, err
+			}
+			return nil, os.Chtimes(p, t, t)
+		}),
+		k("Log Environment Variables", "level=INFO", "Logs all environment variables using the given log level.", func(r *running.Runner, a *running.Bound) (any, error) {
+			env := os.Environ()
+			sort.Strings(env)
+			d := pyexpr.NewDict()
+			for _, kv := range env {
+				key, v, _ := strings.Cut(kv, "=")
+				r.Log(a.Str("level"), key+" = "+v, false)
+				d.Set(key, v)
+			}
+			return d, nil
+		}),
 		k("Copy Directory", "source, destination", "Copies the source directory into the destination.", func(r *running.Runner, a *running.Bound) (any, error) {
 			src, dst := absPath(a.Str("source")), absPath(a.Str("destination"))
 			if !isDir(src) {
@@ -674,4 +703,58 @@ func waitPath(a *running.Bound, created bool) (any, error) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+func copyOrMoveFiles(r *running.Runner, args []any, move bool) (any, error) {
+	if len(args) < 2 {
+		return nil, fail("Must contain destination and at least one source.")
+	}
+	dest := absPath(pyexpr.Str(args[len(args)-1]))
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return nil, fail("%v", err)
+	}
+	var sources []string
+	for _, a := range args[:len(args)-1] {
+		matches := globPaths(pyexpr.Str(a))
+		if len(matches) == 0 {
+			return nil, fail("No matching source paths found.")
+		}
+		sources = append(sources, matches...)
+	}
+	for _, s := range sources {
+		if _, err := copyOrMove(r, s, dest+string(filepath.Separator), move); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
+func modifiedTime(v any) (time.Time, error) {
+	s := strings.TrimSpace(pyexpr.Str(v))
+	if strings.EqualFold(s, "NOW") {
+		return time.Now(), nil
+	}
+	if strings.EqualFold(s, "UTC") {
+		return time.Now().UTC(), nil
+	}
+	if strings.HasPrefix(strings.ToUpper(s), "NOW") {
+		rest := strings.ReplaceAll(s[3:], " ", "")
+		d, err := running.ParseTime(rest[1:])
+		if err != nil || rest == "" {
+			return time.Time{}, fail("Invalid time format '%s'.", s)
+		}
+		if rest[0] == '-' {
+			d = -d
+		}
+		return time.Now().Add(d), nil
+	}
+	if n, err := pyexpr.ToFloat(s); err == nil {
+		f := n.(float64)
+		return time.Unix(0, int64(f*1e9)), nil
+	}
+	t, err := time.ParseInLocation("2006-01-02 15:04:05", s, time.Local)
+	if err != nil {
+		return time.Time{}, fail("Invalid time format '%s'.", s)
+	}
+	return t, nil
 }

@@ -315,6 +315,12 @@ Extras
     Terminate Process
     Start Process    sleep 5    shell=True
     Terminate All Processes    kill=True
+    Start Process    sleep 5    shell=True    alias=sig
+    ${obj}=    Get Process Object    sig
+    Send Signal To Process    SIGKILL    sig
+    Wait For Process    sig
+    ${obj}=    Get Process Object    sig
+    Run Keyword And Expect Error    Unsupported signal*    Send Signal To Process    WHAT    sig
     Switch Process    sleeper
     Run Keyword And Expect Error    Non-existing index or alias 'nope'.    Switch Process    nope
     ${r}=    Run Process    echo $GR_TEST    shell=True    env:GR_TEST=v    cwd=${CURDIR}
@@ -339,5 +345,61 @@ Extras
 	}
 	if args, _ := splitCommandLine(`a\ b c`); len(args) != 2 {
 		t.Fatalf("escape split: %v", args)
+	}
+}
+
+func TestNewerKeywords(t *testing.T) {
+	dir := t.TempDir()
+	src := `*** Settings ***
+Library    OperatingSystem
+Library    Process
+Library    XML
+
+*** Test Cases ***
+New Keywords
+    Create File    ${CURDIR}${/}a.txt    a
+    Create File    ${CURDIR}${/}b.txt    b
+    Copy Files    ${CURDIR}${/}a.txt    ${CURDIR}${/}b.txt    ${CURDIR}${/}copies
+    File Should Exist    ${CURDIR}${/}copies${/}b.txt
+    Move Files    ${CURDIR}${/}copies${/}*.txt    ${CURDIR}${/}moved
+    File Should Exist    ${CURDIR}${/}moved${/}a.txt
+    Run Keyword And Expect Error    Must contain*    Copy Files    x
+    Run Keyword And Expect Error    No matching*    Copy Files    ${CURDIR}${/}nope*    ${CURDIR}${/}d
+    Set Modified Time    ${CURDIR}${/}a.txt    1600000000
+    ${e}=    Get Modified Time    ${CURDIR}${/}a.txt    epoch
+    Should Be Equal    ${e}    ${1600000000}
+    Set Modified Time    ${CURDIR}${/}a.txt    NOW
+    Set Modified Time    ${CURDIR}${/}a.txt    NOW - 1 day
+    Set Modified Time    ${CURDIR}${/}a.txt    UTC
+    Set Modified Time    ${CURDIR}${/}a.txt    2020-01-01 10:00:00
+    Run Keyword And Expect Error    Invalid time format*    Set Modified Time    ${CURDIR}${/}a.txt    bad
+    Run Keyword And Expect Error    Invalid time format*    Set Modified Time    ${CURDIR}${/}a.txt    NOW+
+    Run Keyword And Expect Error    *does not exist*    Set Modified Time    ${CURDIR}${/}none    NOW
+    ${env}=    Log Environment Variables
+    ${c}=    Evaluate Xpath    <r><a/><a/></r>    count(a)
+    Should Be Equal    ${c}    ${2.0}
+    ${els}=    Evaluate Xpath    <r><a/><a/></r>    a
+    Length Should Be    ${els}    2
+    Run Keyword And Expect Error    *SyntaxError*    Evaluate Xpath    <r/>    count(/x)
+    Run Keyword And Expect Error    *SyntaxError*    Evaluate Xpath    <r/>    /x
+`
+	p := filepath.Join(dir, "n.robot")
+	writeTestFile(p, src)
+	for name, tr := range run(t, p) {
+		if tr.Status != running.PASS {
+			t.Errorf("%s: %s", name, tr.Message)
+		}
+	}
+	if _, err := parseSignal("SIGTERM"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseSignal(int64(9)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseSignal("15"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseSignal("NOPE"); err == nil {
+		t.Fatal("bad signal")
 	}
 }

@@ -620,15 +620,22 @@ func newBuiltIn() *Library {
 			if !ok {
 				return nil, failf("Invalid log level '%s'.", a.Str("level"))
 			}
-			old := "INFO"
-			for name, v := range levels {
-				if v == r.threshold {
-					old = name
-				}
-			}
+			old := levelName(r.threshold)
 			r.threshold = n
 			r.scopes.SetGlobal("LOG LEVEL", lvl)
 			return old, nil
+		}),
+		kw("Reset Log Level", "", "Resets the log level to the value it was originally.", func(r *Runner, a *Bound) (any, error) {
+			old := levelName(r.threshold)
+			r.threshold = r.initialThreshold
+			r.scopes.SetGlobal("LOG LEVEL", levelName(r.threshold))
+			return old, nil
+		}),
+		kw("Set Test Metadata", "name, value, append=False, separator=' '", "Sets metadata for the current test.", func(r *Runner, a *Bound) (any, error) {
+			return nil, r.setTestMetadata(a)
+		}),
+		kw("Set Task Metadata", "name, value, append=False, separator=' '", "Sets metadata for the current task.", func(r *Runner, a *Bound) (any, error) {
+			return nil, r.setTestMetadata(a)
 		}),
 		kw("Fail", "msg=None, *tags", "Fails the test with the given message and optionally alters its tags.", func(r *Runner, a *Bound) (any, error) {
 			r.alterTags(a.VarArgs)
@@ -2056,4 +2063,31 @@ func (r *Runner) console(text string, noNewline bool) {
 		return
 	}
 	fmt.Fprintln(w, text)
+}
+
+func levelName(n int) string {
+	for name, v := range levels {
+		if v == n {
+			return name
+		}
+	}
+	return "INFO"
+}
+
+func (r *Runner) setTestMetadata(a *Bound) error {
+	if r.test == nil {
+		return failf("'Set Test Metadata' keyword cannot be used in suite setup or teardown.")
+	}
+	name, value := a.Str("name"), a.Str("value")
+	for i, m := range r.test.Metadata {
+		if normName(m[0]) == normName(name) {
+			if a.Bool("append") && m[1] != "" {
+				value = m[1] + a.Str("separator") + value
+			}
+			r.test.Metadata[i][1] = value
+			return nil
+		}
+	}
+	r.test.Metadata = append(r.test.Metadata, [2]string{name, value})
+	return nil
 }

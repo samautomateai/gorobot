@@ -6,8 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/samautomateai/gorobot/internal/pyexpr"
@@ -373,6 +375,35 @@ func (l *processLib) keywords() []*running.LibKeyword {
 			l.current = p
 			return nil, nil
 		}),
+		k("Get Process Object", "handle=None", "Return the underlying process object.", func(r *running.Runner, a *running.Bound) (any, error) {
+			pr, err := l.find(a.Get("handle"))
+			if err != nil {
+				return nil, err
+			}
+			d := pyexpr.NewDict()
+			d.Set("pid", int64(pr.cmd.Process.Pid))
+			d.Set("args", strings.Join(pr.cmd.Args, " "))
+			if !pr.running() {
+				d.Set("returncode", int64(pr.cmd.ProcessState.ExitCode()))
+			} else {
+				d.Set("returncode", nil)
+			}
+			return d, nil
+		}),
+		k("Send Signal To Process", "signal, handle=None, group=False", "Sends the given signal to the specified process.", func(r *running.Runner, a *running.Bound) (any, error) {
+			pr, err := l.find(a.Get("handle"))
+			if err != nil {
+				return nil, err
+			}
+			sig, err := parseSignal(a.Get("signal"))
+			if err != nil {
+				return nil, err
+			}
+			if err := pr.cmd.Process.Signal(sig); err != nil {
+				return nil, fail("Sending signal failed: %v", err)
+			}
+			return nil, nil
+		}),
 		k("Split Command Line", "args, escaping=False", "Splits command line string into a list of arguments.", func(r *running.Runner, a *running.Bound) (any, error) {
 			parts, err := splitCommandLine(a.Str("args"))
 			if err != nil {
@@ -408,4 +439,20 @@ func quoteArg(s string) string {
 		return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
 	}
 	return s
+}
+
+var signalNames = map[string]syscall.Signal{"INT": syscall.SIGINT, "TERM": syscall.SIGTERM, "KILL": syscall.SIGKILL}
+
+func parseSignal(v any) (os.Signal, error) {
+	if n, ok := v.(int64); ok {
+		return syscall.Signal(n), nil
+	}
+	s := strings.ToUpper(strings.TrimPrefix(strings.ToUpper(pyexpr.Str(v)), "SIG"))
+	if n, err := strconv.Atoi(s); err == nil {
+		return syscall.Signal(n), nil
+	}
+	if sig, ok := signalNames[s]; ok {
+		return sig, nil
+	}
+	return nil, fail("Unsupported signal '%s'.", pyexpr.Str(v))
 }

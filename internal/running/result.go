@@ -76,6 +76,7 @@ func (r *Result) Children() []*Result {
 
 // TestResult is the outcome of a test.
 type TestResult struct {
+	Metadata [][2]string
 	ID       string
 	Name     string
 	Doc      string
