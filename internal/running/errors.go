@@ -65,6 +65,16 @@ func (e *ExecError) canContinue(mode bool) bool {
 }
 
 func combine(errs []*ExecError) *ExecError {
+	// ExecutionFailed.get_errors: combined failures contribute their parts.
+	var flat []*ExecError
+	for _, e := range errs {
+		if len(e.Errors) > 0 {
+			flat = append(flat, e.Errors...)
+		} else {
+			flat = append(flat, e)
+		}
+	}
+	errs = flat
 	if len(errs) == 1 {
 		return errs[0]
 	}

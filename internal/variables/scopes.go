@@ -68,6 +68,9 @@ type Scopes struct {
 	// suiteLocals holds, per suite, test variables set on suite level
 	// (outside tests) and the suite values they replaced, which tests see.
 	suiteLocals []map[string]suiteLocal
+	// kwSets holds, per local frame, keyword variables (SetKeyword) that
+	// keywords started from that frame inherit (SetVariables.set_keyword).
+	kwSets map[*Store]*Store
 }
 
 type suiteLocal struct {
@@ -134,10 +137,36 @@ func (s *Scopes) EndTest() {
 }
 
 // StartKeyword enters a new local scope for a user keyword.
-func (s *Scopes) StartKeyword() { s.frames = append(s.frames, NewStore()) }
+func (s *Scopes) StartKeyword() {
+	frame := NewStore()
+	if set := s.kwSets[s.Current()]; set != nil {
+		for k, e := range set.data {
+			frame.data[k] = e
+		}
+		s.kwSets[frame] = set.Copy()
+	}
+	s.frames = append(s.frames, frame)
+}
+
+// SetKeyword assigns in the current local scope so that keywords started
+// from it see the variable too (VariableScopes.set_keyword).
+func (s *Scopes) SetKeyword(name string, v any) {
+	cur := s.Current()
+	cur.Set(name, v)
+	if s.kwSets == nil {
+		s.kwSets = map[*Store]*Store{}
+	}
+	if s.kwSets[cur] == nil {
+		s.kwSets[cur] = NewStore()
+	}
+	s.kwSets[cur].Set(name, v)
+}
 
 // EndKeyword leaves a user keyword scope.
-func (s *Scopes) EndKeyword() { s.frames = s.frames[:len(s.frames)-1] }
+func (s *Scopes) EndKeyword() {
+	delete(s.kwSets, s.Current())
+	s.frames = s.frames[:len(s.frames)-1]
+}
 
 // Suite returns the current suite store (or global outside suites).
 func (s *Scopes) Suite() *Store {
@@ -502,6 +531,28 @@ func (r *Resolver) replaceParts(s string) (any, error) {
 		b.WriteString(SafeStr(p))
 	}
 	return b.String(), nil
+}
+
+// ReplaceStringIgnoreErrors is replace_string(..., ignore_errors=True):
+// variables that cannot be resolved are kept as they are written.
+func (r *Resolver) ReplaceStringIgnoreErrors(s string) string {
+	var b strings.Builder
+	pos := 0
+	for {
+		m, ok := Search(s, pos)
+		if !ok {
+			b.WriteString(Unescape(s[pos:]))
+			return SafeStr(b.String())
+		}
+		b.WriteString(Unescape(s[pos:m.Start]))
+		v, err := r.Resolve(m)
+		if err != nil {
+			b.WriteString(Unescape(s[m.Start:m.End]))
+		} else {
+			b.WriteString(SafeStr(v))
+		}
+		pos = m.End
+	}
 }
 
 // ReplaceString replaces all variables in s; the result is always a string

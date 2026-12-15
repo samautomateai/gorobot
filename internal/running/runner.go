@@ -120,6 +120,10 @@ func NewRunner(opts Options) *Runner {
 	}
 	r.scopes.Global.Set("OUTPUT DIR", opts.OutputDir)
 	r.scopes.Global.Set("LOG LEVEL", lvl)
+	for _, name := range prevTestVariables {
+		r.scopes.Global.Set(name, "")
+	}
+	r.scopes.Global.Set("OPTIONS", optionsVariable(opts, false))
 	return r
 }
 
@@ -226,14 +230,13 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *
 	r.setSuiteVariables(s, res)
 	r.setVariableSection(s.Resource.Variables, s.Source, false)
 	r.handleImports(r.ns, s.Resource)
-	if doc, err := r.res.ReplaceString(s.Doc); err == nil {
-		res.Doc = doc
-	}
+	res.Doc = r.res.ReplaceStringIgnoreErrors(s.Doc)
+	resolved := make([][2]string, len(res.Metadata))
 	for i, m := range res.Metadata {
-		if v, err := r.res.ReplaceString(m[1]); err == nil {
-			res.Metadata[i][1] = v
-		}
+		resolved[i] = [2]string{r.res.ReplaceStringIgnoreErrors(m[0]), r.res.ReplaceStringIgnoreErrors(m[1])}
 	}
+	res.Metadata = resolved
+	r.setSuiteDocAndMetadata(res)
 	for _, l := range r.listeners() {
 		l.StartSuite(s, res)
 	}
@@ -261,7 +264,7 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *
 	}
 	if parentFailure == "" && s.Teardown != nil {
 		r.scopes.SetSuite("SUITE STATUS", suiteStatus(res))
-		r.scopes.SetSuite("SUITE MESSAGE", res.Message)
+		r.scopes.SetSuite("SUITE MESSAGE", fullSuiteMessage(res))
 		res.Teardown = r.runFixture(s.Teardown, "TEARDOWN")
 		if res.Teardown.Status == FAIL {
 			if res.Message != "" {
@@ -276,9 +279,34 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure string) *
 	for _, l := range r.listeners() {
 		l.EndSuite(s, res)
 	}
+	// ExecutionContext.end_suite promotes the previous test to global scope.
+	for _, name := range prevTestVariables {
+		v, _ := r.scopes.Get(name)
+		r.scopes.SetGlobal(name, v)
+	}
 	r.scopes.EndSuite()
 	r.suite, r.suiteModel, r.ns = prevSuite, prevModel, prevNS
 	return res
+}
+
+// fullSuiteMessage is TestSuite.full_message: the message and statistics.
+func fullSuiteMessage(s *SuiteResult) string {
+	st := s.Stats()
+	kind := "test"
+	if s.RPA {
+		kind = "task"
+	}
+	if st.Total() != 1 {
+		kind += "s"
+	}
+	stat := fmt.Sprintf("%d %s, %d passed, %d failed", st.Total(), kind, st.Pass, st.Fail)
+	if st.Skip > 0 {
+		stat += fmt.Sprintf(", %d skipped", st.Skip)
+	}
+	if s.Message == "" {
+		return stat
+	}
+	return s.Message + "\n\n" + stat
 }
 
 func suiteStatus(s *SuiteResult) string {
@@ -295,18 +323,26 @@ func suiteStatus(s *SuiteResult) string {
 }
 
 func (r *Runner) setSuiteVariables(s *Suite, res *SuiteResult) {
+	if res.Parent == nil {
+		r.scopes.Global.Set("OPTIONS", optionsVariable(r.opts, s.RPA))
+	}
+	r.setSuiteDocAndMetadata(res)
 	st := r.scopes.Suite()
 	st.Set("SUITE NAME", res.LongName())
 	st.Set("SUITE SOURCE", s.Source)
-	st.Set("SUITE DOCUMENTATION", s.Doc)
-	md := pyexpr.NewDict()
-	for _, m := range s.Metadata {
-		md.Set(m[0], m[1])
-	}
-	st.Set("SUITE METADATA", md)
 	if s.Source != "" {
 		r.scopes.Suite().Set("CURDIR", filepath.Dir(s.Source))
 	}
+}
+
+func (r *Runner) setSuiteDocAndMetadata(res *SuiteResult) {
+	st := r.scopes.Suite()
+	st.Set("SUITE DOCUMENTATION", res.Doc)
+	md := pyexpr.NewDict()
+	for _, m := range res.Metadata {
+		md.Set(m[0], m[1])
+	}
+	st.Set("SUITE METADATA", md)
 }
 
 func (r *Runner) computeTags(t *Test) []string {
@@ -368,21 +404,10 @@ func (r *Runner) runTest(t *Test, suite *SuiteResult, parentFailure, parentSkip 
 	r.testMessage = &msg
 	r.scopes.StartTest()
 	res.Tags = r.computeTags(t)
-	if v, err := r.res.ReplaceString(t.Name); err == nil {
-		res.Name = v
-	}
-	if v, err := r.res.ReplaceString(t.Doc); err == nil {
-		res.Doc = v
-	}
+	res.Name = r.res.ReplaceStringIgnoreErrors(t.Name)
+	res.Doc = r.res.ReplaceStringIgnoreErrors(t.Doc)
 	for _, m := range t.Metadata {
-		name, value := m[0], m[1]
-		if v, err := r.res.ReplaceString(name); err == nil {
-			name = v
-		}
-		if v, err := r.res.ReplaceString(value); err == nil {
-			value = v
-		}
-		res.setMetadata(name, value)
+		res.setMetadata(r.res.ReplaceStringIgnoreErrors(m[0]), r.res.ReplaceStringIgnoreErrors(m[1]))
 	}
 	r.setTestVariables(res)
 	for _, l := range r.listeners() {
@@ -405,26 +430,54 @@ func (r *Runner) runTest(t *Test, suite *SuiteResult, parentFailure, parentSkip 
 		l.EndTest(t, res)
 	}
 	r.scopes.EndTest()
+	// ExecutionContext.end_test.
+	for i, name := range prevTestVariables {
+		r.scopes.SetSuite(name, r.prevTest[i])
+	}
 	r.test, r.testModel = nil, nil
 	return res
 }
 
+// setTestVariables is ExecutionContext.start_test.
 func (r *Runner) setTestVariables(res *TestResult) {
 	tags := make([]any, len(res.Tags))
 	for i, t := range res.Tags {
 		tags[i] = t
 	}
-	st := r.scopes.Current()
-	for _, name := range []string{"TEST NAME"} {
-		r.scopes.SetTest(name, res.Name)
+	md := pyexpr.NewDict()
+	for _, m := range res.Metadata {
+		md.Set(m[0], m[1])
 	}
-	r.scopes.SetTest("TEST TAGS", pyexpr.NewList(tags...))
-	r.scopes.SetTest("TEST DOCUMENTATION", res.Doc)
-	_ = st
-	r.scopes.SetTest("PREV TEST NAME", r.prevTest[0])
-	r.scopes.SetTest("PREV TEST STATUS", r.prevTest[1])
-	r.scopes.SetTest("PREV TEST MESSAGE", r.prevTest[2])
+	r.scopes.SetTest("TEST_NAME", res.Name)
+	r.scopes.SetTest("TEST_DOCUMENTATION", res.Doc)
+	r.scopes.SetTest("TEST_METADATA", md)
+	r.scopes.SetTest("TEST_TAGS", pyexpr.NewList(tags...))
 }
+
+// optionsVariable is the ${OPTIONS} DotDict of selected command line options.
+func optionsVariable(opts Options, rpa bool) *pyexpr.Dict {
+	list := func(items []string) *pyexpr.List {
+		out := make([]any, len(items))
+		for i, it := range items {
+			out[i] = it
+		}
+		return pyexpr.NewList(out...)
+	}
+	width := opts.ConsoleWidth
+	if width == 0 {
+		width = 78
+	}
+	d := pyexpr.NewDict()
+	d.Set("rpa", rpa)
+	d.Set("include", list(opts.Include))
+	d.Set("exclude", list(opts.Exclude))
+	d.Set("skip", list(opts.Skip))
+	d.Set("skip_on_failure", list(opts.SkipOnFailure))
+	d.Set("console_width", int64(width))
+	return pyexpr.ToDotDict(d)
+}
+
+var prevTestVariables = []string{"PREV_TEST_NAME", "PREV_TEST_STATUS", "PREV_TEST_MESSAGE"}
 
 func (r *Runner) execTest(t *Test, res *TestResult, parentFailure, parentSkip string) {
 	switch {
@@ -1170,6 +1223,13 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 		}
 	}
 	if k.Teardown != nil {
+		// ExecutionContext.keyword_teardown.
+		status, message := "PASS", ""
+		if bodyErr != nil {
+			status, message = "FAIL", bodyErr.Message
+		}
+		r.scopes.SetKeyword("KEYWORD_STATUS", status)
+		r.scopes.SetKeyword("KEYWORD_MESSAGE", message)
 		t := r.runFixture(k.Teardown, "TEARDOWN")
 		if t.Status == FAIL {
 			if bodyErr != nil {
