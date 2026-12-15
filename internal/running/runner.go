@@ -116,6 +116,7 @@ func NewRunner(opts Options) *Runner {
 	r := &Runner{opts: opts, scopes: variables.NewScopes(), ctx: context.Background()}
 	r.res = &variables.Resolver{Scopes: r.scopes}
 	r.res.Import = r.pythonImport
+	r.res.Fallback = r.pythonEvaluate
 	lvl, _, _ := strings.Cut(strings.ToUpper(opts.LogLevel), ":")
 	r.threshold = levels[lvl]
 	r.initialThreshold = r.threshold

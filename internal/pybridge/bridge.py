@@ -709,6 +709,54 @@ def _dynamic_spec(args):
 _NOT_SET = object()
 
 
+class _EvaluationNamespace(dict):
+    """robot.variables.evaluation.EvaluationNamespace."""
+
+    def __init__(self, store, namespace):
+        super().__init__(namespace)
+        self.store = store
+
+    def __getitem__(self, key):
+        if key.startswith("RF_VAR_"):
+            return self.store[key[7:]]
+        return super().__getitem__(key)
+
+    def __missing__(self, key):
+        try:
+            return __import__(key)
+        except ImportError:
+            raise KeyError(key)
+
+
+def _evaluate(expression, store, namespace):
+    import io
+    import token
+    import tokenize
+    found = False
+    started = False
+    tokens = []
+    prev = None
+    for toknum, tokval, _, _, _ in tokenize.generate_tokens(io.StringIO(expression).readline):
+        if started:
+            if toknum == token.NAME:
+                if tokval not in store:
+                    raise NameError(f"Variable '${tokval}' not found.")
+                tokval = "RF_VAR_" + tokval
+                found = True
+            else:
+                tokens.append((prev, "$"))
+            started = False
+        if tokval == "$":
+            started = True
+            prev = toknum
+        else:
+            tokens.append((toknum, tokval))
+    if found:
+        expression = tokenize.untokenize(tokens).strip()
+    namespace = dict(namespace)
+    return eval(expression, namespace, _EvaluationNamespace(store, namespace))
+
+
 _DYNAMIC_SPECS = {}
 
 
@@ -961,6 +1009,13 @@ def _dispatch(request):
                 _STATE["scopes"][handle] = {"factory": info["factory"], "scope": info["scope"], "cache": [],
                                             "listeners_known": False}
             response["result"] = handle
+        elif method == "evaluate":
+            for d in request.get("paths") or []:
+                if d and d not in sys.path:
+                    sys.path.append(d)
+            store = {k: decode(v) for k, v in (request.get("variables") or {}).items()}
+            names = {k: decode(v) for k, v in (request.get("names") or {}).items()}
+            response["result"] = encode(_evaluate(request["expression"], store, names))
         elif method == "import_module":
             # evaluation.EvaluationNamespace: names are imported as modules
             # when possible; a missing module is reported as None.

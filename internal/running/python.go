@@ -119,6 +119,16 @@ func (r *Runner) pythonImport(name string) (any, error) {
 	return v, nil
 }
 
+// pythonEvaluate evaluates an expression with real Python when the native
+// evaluator does not support it (robot.variables.evaluation semantics).
+func (r *Runner) pythonEvaluate(src string, vars, names map[string]any) (any, bool, error) {
+	if r.ensurePython() != nil {
+		return nil, false, nil
+	}
+	v, err := r.python.Evaluate(src, vars, names, r.opts.PythonPath)
+	return v, true, err
+}
+
 func validModuleName(name string) bool {
 	for i, c := range name {
 		if !(c == '_' || c == '.' || unicode.IsLetter(c) || (i > 0 && unicode.IsDigit(c))) {

@@ -52,6 +52,11 @@ type Env struct {
 	// Import imports other modules (for example through a Python process).
 	// It returns nil without an error when the module does not exist.
 	Import func(name string) (any, error)
+	// Fallback evaluates an expression the native evaluator could not
+	// (for example one using Python features it does not implement) with
+	// the given $name variables and names. It reports ok=false when no
+	// fallback is available.
+	Fallback func(src string, variables, names map[string]any) (v any, ok bool, err error)
 }
 
 // Program is a compiled expression.

@@ -792,3 +792,32 @@ func TestMoreCoverage(t *testing.T) {
 		t.Errorf("copy length")
 	}
 }
+
+func TestSetValues(t *testing.T) {
+	for src, want := range map[string]string{
+		"{1}[0]":               "TypeError: 'set' object is not subscriptable",
+		"{[1]}":                "TypeError: unhashable type: 'list'",
+		"set([[1]])":           "TypeError: unhashable type: 'list'",
+		"frozenset([[1]])":     "TypeError: unhashable type: 'list'",
+		"{x for x in [[1]]}":   "TypeError: unhashable type: 'list'",
+		"{frozenset({1}): 2}":  "",
+		"{1} + {2}":            "TypeError",
+		"{1, 2} == [1, 2]":     "",
+		"isinstance({1}, set)": "",
+		"frozenset() == set()": "",
+		"len({1, 1, 2})":       "",
+		"{1, 2} < {1, 2, 3}":   "",
+		"sorted({3, 1})":       "",
+	} {
+		v, err := Evaluate(src, nil)
+		if want == "" {
+			if err != nil {
+				t.Errorf("%s: %v", src, err)
+			}
+			continue
+		}
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%s: got %v %v want %s", src, Repr(v), err, want)
+		}
+	}
+}

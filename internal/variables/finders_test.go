@@ -125,3 +125,26 @@ func TestRecommendSpecialVariables(t *testing.T) {
 		}
 	}
 }
+
+func TestEvaluateExpressionFallback(t *testing.T) {
+	env := &pyexpr.Env{
+		Variable: func(name string) (any, bool) { return int64(1), name == "x" },
+		Names:    map[string]any{"n": int64(2), "m": &pyexpr.Module{}},
+		Fallback: func(src string, vars, names map[string]any) (any, bool, error) {
+			if _, ok := names["m"]; ok {
+				t.Fatal("modules must not be passed")
+			}
+			if src == "fails()" {
+				return nil, true, errf("boom")
+			}
+			return len(vars) + len(names), true, nil
+		},
+	}
+	v, err := EvaluateExpression("type('A', (), {})($x, $y)", env, nil)
+	if err != nil || v != 2 {
+		t.Fatalf("got %v %v", v, err)
+	}
+	if _, err := EvaluateExpression("fails()", env, nil); err == nil || !strings.Contains(err.Error(), "NameError") {
+		t.Fatalf("got %v", err)
+	}
+}

@@ -308,3 +308,76 @@ class Scoped:
 		t.Errorf("strict import: %v", err)
 	}
 }
+
+func TestEvaluateSetsAndConversion(t *testing.T) {
+	p := provider(t)
+	v, err := p.Evaluate("type('C', (), {'x': $a})().x | frozenset({3})", map[string]any{"a": pyexpr.NewSet(true, int64(1), int64(2))}, map[string]any{"extra": int64(1)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pyexpr.Repr(v); got != "frozenset({1, 2, 3})" {
+		t.Fatalf("got %s", got)
+	}
+	if _, err := p.Evaluate("$missing", nil, nil, nil); err == nil {
+		t.Fatal("expected error")
+	}
+	s, err := p.Evaluate("{1}", nil, nil, nil)
+	if err != nil || pyexpr.Repr(s) != "{1}" {
+		t.Fatalf("got %v %v", s, err)
+	}
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "Conv.py")
+	os.WriteFile(lib, []byte(`
+from typing import Literal
+class Conv:
+    ROBOT_LIBRARY_CONVERTERS = {complex: lambda v: complex(v)}
+    def flag(self, value: bool):
+        return value
+    def same(self, a: list, b: list):
+        return a is b
+    def lit(self, v: Literal["one", 2]):
+        return v
+    def cpx(self, v: complex):
+        return v.real
+
+class Dyn_:
+    def get_keyword_names(self):
+        return ["kw"]
+    def run_keyword(self, name, args, kwargs):
+        return args[0]
+    def get_keyword_arguments(self, name):
+        return ["value", ("other", 1)]
+    def get_keyword_types(self, name):
+        return [int]
+`), 0o644)
+	handle, _, err := p.Import(lib, nil, nil, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	BooleanStrings = func() ([]string, []string) { return []string{"True", "Kyllä"}, []string{"False", "Ei"} }
+	defer func() { BooleanStrings = nil }()
+	if v, _, err := p.Call(handle, "flag", []any{"kyllä"}, nil, nil); err != nil || v != true {
+		t.Fatalf("flag: %v %v", v, err)
+	}
+	l := pyexpr.NewList(int64(1))
+	if v, _, err := p.Call(handle, "same", []any{l, l}, nil, nil); err != nil || v != true {
+		t.Fatalf("same: %v %v", v, err)
+	}
+	if v, _, err := p.Call(handle, "lit", []any{"ONE"}, nil, nil); err != nil || v != "one" {
+		t.Fatalf("lit: %v %v", v, err)
+	}
+	if _, _, err := p.Call(handle, "lit", []any{"three"}, nil, nil); err == nil || !strings.Contains(err.Error(), "cannot be converted to 'one' or 2") {
+		t.Fatalf("lit error: %v", err)
+	}
+	if v, _, err := p.Call(handle, "cpx", []any{"2+1j"}, nil, nil); err != nil || v != 2.0 {
+		t.Fatalf("cpx: %v %v", v, err)
+	}
+	os.WriteFile(filepath.Join(dir, "Dyn.py"), []byte("from Conv import Dyn_ as Dyn\n"), 0o644)
+	dyn, _, err := p.Import(filepath.Join(dir, "Dyn.py"), nil, nil, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _, err := p.CallKeyword(dyn, "__dynamic__:kw", []any{"42"}, nil, true, nil); err != nil || v != int64(42) {
+		t.Fatalf("dyn: %v %v", v, err)
+	}
+}

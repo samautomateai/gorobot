@@ -340,6 +340,8 @@ type Resolver struct {
 	// Import imports modules that the native expression evaluator does not
 	// provide (Python modules through the Python provider).
 	Import func(name string) (any, error)
+	// Fallback evaluates expressions the native evaluator cannot handle.
+	Fallback func(src string, variables, names map[string]any) (any, bool, error)
 }
 
 // lookup is VariableFinder.find for the (already variable-replaced) base
@@ -409,7 +411,7 @@ func extendedError(err error) string {
 
 // Env returns an expression environment exposing variables via $name.
 func (r *Resolver) Env() *pyexpr.Env {
-	return &pyexpr.Env{Variable: func(name string) (any, bool) { return r.Scopes.Get(name) }, Import: r.Import}
+	return &pyexpr.Env{Variable: func(name string) (any, bool) { return r.Scopes.Get(name) }, Import: r.Import, Fallback: r.Fallback}
 }
 
 // Resolve returns the value of a single match, applying item access.

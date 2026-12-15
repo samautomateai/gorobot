@@ -196,6 +196,32 @@ func splitExtended(base string) (string, string, bool) {
 	return "", "", false
 }
 
+var dollarName = regexp.MustCompile(`\$([A-Za-z_][A-Za-z0-9_]*)`)
+
+// fallbackEvaluate retries a failed native evaluation through env.Fallback
+// (real Python), passing the $name variables the expression references.
+func fallbackEvaluate(expr string, env *pyexpr.Env) (any, bool) {
+	vars := map[string]any{}
+	if env.Variable != nil {
+		for _, m := range dollarName.FindAllStringSubmatch(expr, -1) {
+			if v, ok := env.Variable(m[1]); ok {
+				vars[m[1]] = v
+			}
+		}
+	}
+	names := map[string]any{}
+	for k, v := range env.Names {
+		if _, isModule := v.(*pyexpr.Module); !isModule {
+			names[k] = v
+		}
+	}
+	v, ok, err := env.Fallback(expr, vars, names)
+	if !ok || err != nil {
+		return nil, false
+	}
+	return v, true
+}
+
 var bareName = regexp.MustCompile(`name '([^'$]+)' is not defined`)
 
 // EvaluateExpression is robot.variables.evaluation.evaluate_expression with
@@ -206,6 +232,11 @@ func EvaluateExpression(expr string, env *pyexpr.Env, candidates func() map[stri
 		return nil, errf("Evaluating expression %s failed: ValueError: Expression cannot be empty.", pyexpr.Repr(expr))
 	}
 	v, err := pyexpr.Evaluate(expr, env)
+	if _, isPyErr := err.(*pyexpr.Error); isPyErr && env != nil && env.Fallback != nil {
+		if fv, ok := fallbackEvaluate(expr, env); ok {
+			return fv, nil
+		}
+	}
 	if err != nil {
 		msg := err.Error()
 		switch e := err.(type) {

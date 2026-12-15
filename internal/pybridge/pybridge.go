@@ -421,6 +421,20 @@ func (p *Provider) ImportModule(name string, paths []string, strict bool) (any, 
 	return p.simple(map[string]any{"method": "import_module", "name": name, "paths": paths, "strict": strict})
 }
 
+// Evaluate evaluates a Python expression with Robot Framework's $name
+// variable syntax; names are extra namespace entries.
+func (p *Provider) Evaluate(src string, variables, names map[string]any, paths []string) (any, error) {
+	vars := map[string]any{}
+	for k, v := range variables {
+		vars[k] = Encode(v)
+	}
+	ns := map[string]any{}
+	for k, v := range names {
+		ns[k] = Encode(v)
+	}
+	return p.simple(map[string]any{"method": "evaluate", "expression": src, "variables": vars, "names": ns, "paths": paths})
+}
+
 // Instance returns the current library instance (Get Library Instance).
 func (p *Provider) Instance(handle string) (any, error) {
 	return p.simple(map[string]any{"method": "instance", "handle": handle})
