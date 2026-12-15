@@ -317,22 +317,88 @@ func readVariableFile(path, name string) ([]NamedValue, error) {
 	if ext != ".json" {
 		return nil, dataErrorf("Processing variable file '%s' failed: unsupported variable file type '%s'.", path, ext)
 	}
-	var data map[string]any
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.UseNumber()
-	if err := dec.Decode(&data); err != nil {
+	data, err := decodeOrderedJSON(dec)
+	if err != nil {
 		return nil, dataErrorf("Processing variable file '%s' failed: %v", path, err)
 	}
-	keys := make([]string, 0, len(data))
-	for k := range data {
-		keys = append(keys, k)
+	d, ok := data.(*pyexpr.Dict)
+	if !ok {
+		return nil, dataErrorf("Processing variable file '%s' failed: JSON variable file must be a mapping, got %s.", path, typeNameRF(data))
 	}
-	sort.Strings(keys)
 	var out []NamedValue
-	for _, k := range keys {
-		out = append(out, NamedValue{Name: k, Value: FromJSON(data[k])})
+	for _, k := range d.Keys() {
+		v, _ := d.Get(k)
+		out = append(out, NamedValue{Name: pyexpr.Str(k), Value: dotTree(v)})
 	}
 	return out, nil
+}
+
+// decodeOrderedJSON decodes one JSON value keeping object key order, like
+// json.load with Python dicts.
+func decodeOrderedJSON(dec *json.Decoder) (any, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch t := tok.(type) {
+	case json.Delim:
+		switch t {
+		case '{':
+			d := pyexpr.NewDict()
+			for dec.More() {
+				kt, err := dec.Token()
+				if err != nil {
+					return nil, err
+				}
+				v, err := decodeOrderedJSON(dec)
+				if err != nil {
+					return nil, err
+				}
+				d.Set(kt.(string), v)
+			}
+			if _, err := dec.Token(); err != nil {
+				return nil, err
+			}
+			return d, nil
+		case '[':
+			var items []any
+			for dec.More() {
+				v, err := decodeOrderedJSON(dec)
+				if err != nil {
+					return nil, err
+				}
+				items = append(items, v)
+			}
+			if _, err := dec.Token(); err != nil {
+				return nil, err
+			}
+			return pyexpr.NewList(items...), nil
+		}
+	}
+	return FromJSON(tok), nil
+}
+
+// dotTree is JsonImporter._dot_dict.
+func dotTree(v any) any {
+	switch x := v.(type) {
+	case *pyexpr.Dict:
+		d := pyexpr.NewDict()
+		d.Dot = true
+		for _, k := range x.Keys() {
+			val, _ := x.Get(k)
+			d.Set(k, dotTree(val))
+		}
+		return d
+	case *pyexpr.List:
+		out := make([]any, len(x.Items))
+		for i, it := range x.Items {
+			out[i] = dotTree(it)
+		}
+		return pyexpr.NewList(out...)
+	}
+	return v
 }
 
 // FromJSON converts decoded JSON into Python-compatible values.
@@ -826,7 +892,7 @@ func (r *Runner) variableValue(ident byte, args []string) (any, error) {
 		}
 		d.Set(key, value)
 	}
-	return d, nil
+	return pyexpr.ToDotDict(d), nil
 }
 
 // NewKeyword creates a library keyword from a Python-style argument spec.

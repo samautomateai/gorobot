@@ -9,6 +9,7 @@ import (
 
 func testEnv() *Env {
 	d := NewDict()
+	d.Dot = true
 	d.Set("name", "robot")
 	d.Set("n", int64(2))
 	return &Env{

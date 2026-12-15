@@ -197,7 +197,10 @@ def encode(value):
     if isinstance(value, (list, set, frozenset)):
         return [encode(v) for v in value]
     if isinstance(value, dict):
-        return {"__dict__": [[encode(k), encode(v)] for k, v in value.items()]}
+        encoded = {"__dict__": [[encode(k), encode(v)] for k, v in value.items()]}
+        if type(value).__name__ in ("DotDict", "_DotDict"):
+            encoded["dot"] = True
+        return encoded
     ref = str(id(value))
     _REFS[ref] = value
     return {"__ref__": ref, "repr": str(value), "type": type(value).__name__}
@@ -216,7 +219,44 @@ def decode(value):
         if "__float__" in value:
             return float(value["__float__"])
         if "__dict__" in value:
-            return {decode(k): decode(v) for k, v in value["__dict__"]}
+            items = [(decode(k), decode(v)) for k, v in value["__dict__"]]
+            return _DotDict(items) if value.get("dot") else dict(items)
+    return value
+
+
+class _DotDict(dict):
+    """Robot Framework DotDict stand-in: nested dictionaries are DotDicts too."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for key, value in self.items():
+            dict.__setitem__(self, key, _dot_nested(value))
+
+    def __getattr__(self, key):
+        try:
+            return self[key]
+        except KeyError:
+            raise AttributeError(key)
+
+    def __setattr__(self, key, value):
+        self[key] = value
+
+
+def _dot_nested(value):
+    if isinstance(value, _DotDict) or type(value).__name__ == "DotDict":
+        return value
+    if isinstance(value, dict):
+        return _DotDict(value)
+    if isinstance(value, list):
+        value[:] = [_dot_nested(item) for item in value]
+    return value
+
+
+def _dot_tree(value):
+    if isinstance(value, dict):
+        return _DotDict((k, _dot_tree(v)) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return [_dot_tree(v) for v in value]
     return value
 
 
@@ -502,7 +542,7 @@ def _variables(path, args):
             data = yaml.safe_load(handle) or {}
         if not isinstance(data, dict):
             raise TypeError("YAML variable file must be a mapping, got %s." % type(data).__name__)
-        return [[str(k), encode(v)] for k, v in data.items()]
+        return [[str(k), encode(_dot_tree(v))] for k, v in data.items()]
     module_name = os.path.splitext(os.path.basename(path))[0]
     spec = importlib.util.spec_from_file_location(module_name, path)
     module = importlib.util.module_from_spec(spec)
@@ -527,7 +567,7 @@ def _variables(path, args):
         if name.startswith("LIST__"):
             name, value = name[6:], list(value)
         elif name.startswith("DICT__"):
-            name, value = name[6:], dict(value)
+            name, value = name[6:], _DotDict(value)
         result.append([name, encode(value)])
     return result
 

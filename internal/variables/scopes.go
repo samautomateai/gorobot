@@ -285,7 +285,7 @@ func (r *Resolver) lookup(ident byte, base string) (any, error) {
 		case '@':
 			return pyexpr.NewList(), nil
 		case '&':
-			return pyexpr.NewDict(), nil
+			return pyexpr.ToDotDict(pyexpr.NewDict()), nil
 		}
 	}
 	if v, ok := r.Scopes.Get(base); ok {
@@ -374,12 +374,7 @@ func (r *Resolver) Resolve(m Match) (any, error) {
 				return nil, errf("Value of variable '%s' is not dictionary or dictionary-like.", name)
 			}
 			// DotDict(value): a new dictionary.
-			c := pyexpr.NewDict()
-			for _, k := range d.Keys() {
-				val, _ := d.Get(k)
-				c.Set(k, val)
-			}
-			return c, nil
+			return pyexpr.ToDotDict(d), nil
 		}
 	}
 	return v, nil

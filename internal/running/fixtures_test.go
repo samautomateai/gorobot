@@ -242,7 +242,7 @@ Same
 		"Structures":          {PASS, ""},
 		"Templated":           {PASS, ""},
 		"Empty Loop":          {FAIL, "FOR loop cannot be empty."},
-		"Bad Assign":          {FAIL, "Assignment can contain only one list or dictionary variable."},
+		"Bad Assign":          {FAIL, "Assignment can contain only one list variable."},
 		"Error Step":          {FAIL, "Non-existing setting 'Bogus'."},
 		"Empty Kw":            {FAIL, "User keyword cannot be empty."},
 		"Bad Spec":            {FAIL, "Invalid argument syntax 'bad'."},

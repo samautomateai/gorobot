@@ -1459,7 +1459,7 @@ func newBuiltIn() *Library {
 				v, _ := cd.Get(k)
 				d.Set(k, v)
 			}
-			return d, nil
+			return pyexpr.ToDotDict(d), nil
 		}),
 		kw("Evaluate", "expression, modules=None, namespace=None", "Evaluates the given expression in Python and returns the result.", func(r *Runner, a *Bound) (any, error) {
 			var names map[string]any

@@ -172,6 +172,7 @@ func (p *proc) finish() *pyexpr.Dict {
 		return strings.TrimSuffix(strings.ReplaceAll(b.String(), "\r\n", "\n"), "\n")
 	}
 	d := pyexpr.NewDict()
+	d.Dot = true
 	d.Set("rc", rc)
 	d.Set("stdout", clean(p.stdout))
 	d.Set("stderr", clean(p.stderr))
@@ -381,6 +382,7 @@ func (l *processLib) keywords() []*running.LibKeyword {
 				return nil, err
 			}
 			d := pyexpr.NewDict()
+			d.Dot = true
 			d.Set("pid", int64(pr.cmd.Process.Pid))
 			d.Set("args", strings.Join(pr.cmd.Args, " "))
 			if !pr.running() {

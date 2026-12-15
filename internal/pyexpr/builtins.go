@@ -791,7 +791,7 @@ func GetAttr(v any, name string) (any, error) {
 		if m := dictMethod(x, name); m != nil {
 			return m, nil
 		}
-		if val, ok := x.Get(name); ok {
+		if val, ok := x.Get(name); ok && x.Dot {
 			return val, nil
 		}
 	case *Match:

@@ -12,6 +12,7 @@ func newResolver() *Resolver {
 	s := NewScopes()
 	s.StartSuite()
 	d := pyexpr.NewDict()
+	d.Dot = true
 	d.Set("key", "value")
 	d.Set("n", int64(3))
 	s.SetLocal("dict", d)

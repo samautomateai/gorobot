@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -863,23 +864,50 @@ func normalizeAssign(a []string) []string {
 }
 
 func checkAssign(assign []string) error {
-	seenList := false
 	for _, a := range assign {
 		t := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(a), "="))
 		if !variables.IsAssign(t, true) {
 			return &ExecError{Message: fmt.Sprintf("Invalid variable to assign: %s", a), Syntax: true}
 		}
-		if t[0] == '@' {
-			if seenList {
-				return &ExecError{Message: "Assignment can contain only one list or dictionary variable.", Syntax: true}
-			}
-			seenList = true
-		}
-		if t[0] == '&' && len(assign) > 1 {
-			return &ExecError{Message: "Dictionary variable cannot be assigned with other variables.", Syntax: true}
-		}
 	}
-	return nil
+	// AssignmentValidator.
+	var errs []string
+	add := func(msg string) {
+		for _, e := range errs {
+			if e == msg {
+				return
+			}
+		}
+		errs = append(errs, msg)
+	}
+	seenList, seenDict, seenAny, seenMark := false, false, false, false
+	for _, a := range assign {
+		v := strings.TrimSpace(a)
+		if seenMark {
+			add("Assign mark '=' can be used only with the last variable.")
+		}
+		if strings.HasSuffix(v, "=") {
+			seenMark = true
+			v = strings.TrimSpace(strings.TrimSuffix(v, "="))
+		}
+		isList, isDict := v[0] == '@', v[0] == '&'
+		if isList && seenList {
+			add("Assignment can contain only one list variable.")
+		}
+		if seenDict || isDict && seenAny {
+			add("Dictionary variable cannot be assigned with other variables.")
+		}
+		seenList = seenList || isList
+		seenDict = seenDict || isDict
+		seenAny = true
+	}
+	switch len(errs) {
+	case 0:
+		return nil
+	case 1:
+		return &ExecError{Message: errs[0], Syntax: true}
+	}
+	return &ExecError{Message: "Multiple errors:\n- " + strings.Join(errs, "\n- "), Syntax: true}
 }
 
 func (r *Runner) lookup(name string) (*handler, error) {
@@ -1078,7 +1106,7 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 				kw.Set(key, val)
 			}
 		}
-		r.scopes.SetLocal(name, kw)
+		r.scopes.SetLocal(name, pyexpr.ToDotDict(kw))
 	}
 	r.kwStack = append(r.kwStack, k)
 	prevTemplate := r.template
@@ -1225,30 +1253,48 @@ func (r *Runner) RunKeywordItems(name string, items []argItem) (any, error) {
 	return v, r.finish(res, err)
 }
 
-// assign stores keyword return values into assignment targets.
+// assign stores keyword return values into assignment targets
+// (ReturnValueResolver and VariableAssigner).
 func (r *Runner) assign(targets []string, value any) error {
 	clean := make([]string, len(targets))
 	for i, t := range targets {
 		clean[i] = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(t), "="))
 	}
 	if len(clean) == 1 {
+		if value == nil {
+			switch clean[0][0] {
+			case '@':
+				value = pyexpr.NewList()
+			case '&':
+				value = pyexpr.NewDict()
+			}
+		}
 		return r.assignOne(clean[0], value)
 	}
-	items, err := listLike(value)
 	listIdx := -1
 	for i, t := range clean {
 		if t[0] == '@' {
 			listIdx = i
 		}
 	}
-	if err != nil {
-		return failf("Cannot set variables: Expected list-like value, got %s.", pyexpr.TypeName(value))
+	minimum := len(clean)
+	if listIdx >= 0 {
+		minimum--
+	}
+	var items []any
+	if value == nil {
+		items = make([]any, minimum)
+	} else {
+		var ok bool
+		if items, ok = iterableItems(value); !ok {
+			return failf("Cannot set variables: Expected list-like value, got %s.", typeNameRF(value))
+		}
 	}
 	if listIdx < 0 && len(items) != len(clean) {
 		return failf("Cannot set variables: Expected %d return values, got %d.", len(clean), len(items))
 	}
-	if listIdx >= 0 && len(items) < len(clean)-1 {
-		return failf("Cannot set variables: Expected %d or more return values, got %d.", len(clean)-1, len(items))
+	if listIdx >= 0 && len(items) < minimum {
+		return failf("Cannot set variables: Expected %d or more return values, got %d.", minimum, len(items))
 	}
 	pos := 0
 	for i, t := range clean {
@@ -1268,67 +1314,66 @@ func (r *Runner) assign(targets []string, value any) error {
 	return nil
 }
 
-func listLike(v any) ([]any, error) {
+// iterableItems is list(value) for values that are not strings.
+func iterableItems(v any) ([]any, bool) {
 	switch x := v.(type) {
+	case string:
+		return nil, false
 	case *pyexpr.List:
-		return x.Items, nil
+		return x.Items, true
 	case *pyexpr.Dict:
-		return x.Keys(), nil
+		return x.Keys(), true
+	case []byte:
+		out := make([]any, len(x))
+		for i, c := range x {
+			out[i] = int64(c)
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+// listLike is is_list_like followed by list(value).
+func listLike(v any) ([]any, error) {
+	if _, isBytes := v.([]byte); isBytes {
+		return nil, fmt.Errorf("not list-like")
+	}
+	if items, ok := iterableItems(v); ok {
+		return items, nil
 	}
 	return nil, fmt.Errorf("not list-like")
+}
+
+// handleListAndDict is VariableAssigner._handle_list_and_dict.
+func handleListAndDict(value any, ident byte) (any, error) {
+	switch ident {
+	case '@':
+		items, err := listLike(value)
+		if err != nil {
+			return nil, failf("Expected list-like value, got %s.", typeNameRF(value))
+		}
+		return pyexpr.NewList(append([]any(nil), items...)...), nil
+	case '&':
+		d, ok := value.(*pyexpr.Dict)
+		if !ok {
+			return nil, failf("Expected dictionary-like value, got %s.", typeNameRF(value))
+		}
+		return pyexpr.ToDotDict(d), nil
+	}
+	return value, nil
 }
 
 func (r *Runner) assignOne(target string, value any) error {
 	m, _ := variables.Search(target, 0)
 	if len(m.Items) > 0 {
-		base, err := r.res.Resolve(variables.Match{Identifier: '$', Base: m.Base, Items: m.Items[:len(m.Items)-1]})
-		if err != nil {
-			return err
-		}
-		key, err := r.res.ReplaceScalar(m.Items[len(m.Items)-1])
-		if err != nil {
-			return err
-		}
-		switch c := base.(type) {
-		case *pyexpr.Dict:
-			c.Set(key, value)
-		case *pyexpr.List:
-			if ks, isStr := key.(string); isStr && strings.Contains(ks, ":") {
-				return r.assignSlice(c, ks, value, m.Name())
-			}
-			idx, ok := key.(int64)
-			if !ok {
-				n, perr := fmt.Sscan(pyexpr.Str(key), &idx)
-				if perr != nil || n != 1 {
-					return failf("List '%s' used with invalid index '%s'.", m.Name(), pyexpr.Str(key))
-				}
-			}
-			if idx < 0 {
-				idx += int64(len(c.Items))
-			}
-			if idx < 0 || idx >= int64(len(c.Items)) {
-				return failf("List '%s' has no item in index %d.", m.Name(), idx)
-			}
-			c.Items[idx] = value
-		default:
-			return failf("Variable '%s' is %s, not list or dictionary, and thus its item cannot be set.", m.Name(), pyexpr.TypeName(base))
-		}
-		r.Log("INFO", fmt.Sprintf("%s = %s", target, pyexpr.Str(value)), false)
-		return nil
+		return r.itemAssign(target, m, value)
 	}
 	// The type is split before variables in the name are resolved, so it can
 	// never come from a variable (search_variable(parse_type=True)).
 	rawBase, rawType := splitTyped(m.Base)
-	name, err := r.res.ReplaceString(rawBase)
-	if err != nil {
-		return err
-	}
+	// ReturnValueResolver converts typed values before assignment.
 	if rawType != "" {
-		name += ": " + rawType
-	}
-	// ReturnValueResolver converts typed values before (extended) assignment.
-	if base, typ := splitTyped(name); typ != "" {
-		info, terr := TypeFromVariable(m.Identifier, typ)
+		info, terr := TypeFromVariable(m.Identifier, rawType)
 		if terr != nil {
 			return failf("%s", terr.Error())
 		}
@@ -1336,25 +1381,103 @@ func (r *Runner) assignOne(target string, value any) error {
 		if cerr != nil {
 			return cerr
 		}
-		name, value = base, converted
+		value = converted
+	}
+	decorated := string(m.Identifier) + "{" + rawBase + "}"
+	name, err := r.res.ReplaceString(rawBase)
+	if err != nil {
+		return failf("Setting variable '%s' failed: %s", decorated, errorText(err))
 	}
 	if done, err := r.extendedAssign(target[:1], name, value); done || err != nil {
 		return err
 	}
-	switch m.Identifier {
-	case '@':
-		items, lerr := listLike(value)
-		if lerr != nil {
-			return failf("Cannot set variable '%s': Expected list-like value, got %s.", target, pyexpr.TypeName(value))
-		}
-		value = pyexpr.NewList(items...)
-	case '&':
-		if _, ok := value.(*pyexpr.Dict); !ok {
-			return failf("Cannot set variable '%s': Expected dictionary-like value, got %s.", target, pyexpr.TypeName(value))
-		}
+	value, err = handleListAndDict(value, m.Identifier)
+	if err != nil {
+		return failf("Setting variable '%s' failed: %s", decorated, errorText(err))
 	}
 	r.scopes.SetLocal(name, value)
 	r.Log("INFO", fmt.Sprintf("%s = %s", target, formatAssigned(m.Identifier, value)), false)
+	return nil
+}
+
+func hashable(v any) bool {
+	switch x := v.(type) {
+	case *pyexpr.Dict:
+		return false
+	case *pyexpr.List:
+		if !x.Tuple {
+			return false
+		}
+		for _, it := range x.Items {
+			if !hashable(it) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// itemAssign is VariableAssigner._item_assign.
+func (r *Runner) itemAssign(target string, m variables.Match, value any) error {
+	nested, item := m.Items[:len(m.Items)-1], m.Items[len(m.Items)-1]
+	decoratedNested := ""
+	for _, it := range nested {
+		decoratedNested += "[" + it + "]"
+	}
+	full := m.Name() + decoratedNested
+	base, err := r.res.Resolve(variables.Match{Identifier: '$', Base: m.Base, Items: nested})
+	if err != nil {
+		return err
+	}
+	key, err := r.res.ReplaceScalar(item)
+	if err != nil {
+		return err
+	}
+	fail := func(msg string) error {
+		return failf("Setting value to %s variable '%s' at index [%s] failed: %s", typeNameRF(base), full, item, msg)
+	}
+	switch c := base.(type) {
+	case *pyexpr.Dict:
+		v, herr := handleListAndDict(value, m.Identifier)
+		if herr != nil {
+			return fail(errorText(herr))
+		}
+		if !hashable(key) {
+			return fail(fmt.Sprintf("TypeError: unhashable type: '%s'", pyexpr.TypeName(key)))
+		}
+		c.Set(key, v)
+	case *pyexpr.List:
+		if c.Tuple {
+			return failf("Variable '%s' is tuple and does not support item assignment.", full)
+		}
+		if ks, isStr := key.(string); isStr && strings.Contains(ks, ":") && strings.Count(ks, ":") <= 2 {
+			return r.assignSlice(c, ks, value, full)
+		}
+		idx, ok := key.(int64)
+		if !ok {
+			ks, isStr := key.(string)
+			n, perr := strconv.ParseInt(strings.TrimSpace(ks), 10, 64)
+			if !isStr || perr != nil {
+				return fail(fmt.Sprintf("TypeError: list indices must be integers or slices, not %s", pyexpr.TypeName(key)))
+			}
+			idx = n
+		}
+		v, herr := handleListAndDict(value, m.Identifier)
+		if herr != nil {
+			return fail(errorText(herr))
+		}
+		if idx < 0 {
+			idx += int64(len(c.Items))
+		}
+		if idx < 0 || idx >= int64(len(c.Items)) {
+			return fail("IndexError: list assignment index out of range")
+		}
+		c.Items[idx] = v
+		value = v
+	default:
+		return failf("Variable '%s' is %s and does not support item assignment.", full, typeNameRF(base))
+	}
+	r.Log("INFO", fmt.Sprintf("%s = %s", target, pyexpr.Str(value)), false)
 	return nil
 }
 
@@ -1762,8 +1885,10 @@ func typeNameRF(v any) string {
 		return "boolean"
 	case nil:
 		return "None"
+	case *pyexpr.Dict:
+		return "dictionary"
 	}
-	return pyexpr.TypeName(v)
+	return strings.Trim(pyexpr.TypeName(v), "_")
 }
 
 func errorText(err error) string {

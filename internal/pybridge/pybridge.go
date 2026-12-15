@@ -375,6 +375,9 @@ func Encode(v any) any {
 			val, _ := x.Get(k)
 			pairs = append(pairs, []any{Encode(k), Encode(val)})
 		}
+		if x.Dot {
+			return map[string]any{"__dict__": pairs, "dot": true}
+		}
 		return map[string]any{"__dict__": pairs}
 	case *Ref:
 		return map[string]any{"__ref__": x.ID}
@@ -428,6 +431,7 @@ func Decode(v any) any {
 				d.Set(Decode(kv[0]), Decode(kv[1]))
 			}
 		}
+		d.Dot = x["dot"] == true
 		return d
 	}
 	return v

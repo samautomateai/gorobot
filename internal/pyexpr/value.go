@@ -20,6 +20,8 @@ type List struct {
 
 // Dict is an insertion-ordered Python dictionary.
 type Dict struct {
+	// Dot marks Robot Framework's DotDict: items are also attributes.
+	Dot    bool
 	keys   []any
 	values map[string]any
 	index  map[string]int
@@ -93,11 +95,41 @@ func (d *Dict) Len() int { return len(d.keys) }
 // Copy returns a shallow copy.
 func (d *Dict) Copy() *Dict {
 	c := NewDict()
+	c.Dot = d.Dot
 	for _, k := range d.keys {
 		v, _ := d.Get(k)
 		c.Set(k, v)
 	}
 	return c
+}
+
+// ToDotDict is robot.utils.DotDict(value): a new DotDict whose nested
+// dictionaries (also inside lists, which are updated in place) are DotDicts.
+func ToDotDict(d *Dict) *Dict {
+	c := NewDict()
+	c.Dot = true
+	for _, k := range d.keys {
+		v, _ := d.Get(k)
+		c.Set(k, convertNestedDicts(v))
+	}
+	return c
+}
+
+func convertNestedDicts(v any) any {
+	switch x := v.(type) {
+	case *Dict:
+		if x.Dot {
+			return x
+		}
+		return ToDotDict(x)
+	case *List:
+		if !x.Tuple {
+			for i, it := range x.Items {
+				x.Items[i] = convertNestedDicts(it)
+			}
+		}
+	}
+	return v
 }
 
 // NewList builds a list value.
@@ -124,6 +156,9 @@ func TypeName(v any) string {
 		}
 		return "list"
 	case *Dict:
+		if x.Dot {
+			return "DotDict"
+		}
 		return "dict"
 	case *Module:
 		return "module"
