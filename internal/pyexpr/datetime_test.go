@@ -41,8 +41,9 @@ func TestDatetimeModule(t *testing.T) {
 		"datetime.timedelta(days=1, seconds=5, microseconds=7).days, datetime.timedelta(days=1, seconds=5).seconds, datetime.timedelta(microseconds=7).microseconds": "(1, 5, 7)",
 		"datetime.datetime(2020, 1, 1) == datetime.datetime(2020, 1, 1), datetime.date(2020, 1, 1) < datetime.date(2020, 1, 2)":                                      "(True, True)",
 		"datetime.datetime(year=2020, month=2, day=3)":                                                                                                               "datetime.datetime(2020, 2, 3, 0, 0)",
-		"datetime.timedelta(1, 2, 3, 4, 5, 6, 1)":                                                                                                                    "datetime.timedelta(days=8, seconds=21902, microseconds=4003)",
-		"datetime.datetime": "<class 'datetime.datetime'>",
+
+		"datetime.timedelta(1, 2, 3, 4, 5, 6, 1)": "datetime.timedelta(days=8, seconds=21902, microseconds=4003)",
+		"datetime.datetime":                       "<class 'datetime.datetime'>",
 	}
 	for src, want := range cases {
 		v, err := Evaluate(src, nil)
