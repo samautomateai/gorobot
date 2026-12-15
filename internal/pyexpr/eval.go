@@ -2,6 +2,7 @@ package pyexpr
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"strings"
 )
@@ -31,6 +32,9 @@ type Env struct {
 	Names map[string]any
 	// Modules are importable modules in addition to the standard set.
 	Modules map[string]*Module
+	// Import imports other modules (for example through a Python process).
+	// It returns nil without an error when the module does not exist.
+	Import func(name string) (any, error)
 }
 
 // Program is a compiled expression.
@@ -61,6 +65,9 @@ type scope struct {
 	env    *Env
 	locals map[string]any
 	parent *scope
+	// lambda marks a lambda body, where Robot Framework's $var variables
+	// (local names of the evaluation namespace) are not visible.
+	lambda bool
 }
 
 func (s *scope) lookup(name string) (any, error) {
@@ -81,6 +88,15 @@ func (s *scope) lookup(name string) (any, error) {
 	if m := stdModule(name); m != nil {
 		return m, nil
 	}
+	if s.env.Import != nil {
+		v, err := s.env.Import(name)
+		if err != nil {
+			return nil, err
+		}
+		if v != nil {
+			return v, nil
+		}
+	}
 	return nil, errorf("NameError", "name '%s' is not defined", name)
 }
 
@@ -91,6 +107,11 @@ func (s *scope) eval(n node) (any, error) {
 	case *nameNode:
 		return s.lookup(x.name)
 	case *varNode:
+		for sc := s; sc != nil; sc = sc.parent {
+			if sc.lambda {
+				return nil, &Error{Type: "NameError", Message: fmt.Sprintf("Robot Framework variable '$%s' is used in a scope where it cannot be seen.", x.name), Plain: true}
+			}
+		}
 		if s.env.Variable != nil {
 			if v, ok := s.env.Variable(x.name); ok {
 				return v, nil
@@ -203,7 +224,7 @@ func (s *scope) eval(n node) (any, error) {
 			if len(args) != len(x.params) {
 				return nil, errorf("TypeError", "<lambda>() takes %d positional arguments but %d were given", len(x.params), len(args))
 			}
-			child := &scope{env: parent.env, locals: map[string]any{}, parent: parent}
+			child := &scope{env: parent.env, locals: map[string]any{}, parent: parent, lambda: true}
 			for i, p := range x.params {
 				child.locals[p] = args[i]
 			}
@@ -214,7 +235,14 @@ func (s *scope) eval(n node) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return GetAttr(v, x.name)
+		a, err := GetAttr(v, x.name)
+		if m, isModule := v.(*Module); err != nil && isModule && s.env.Import != nil {
+			// Native modules implement a subset: fall back to the real module.
+			if real, ierr := s.env.Import(m.Name); ierr == nil && real != nil {
+				return GetAttr(real, x.name)
+			}
+		}
+		return a, err
 	case *indexNode:
 		v, err := s.eval(x.x)
 		if err != nil {
@@ -343,6 +371,8 @@ func (s *scope) comprehension(c *compNode) (any, error) {
 type Generator struct {
 	items []any
 	pos   int
+	// kind is "filter" or "map" for those iterators, empty for generators.
+	kind string
 }
 
 func (g *Generator) next() []any {

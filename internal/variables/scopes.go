@@ -309,6 +309,9 @@ func errf(format string, args ...any) error { return &Error{Message: fmt.Sprintf
 // Resolver replaces variables using scopes.
 type Resolver struct {
 	Scopes *Scopes
+	// Import imports modules that the native expression evaluator does not
+	// provide (Python modules through the Python provider).
+	Import func(name string) (any, error)
 }
 
 // lookup is VariableFinder.find for the (already variable-replaced) base
@@ -378,7 +381,7 @@ func extendedError(err error) string {
 
 // Env returns an expression environment exposing variables via $name.
 func (r *Resolver) Env() *pyexpr.Env {
-	return &pyexpr.Env{Variable: func(name string) (any, bool) { return r.Scopes.Get(name) }}
+	return &pyexpr.Env{Variable: func(name string) (any, bool) { return r.Scopes.Get(name) }, Import: r.Import}
 }
 
 // Resolve returns the value of a single match, applying item access.

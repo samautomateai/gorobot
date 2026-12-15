@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/samautomateai/gorobot/internal/pybridge"
 	"github.com/samautomateai/gorobot/internal/pyexpr"
@@ -89,6 +90,37 @@ func (r *Runner) pythonScope(ns *Namespace, event string) {
 	for _, h := range ns.pyHandles {
 		_ = r.python.Scope(h, event)
 	}
+}
+
+// pythonImport is the expression evaluator's import hook: modules the native
+// evaluator does not implement are imported in the Python provider, as
+// Robot Framework's evaluation namespace does. Without Python nothing is
+// importable.
+func (r *Runner) pythonImport(name string) (any, error) {
+	if !validModuleName(name) || r.ensurePython() != nil {
+		return nil, nil
+	}
+	v, err := r.python.ImportModule(name, r.opts.PythonPath, false)
+	if err != nil {
+		if f, ok := err.(*pybridge.Failure); ok {
+			typ, msg, found := strings.Cut(f.Message, ": ")
+			if !found {
+				typ, msg = "Exception", f.Message
+			}
+			return nil, &pyexpr.Error{Type: typ, Message: msg}
+		}
+		return nil, err
+	}
+	return v, nil
+}
+
+func validModuleName(name string) bool {
+	for i, c := range name {
+		if !(c == '_' || c == '.' || unicode.IsLetter(c) || (i > 0 && unicode.IsDigit(c))) {
+			return false
+		}
+	}
+	return name != ""
 }
 
 type pythonError struct{ msg string }

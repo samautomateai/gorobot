@@ -183,6 +183,9 @@ func TypeName(v any) string {
 	case nil:
 		return "NoneType"
 	case *Generator:
+		if x.kind != "" {
+			return x.kind
+		}
 		return "generator"
 	case bool:
 		return "bool"
@@ -280,6 +283,9 @@ func Repr(v any) string {
 	case nil:
 		return "None"
 	case *Generator:
+		if x.kind != "" {
+			return fmt.Sprintf("<%s object at %p>", x.kind, x)
+		}
 		return fmt.Sprintf("<generator object <genexpr> at %p>", x)
 	case bool:
 		if x {
@@ -503,9 +509,14 @@ func (e *VariableNotFound) Error() string { return "Variable '$" + e.Name + "' n
 type Error struct {
 	Type    string
 	Message string
+	// Plain errors are reported without the exception type name.
+	Plain bool
 }
 
 func (e *Error) Error() string {
+	if e.Plain {
+		return e.Message
+	}
 	if e.Message == "" {
 		return e.Type
 	}

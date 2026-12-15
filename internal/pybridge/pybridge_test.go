@@ -225,3 +225,65 @@ func TestRealRobotIsPatched(t *testing.T) {
 		t.Fatalf("real robot not patched: %v %v %v", v, logs, err)
 	}
 }
+
+func TestLibraryScopesAndModules(t *testing.T) {
+	p := provider(t)
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "Scoped.py")
+	os.WriteFile(lib, []byte(`
+class Scoped:
+    ROBOT_LIBRARY_SCOPE = "TEST"
+    created = 0
+    def __init__(self):
+        type(self).created += 1
+        self.n = type(self).created
+    def number(self):
+        return self.n
+`), 0o644)
+	handle, _, err := p.Import(lib, nil, nil, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(h string) any {
+		v, _, err := p.Call(h, "number", nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if err := p.Scope(handle, "start_suite"); err != nil {
+		t.Fatal(err)
+	}
+	if v := call(handle); v != int64(2) {
+		t.Errorf("suite instance %v", v)
+	}
+	p.Scope(handle, "start_test")
+	if v := call(handle); v != int64(3) {
+		t.Errorf("test instance %v", v)
+	}
+	p.Scope(handle, "end_test")
+	if v := call(handle); v != int64(2) {
+		t.Errorf("restored instance %v", v)
+	}
+	copied, err := p.Copy(handle)
+	if err != nil || copied == handle {
+		t.Fatalf("copy %q %v", copied, err)
+	}
+	if v := call(copied); v != int64(2) {
+		t.Errorf("copy shares the current instance: %v", v)
+	}
+	inst, err := p.Instance(handle)
+	if ref, ok := inst.(*Ref); err != nil || !ok || ref.Type != "Scoped" {
+		t.Errorf("instance %v %v", inst, err)
+	}
+	p.Scope(handle, "end_suite")
+	if m, err := p.ImportModule("json", nil, false); err != nil || m == nil {
+		t.Errorf("json module %v %v", m, err)
+	}
+	if m, err := p.ImportModule("no_such_module_x", nil, false); err != nil || m != nil {
+		t.Errorf("missing module %v %v", m, err)
+	}
+	if _, err := p.ImportModule("no_such_module_x", nil, true); err == nil || !strings.Contains(err.Error(), "No module named") {
+		t.Errorf("strict import: %v", err)
+	}
+}

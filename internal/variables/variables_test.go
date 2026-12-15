@@ -274,3 +274,21 @@ func TestSuiteChildrenScope(t *testing.T) {
 		t.Fatal("empty inherited store")
 	}
 }
+
+func TestSetTopSuite(t *testing.T) {
+	s := NewScopes()
+	s.SetTopSuite("x", 1)
+	if v, _ := s.Global.Get("x"); v != 1 {
+		t.Errorf("without suites: %v", v)
+	}
+	s.StartSuite()
+	s.StartSuite()
+	s.SetTopSuite("y", 2)
+	if _, ok := s.Suite().Get("y"); ok {
+		t.Errorf("child suite should not see top-level only variable")
+	}
+	s.EndSuite()
+	if v, _ := s.Suite().Get("y"); v != 2 {
+		t.Errorf("top suite: %v", v)
+	}
+}

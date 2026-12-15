@@ -321,6 +321,9 @@ func init() {
 			return FormatSpec(args[0], spec)
 		}),
 	}
+	for name, f := range extraBuiltins() {
+		builtins[name] = f
+	}
 	for _, name := range []string{"int", "float", "str", "bool", "list", "tuple", "dict", "set", "bytes"} {
 		t := &Type{Name: name, ctor: builtins[name].(Callable)}
 		builtinTypes[name] = t
@@ -1534,4 +1537,143 @@ func bytesFrom(args []any) (any, error) {
 		out = append(out, byte(n))
 	}
 	return out, nil
+}
+
+// extraBuiltins are further Python built-in functions.
+func extraBuiltins() map[string]any {
+	return map[string]any{
+		"filter": Callable(func(args []any, _ map[string]any) (any, error) {
+			if err := fixedArgs("filter", args, 2, 2); err != nil {
+				return nil, err
+			}
+			items, err := Iterate(args[1])
+			if err != nil {
+				return nil, err
+			}
+			var out []any
+			for _, it := range items {
+				keep := Truthy(it)
+				if args[0] != nil {
+					v, err := Call(args[0], []any{it}, nil)
+					if err != nil {
+						return nil, err
+					}
+					keep = Truthy(v)
+				}
+				if keep {
+					out = append(out, it)
+				}
+			}
+			return &Generator{items: out, kind: "filter"}, nil
+		}),
+		"map": Callable(func(args []any, _ map[string]any) (any, error) {
+			if len(args) < 2 {
+				return nil, errorf("TypeError", "map() must have at least two arguments.")
+			}
+			var seqs [][]any
+			n := -1
+			for _, a := range args[1:] {
+				items, err := Iterate(a)
+				if err != nil {
+					return nil, err
+				}
+				seqs = append(seqs, items)
+				if n < 0 || len(items) < n {
+					n = len(items)
+				}
+			}
+			out := make([]any, n)
+			for i := 0; i < n; i++ {
+				call := make([]any, len(seqs))
+				for j, sq := range seqs {
+					call[j] = sq[i]
+				}
+				v, err := Call(args[0], call, nil)
+				if err != nil {
+					return nil, err
+				}
+				out[i] = v
+			}
+			return &Generator{items: out, kind: "map"}, nil
+		}),
+		"getattr": Callable(func(args []any, _ map[string]any) (any, error) {
+			if err := fixedArgs("getattr", args, 2, 3); err != nil {
+				return nil, err
+			}
+			name, ok := args[1].(string)
+			if !ok {
+				return nil, errorf("TypeError", "attribute name must be string, not '%s'", TypeName(args[1]))
+			}
+			v, err := GetAttr(args[0], name)
+			if err != nil && len(args) == 3 {
+				if pe, ok := err.(*Error); ok && pe.Type == "AttributeError" {
+					return args[2], nil
+				}
+			}
+			return v, err
+		}),
+		"hasattr": Callable(func(args []any, _ map[string]any) (any, error) {
+			if err := fixedArgs("hasattr", args, 2, 2); err != nil {
+				return nil, err
+			}
+			name, ok := args[1].(string)
+			if !ok {
+				return nil, errorf("TypeError", "attribute name must be string, not '%s'", TypeName(args[1]))
+			}
+			_, err := GetAttr(args[0], name)
+			if err != nil {
+				if pe, ok := err.(*Error); ok && pe.Type == "AttributeError" {
+					return false, nil
+				}
+				return nil, err
+			}
+			return true, nil
+		}),
+		"callable": fn1("callable", func(v any) (any, error) {
+			switch v.(type) {
+			case Callable, *Type:
+				return true, nil
+			case Object:
+				return true, nil
+			}
+			return false, nil
+		}),
+		"divmod": Callable(func(args []any, _ map[string]any) (any, error) {
+			if err := fixedArgs("divmod", args, 2, 2); err != nil {
+				return nil, err
+			}
+			q, err := BinaryOp("//", args[0], args[1])
+			if err != nil {
+				return nil, err
+			}
+			m, err := BinaryOp("%", args[0], args[1])
+			if err != nil {
+				return nil, err
+			}
+			return &List{Items: []any{q, m}, Tuple: true}, nil
+		}),
+		"pow": Callable(func(args []any, _ map[string]any) (any, error) {
+			if err := fixedArgs("pow", args, 2, 3); err != nil {
+				return nil, err
+			}
+			v, err := BinaryOp("**", args[0], args[1])
+			if err != nil || len(args) == 2 {
+				return v, err
+			}
+			return BinaryOp("%", v, args[2])
+		}),
+		"bin": fn1("bin", func(v any) (any, error) { return intPrefix(v, 2, "0b") }),
+		"oct": fn1("oct", func(v any) (any, error) { return intPrefix(v, 8, "0o") }),
+	}
+}
+
+func intPrefix(v any, base int, prefix string) (any, error) {
+	n, ok := asInt(v)
+	if _, isFloat := v.(float64); !ok || isFloat {
+		return nil, errorf("TypeError", "'%s' object cannot be interpreted as an integer", TypeName(v))
+	}
+	if n < 0 {
+		return "-" + prefix + strconv.FormatInt(-n, base), nil
+	}
+	return prefix + strconv.FormatInt(n, base), nil
 }

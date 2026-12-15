@@ -703,6 +703,91 @@ func (r *Runner) variableName(raw string) (string, byte, error) {
 	return base, name[0], nil
 }
 
+// evaluationNamespace converts Evaluate's namespace argument (any mapping)
+// into names for the expression evaluator.
+func (r *Runner) evaluationNamespace(ns any) (map[string]any, error) {
+	switch x := ns.(type) {
+	case nil:
+		return nil, nil
+	case *pyexpr.Dict:
+		names := map[string]any{}
+		for _, k := range x.Keys() {
+			v, _ := x.Get(k)
+			names[pyexpr.Str(k)] = v
+		}
+		return names, nil
+	case pyexpr.Object:
+		keysFn, err := x.GetAttr("keys")
+		if err != nil {
+			return nil, err
+		}
+		keys, err := pyexpr.Call(keysFn, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		items, err := pyexpr.Iterate(keys)
+		if err != nil {
+			return nil, err
+		}
+		getter, err := x.GetAttr("__getitem__")
+		if err != nil {
+			return nil, err
+		}
+		names := map[string]any{}
+		for _, k := range items {
+			v, err := pyexpr.Call(getter, []any{k}, nil)
+			if err != nil {
+				return nil, err
+			}
+			names[pyexpr.Str(k)] = v
+		}
+		return names, nil
+	}
+	return nil, &pyexpr.Error{Type: "TypeError", Message: "globals must be a dict"}
+}
+
+// importModules is evaluation._import_modules: each listed module and its
+// parent packages are imported and bound by name.
+func (r *Runner) importModules(spec string) (map[string]any, error) {
+	out := map[string]any{}
+	for _, name := range strings.Split(strings.ReplaceAll(spec, " ", ""), ",") {
+		for name != "" {
+			if _, done := out[name]; done {
+				break
+			}
+			m, err := r.importModule(name)
+			if err != nil {
+				return nil, err
+			}
+			out[name] = m
+			i := strings.LastIndex(name, ".")
+			if i < 0 {
+				break
+			}
+			name = name[:i]
+		}
+	}
+	return out, nil
+}
+
+func (r *Runner) importModule(name string) (any, error) {
+	if !strings.Contains(name, ".") {
+		if m, ok := pyexpr.StdModule(name); ok {
+			return m, nil
+		}
+	}
+	if r.ensurePython() == nil {
+		v, err := r.python.ImportModule(name, r.opts.PythonPath, true)
+		if err != nil {
+			return nil, err
+		}
+		if v != nil {
+			return v, nil
+		}
+	}
+	return nil, &pyexpr.Error{Type: "ModuleNotFoundError", Message: fmt.Sprintf("No module named '%s'", name)}
+}
+
 // newText ports BuiltIn._get_new_text.
 func newText(old, new string, appendText, handleHTML bool, separator string) string {
 	if !appendText || old == "" {
@@ -1563,30 +1648,28 @@ func newBuiltIn() *Library {
 			return pyexpr.ToDotDict(d), nil
 		}),
 		kw("Evaluate", "expression, modules=None, namespace=None", "Evaluates the given expression in Python and returns the result.", func(r *Runner, a *Bound) (any, error) {
-			var names map[string]any
-			if ns, ok := a.Get("namespace").(*pyexpr.Dict); ok {
-				names = map[string]any{}
-				for _, k := range ns.Keys() {
-					v, _ := ns.Get(k)
-					names[pyexpr.Str(k)] = v
-				}
+			expr := a.Get("expression")
+			src, isStr := expr.(string)
+			if !isStr {
+				return nil, failf("Evaluating expression %s failed: TypeError: Expression must be string, got %s.", pyexpr.Repr(expr), typeNameRF(expr))
+			}
+			names, err := r.evaluationNamespace(a.Get("namespace"))
+			if err != nil {
+				return nil, failf("Evaluating expression %s failed: %v", pyexpr.Repr(src), err)
 			}
 			if mods, ok := optString(a.Get("modules")); ok && mods != "" {
-				for _, m := range strings.Split(mods, ",") {
-					m = strings.TrimSpace(m)
-					if m == "" {
-						continue
-					}
-					if _, ok := pyexpr.StdModule(strings.Split(m, ".")[0]); !ok {
-						return nil, failf("Evaluating expression '%s' failed: ModuleNotFoundError: No module named '%s'", a.Str("expression"), m)
-					}
+				imported, err := r.importModules(mods)
+				if err != nil {
+					return nil, failf("Evaluating expression %s failed: %v", pyexpr.Repr(src), err)
+				}
+				if names == nil {
+					names = map[string]any{}
+				}
+				for k, v := range imported {
+					names[k] = v
 				}
 			}
-			expr := a.Get("expression")
-			if s, ok := expr.(string); ok {
-				return r.Evaluate(s, names)
-			}
-			return expr, nil
+			return r.Evaluate(src, names)
 		}),
 		kw("Convert To Integer", "item, base=None", "Converts the given item to an integer number.", func(r *Runner, a *Bound) (any, error) {
 			if err := optionalInts(a, "base"); err != nil {

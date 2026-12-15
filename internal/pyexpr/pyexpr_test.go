@@ -644,3 +644,91 @@ func TestBytesErrors(t *testing.T) {
 		t.Errorf("concat: %v %v", v, err)
 	}
 }
+
+func TestExtraBuiltinsAndSyntax(t *testing.T) {
+	cases := map[string]string{
+		"list(filter(None, [0, 1, 2]))":                   "[1, 2]",
+		"list(filter(lambda x: x > 1, [1, 2, 3]))":        "[2, 3]",
+		"list(map(lambda a, b: a + b, [1, 2], [10, 20]))": "[11, 22]",
+		"getattr('a', 'nope', 3)":                         "3",
+		"hasattr('a', 'upper'), hasattr('a', 'nope')":     "(True, False)",
+		"callable(len), callable(1)":                      "(True, False)",
+		"divmod(7, 2), pow(2, 10), pow(2, 5, 3)":          "((3, 1), 1024, 2)",
+		"bin(5), oct(8), bin(-2)":                         "('0b101', '0o10', '-0b10')",
+		"type(map(len, ['a'])).__name__ if False else 1":  "1",
+	}
+	for src, want := range cases {
+		v, err := Evaluate(src, nil)
+		if err != nil {
+			t.Errorf("%s: %v", src, err)
+			continue
+		}
+		if got := Repr(v); got != want {
+			t.Errorf("%s = %s, want %s", src, got, want)
+		}
+	}
+	errs := map[string]string{
+		"(1, 2":                "SyntaxError: '(' was never closed",
+		"[1":                   "SyntaxError: '[' was never closed",
+		"1)":                   "SyntaxError: unmatched ')'",
+		"(1]":                  "SyntaxError: closing parenthesis ']' does not match opening parenthesis '('",
+		"a ? b":                "SyntaxError: invalid syntax",
+		"€":                    "SyntaxError: invalid character '€' (U+20AC)",
+		"map(len)":             "TypeError: map() must have at least two arguments.",
+		"getattr(1, 2)":        "TypeError: attribute name must be string, not 'int'",
+		"hasattr(1, 2)":        "TypeError: attribute name must be string, not 'int'",
+		"bin(1.5)":             "TypeError: 'float' object cannot be interpreted as an integer",
+		"(lambda: $x)()":       "Robot Framework variable '$x' is used in a scope where it cannot be seen.",
+		"filter(len)":          "TypeError: filter() takes exactly 2 argument(s) (1 given)",
+		"getattr('a', 'nope')": "AttributeError: 'str' object has no attribute 'nope'",
+	}
+	for src, want := range errs {
+		_, err := Evaluate(src, &Env{Variable: func(string) (any, bool) { return 1, true }})
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: got %v, want %s", src, err, want)
+		}
+	}
+	m, _ := Evaluate("map(len, ['ab'])", nil)
+	if TypeName(m) != "map" || !strings.HasPrefix(Repr(m), "<map object at ") {
+		t.Errorf("map object %s %s", TypeName(m), Repr(m))
+	}
+}
+
+func TestImportHook(t *testing.T) {
+	env := &Env{Import: func(name string) (any, error) {
+		switch name {
+		case "custom":
+			return &Module{Name: "custom", Attrs: map[string]any{"x": int64(1)}}, nil
+		case "os":
+			return &Module{Name: "os", Attrs: map[string]any{"special": "yes"}}, nil
+		case "broken":
+			return nil, &Error{Type: "TypeError", Message: "cannot import"}
+		}
+		return nil, nil
+	}}
+	if v, err := Evaluate("custom.x + 1", env); err != nil || v != int64(2) {
+		t.Errorf("custom module %v %v", v, err)
+	}
+	if v, err := Evaluate("os.special", env); err != nil || v != "yes" {
+		t.Errorf("fallback attribute %v %v", v, err)
+	}
+	if _, err := Evaluate("broken", env); err == nil || err.Error() != "TypeError: cannot import" {
+		t.Errorf("broken import %v", err)
+	}
+	if _, err := Evaluate("missing", env); err == nil || !strings.Contains(err.Error(), "NameError") {
+		t.Errorf("missing %v", err)
+	}
+}
+
+func TestNormalizedDictPyexpr(t *testing.T) {
+	d := NewNormalizedDict()
+	d.Set("Foo Bar", 1)
+	d.Set("foo_bar", 2)
+	d.Set("A", 3)
+	if d.Len() != 2 || Repr(d.Keys()) != "[A Foo Bar]" && Repr(d.Keys()[0]) != "'A'" {
+		t.Errorf("keys %v", d.Keys())
+	}
+	if v, ok := d.Get("FOOBAR"); !ok || v != 2 {
+		t.Errorf("get %v", v)
+	}
+}

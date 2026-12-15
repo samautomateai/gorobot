@@ -218,7 +218,11 @@ func init() {
 				if b < a {
 					return nil, errorf("ValueError", "empty range for randrange()")
 				}
-				return a + rand.Int63n(b-a+1), nil
+				span := uint64(b-a) + 1 // wraps to 0 for the full int64 range
+				if span == 0 {
+					return int64(rand.Uint64()), nil
+				}
+				return a + int64(rand.Uint64()%span), nil
 			}),
 			"choice": fn1("choice", func(v any) (any, error) {
 				items, err := Iterate(v)

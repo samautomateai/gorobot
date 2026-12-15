@@ -6,6 +6,7 @@ itself is never imported or required: a minimal `robot.api` shim provides the
 decorators and logger commonly used by keyword libraries.
 """
 import base64
+import collections.abc
 import importlib
 import importlib.util
 import functools
@@ -233,7 +234,8 @@ def encode(value):
         return {"__bytes__": base64.b64encode(bytes(value)).decode("ascii")}
     if isinstance(value, tuple):
         return {"__tuple__": [encode(v) for v in value]}
-    if isinstance(value, (list, set, frozenset)):
+    if isinstance(value, (list, set, frozenset, type({}.keys()), type({}.values()), type({}.items()),
+                          collections.abc.KeysView, collections.abc.ValuesView)):
         return [encode(v) for v in value]
     if isinstance(value, dict):
         encoded = {"__dict__": [[encode(k), encode(v)] for k, v in value.items()]}
@@ -762,6 +764,21 @@ def _dispatch(request):
                 _STATE["scopes"][handle] = {"factory": info["factory"], "scope": info["scope"], "cache": [],
                                             "listeners_known": False}
             response["result"] = handle
+        elif method == "import_module":
+            # evaluation.EvaluationNamespace: names are imported as modules
+            # when possible; a missing module is reported as None.
+            name = request["name"]
+            for d in request.get("paths") or []:
+                if d and d not in sys.path:
+                    sys.path.append(d)
+            try:
+                module = __import__(name)  # dotted names return the top-level package
+            except ImportError:
+                if request.get("strict"):
+                    raise
+                response["result"] = None
+            else:
+                response["result"] = encode(module)
         elif method == "instance":
             response["result"] = encode(_instance(request["handle"]))
         elif method == "call":
@@ -842,6 +859,12 @@ def _write(message):
 
 
 def main():
+    # The provider script lives in a temporary directory: like
+    # `python -m robot`, the module search path starts from the working
+    # directory instead.
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if sys.path and os.path.abspath(sys.path[0] or ".") == script_dir:
+        sys.path[0] = os.getcwd()
     _install_shim()
     for raw in sys.stdin:
         response = _dispatch(json.loads(raw))

@@ -323,6 +323,12 @@ func (p *Provider) Copy(handle string) (string, error) {
 	return s, nil
 }
 
+// ImportModule is __import__(name) for expression evaluation. Unless strict,
+// a module that cannot be imported yields nil without an error.
+func (p *Provider) ImportModule(name string, paths []string, strict bool) (any, error) {
+	return p.simple(map[string]any{"method": "import_module", "name": name, "paths": paths, "strict": strict})
+}
+
 // Instance returns the current library instance (Get Library Instance).
 func (p *Provider) Instance(handle string) (any, error) {
 	return p.simple(map[string]any{"method": "instance", "handle": handle})

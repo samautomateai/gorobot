@@ -491,7 +491,16 @@ Evaluate Options
     ${v}=    Evaluate    x + 1    namespace=${{{'x': 1}}}
     Should Be Equal    ${v}    ${2}
     ${r}=    Evaluate    re.escape('.')    modules=re, os
-    ${o}=    Evaluate    ${5}
+    Run Keyword And Expect Error    Evaluating expression 5 failed: TypeError: Expression must be string, got integer.    Evaluate    ${5}
+    ${g}=    Evaluate    list(filter(None, [0, 1, 2])) + list(map(lambda a, b: a * b, [1, 2], [3, 4, 5]))
+    Should Be Equal    ${g}    ${{[1, 2, 3, 8]}}
+    ${h}=    Evaluate    (getattr("a", "nope", 7), hasattr("a", "upper"), callable(len), divmod(7, 2), pow(2, 5, 3), bin(5), oct(-8))
+    Should Be Equal    ${h}    ${{(7, True, True, (3, 1), 2, "0b101", "-0o10")}}
+    Run Keyword And Expect Error    *Robot Framework variable '$v' is used in a scope where it cannot be seen.    Evaluate    (lambda: $v)()
+    Run Keyword And Expect Error    *SyntaxError: '(' was never closed*    Evaluate    (1, 2
+    Run Keyword And Expect Error    *SyntaxError: unmatched ')'*    Evaluate    1)
+    Run Keyword And Expect Error    *closing parenthesis ']' does not match opening parenthesis '('*    Evaluate    (1]
+    Run Keyword And Expect Error    *SyntaxError: invalid character '€' (U+20AC)*    Evaluate    €
 Evaluate Bad Module
     Evaluate    1    modules=nosuchmod
 Evaluate Empty

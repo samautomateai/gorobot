@@ -99,10 +99,43 @@ func tokenize(src string) ([]token, error) {
 			}
 		}
 		if !matched {
-			return nil, errorf("SyntaxError", "invalid character '%c' (position %d)", r, i)
+			if r < 128 {
+				return nil, errorf("SyntaxError", "invalid syntax")
+			}
+			return nil, errorf("SyntaxError", "invalid character '%c' (U+%04X)", r, r)
 		}
 	}
+	if err := checkBrackets(toks); err != nil {
+		return nil, err
+	}
 	return append(toks, token{kind: tEOF, pos: len(src)}), nil
+}
+
+// checkBrackets reports the bracket errors of Python's tokenizer.
+func checkBrackets(toks []token) error {
+	pairs := map[string]string{")": "(", "]": "[", "}": "{"}
+	var stack []string
+	for _, t := range toks {
+		if t.kind != tOp {
+			continue
+		}
+		switch t.text {
+		case "(", "[", "{":
+			stack = append(stack, t.text)
+		case ")", "]", "}":
+			if len(stack) == 0 {
+				return errorf("SyntaxError", "unmatched '%s'", t.text)
+			}
+			if open := stack[len(stack)-1]; open != pairs[t.text] {
+				return errorf("SyntaxError", "closing parenthesis '%s' does not match opening parenthesis '%s'", t.text, open)
+			}
+			stack = stack[:len(stack)-1]
+		}
+	}
+	if len(stack) > 0 {
+		return errorf("SyntaxError", "'%s' was never closed", stack[len(stack)-1])
+	}
+	return nil
 }
 
 func isIdentStart(r rune) bool { return r == '_' || unicode.IsLetter(r) }
