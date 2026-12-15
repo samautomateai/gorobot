@@ -131,6 +131,8 @@ type Keyword struct {
 	// it accepts (name, args, kwargs).
 	Dynamic      bool `json:"dynamic"`
 	NamedSupport bool `json:"named_support"`
+	// Error tells why the keyword could not be created.
+	Error string `json:"error"`
 }
 
 // Log is a message emitted by Python code during a call.

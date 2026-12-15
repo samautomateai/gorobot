@@ -137,6 +137,8 @@ def _install_shim():
             return c
         return decorator(cls) if cls is not None else decorator
 
+    for func in (keyword, not_keyword, library):
+        func.robot_not_keyword = True
     deco.keyword, deco.not_keyword, deco.library = keyword, not_keyword, library
     for lvl in ("trace", "debug", "info", "warn", "error"):
         setattr(logger, lvl, (lambda L: lambda msg, html=False, also_console=False: _log(msg, L.upper(), html))(lvl))
@@ -355,11 +357,11 @@ def _is_keyword(owner, name, attr):
         return False
     if not (inspect.isroutine(attr) or isinstance(attr, functools.partial)):
         return False
-    if inspect.ismodule(owner) and not hasattr(attr, "robot_name"):
+    if inspect.ismodule(owner):
+        # ModuleLibrary: __all__ limits the names, but imported functions
+        # are keywords too.
         allowed = getattr(owner, "__all__", None)
-        if allowed is not None:
-            return name in allowed
-        return getattr(attr, "__module__", None) == owner.__name__
+        return allowed is None or name in allowed
     return True
 
 
@@ -389,6 +391,28 @@ def _spec(func):
     return spec
 
 
+def _type_name(value):
+    names = {str: "string", int: "integer", float: "float", bool: "boolean", type(None): "None",
+             dict: "dictionary", list: "list", tuple: "tuple", bytes: "bytes"}
+    return names.get(type(value), type(value).__name__)
+
+
+def _static_tags(attr):
+    """StaticKeywordCreator.get_tags: returns (tags, error)."""
+    tags = getattr(attr, "robot_tags", ())
+    if isinstance(tags, (str, bytes)) or not hasattr(tags, "__iter__"):
+        return [], "Expected tags to be list-like, got %s." % _type_name(tags)
+    return [str(t) for t in tags], None
+
+
+def _static_entry(name, kw_name, attr):
+    tags, error = _static_tags(attr)
+    entry = {"name": kw_name, "method": name, "spec": _spec(attr), "doc": inspect.getdoc(attr) or "", "tags": tags}
+    if error:
+        entry["error"] = error
+    return entry
+
+
 def _keywords(lib):
     getter = getattr(lib, "get_keyword_names", None)
     runner = getattr(lib, "run_keyword", None)
@@ -403,8 +427,7 @@ def _keywords(lib):
             if not callable(attr):
                 continue
             kw_name = getattr(attr, "robot_name", None) or _printable_name(name, code_style=True)
-            result.append({"name": kw_name, "method": name, "spec": _spec(attr), "doc": inspect.getdoc(attr) or "",
-                           "tags": list(getattr(attr, "robot_tags", ()) or ())})
+            result.append(_static_entry(name, kw_name, attr))
         return result
     if callable(getter) and callable(runner):
         # RunKeyword.supports_named_args: run_keyword(name, args, kwargs).
@@ -448,9 +471,7 @@ def _keywords(lib):
         if not _is_keyword(lib, name, attr):
             continue
         kw_name = getattr(attr, "robot_name", None) or _printable_name(name, code_style=True)
-        doc = inspect.getdoc(attr) or ""
-        result.append({"name": kw_name, "method": name, "spec": _spec(attr), "doc": doc,
-                       "tags": list(getattr(attr, "robot_tags", ()) or ())})
+        result.append(_static_entry(name, kw_name, attr))
     return result
 
 

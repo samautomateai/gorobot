@@ -62,10 +62,17 @@ func (r *Runner) pythonLibrary(name string, args []any) (*Library, error) {
 		libName = strings.TrimSuffix(filepath.Base(name), filepath.Ext(name))
 	}
 	var keywords []*LibKeyword
+	var errs []string
 	for _, k := range kws {
+		if k.Error != "" {
+			errs = append(errs, fmt.Sprintf("Adding keyword '%s' failed: %s", k.Method, k.Error))
+			continue
+		}
 		keywords = append(keywords, r.pythonKeyword(handle, k))
 	}
-	return NewLibrary(libName, false, keywords), nil
+	lib := NewLibrary(libName, false, keywords)
+	lib.Errors = append(errs, lib.Errors...)
+	return lib, nil
 }
 
 type pythonError struct{ msg string }
