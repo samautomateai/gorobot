@@ -175,8 +175,29 @@ func TestVariables(t *testing.T) {
 	py := filepath.Join(dir, "v.py")
 	os.WriteFile(py, []byte("A = 1\nLIST__L = ('x',)\nDICT__D = {'k': 'v'}\nimport os\ndef f(): pass\n"), 0o600)
 	vars, err := p.Variables(py, nil)
-	if err != nil || len(vars) != 3 {
+	// Like Robot Framework, module variable files also expose functions and
+	// imported modules.
+	if err != nil || len(vars) != 5 {
 		t.Fatalf("vars: %v %v", vars, err)
+	}
+	if _, err := p.Variables(py, []any{"arg"}); err == nil || !strings.Contains(err.Error(), "Static variable files do not accept arguments.") {
+		t.Errorf("static with args: %v", err)
+	}
+	cls := filepath.Join(dir, "Cls.py")
+	os.WriteFile(cls, []byte("class Cls:\n    X = 1\n    def method(self): pass\n"), 0o600)
+	if vars, err := p.Variables(cls, nil); err != nil || len(vars) != 1 || vars[0][0] != "X" {
+		t.Errorf("class variable file: %v %v", vars, err)
+	}
+	dyn := filepath.Join(dir, "dyn.py")
+	os.WriteFile(dyn, []byte("from collections import UserDict\ndef get_variables(a, b: 'int | float' = 1, s: str = 'x'):\n    return UserDict(a=a, b=b, s=s, LIST__bad=1)\n"), 0o600)
+	if _, err := p.Variables(dyn, []any{"1", "2", "3", "4"}); err == nil || !strings.Contains(err.Error(), "Variable file expected 1 to 3 arguments, got 4.") {
+		t.Errorf("arg count: %v", err)
+	}
+	if _, err := p.Variables(dyn, []any{"1", "b=x"}); err == nil || !strings.Contains(err.Error(), "cannot be converted to integer or float") {
+		t.Errorf("union conversion: %v", err)
+	}
+	if _, err := p.Variables(dyn, []any{"1", "2.5", int64(3)}); err == nil || !strings.Contains(err.Error(), "Expected a list-like value, got integer.") {
+		t.Errorf("LIST__ validation: %v", err)
 	}
 	bad := filepath.Join(dir, "bad.py")
 	os.WriteFile(bad, []byte("def get_variables():\n    return 1\n"), 0o600)

@@ -28,7 +28,24 @@ type Ref struct {
 	ID       string
 	Repr     string
 	Type     string
+	pyRepr   string
 	provider *Provider
+}
+
+// PyRepr is repr() of the Python object.
+func (r *Ref) PyRepr() string {
+	if r.pyRepr == "" {
+		return r.Repr
+	}
+	return r.pyRepr
+}
+
+// GetItem is obj[key].
+func (r *Ref) GetItem(key any) (any, error) {
+	if r.provider == nil {
+		return nil, &pyexpr.Error{Type: "TypeError", Message: fmt.Sprintf("'%s' object is not subscriptable", r.Type)}
+	}
+	return r.provider.simple(map[string]any{"method": "getitem", "ref": r.ID, "key": Encode(key)})
 }
 
 func (r *Ref) String() string { return r.Repr }
@@ -67,6 +84,38 @@ func (r *Ref) Call(args []any, kwargs map[string]any) (any, error) {
 		kw = append(kw, [2]any{k, Encode(v)})
 	}
 	return r.provider.simple(map[string]any{"method": "call_ref", "ref": r.ID, "args": enc, "kwargs": kw})
+}
+
+// Identity identifies the Python object (Python's default equality).
+func (r *Ref) Identity() string { return r.ID }
+
+// AsList is list(obj) for list-like objects (robot.utils.is_list_like).
+func (r *Ref) AsList() ([]any, bool, error) {
+	if r.provider == nil {
+		return nil, false, nil
+	}
+	v, err := r.provider.simple(map[string]any{"method": "as_list", "ref": r.ID})
+	if err != nil || v == nil {
+		return nil, false, err
+	}
+	l, ok := v.(*pyexpr.List)
+	if !ok {
+		return nil, false, nil
+	}
+	return l.Items, true, nil
+}
+
+// AsDict is dict(obj) for mappings (robot.utils.is_dict_like).
+func (r *Ref) AsDict() (*pyexpr.Dict, bool, error) {
+	if r.provider == nil {
+		return nil, false, nil
+	}
+	v, err := r.provider.simple(map[string]any{"method": "as_dict", "ref": r.ID})
+	if err != nil || v == nil {
+		return nil, false, err
+	}
+	d, ok := v.(*pyexpr.Dict)
+	return d, ok, nil
 }
 
 func (p *Provider) simple(req map[string]any) (any, error) {
@@ -437,7 +486,11 @@ func Decode(v any) any {
 		return pyexpr.NewList(out...)
 	case map[string]any:
 		if ref, ok := x["__ref__"]; ok {
-			return &Ref{ID: fmt.Sprint(ref), Repr: fmt.Sprint(x["repr"]), Type: fmt.Sprint(x["type"])}
+			r := &Ref{ID: fmt.Sprint(ref), Repr: fmt.Sprint(x["repr"]), Type: fmt.Sprint(x["type"])}
+			if pr, ok := x["pyrepr"].(string); ok {
+				r.pyRepr = pr
+			}
+			return r
 		}
 		if b, ok := x["__bytes__"]; ok {
 			data, _ := base64.StdEncoding.DecodeString(fmt.Sprint(b))

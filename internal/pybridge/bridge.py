@@ -6,6 +6,7 @@ itself is never imported or required: a minimal `robot.api` shim provides the
 decorators and logger commonly used by keyword libraries.
 """
 import base64
+import collections
 import collections.abc
 import importlib
 import importlib.util
@@ -224,6 +225,26 @@ def _install_shim():
 
 
 def encode(value):
+    try:
+        return _encode(value)
+    except Exception:  # noqa: BLE001 - e.g. objects whose attribute access fails
+        return _encode_ref(value)
+
+
+def _encode_ref(value):
+    ref = str(id(value))
+    _REFS[ref] = value
+    return {"__ref__": ref, "repr": _safe_str(value), "type": type(value).__name__, "pyrepr": _safe_repr(value)}
+
+
+def _safe_repr(value):
+    try:
+        return repr(value)
+    except Exception as error:  # noqa: BLE001
+        return f"<Unrepresentable object {type(value).__name__}. Error: {_error_message(error)}>"
+
+
+def _encode(value):
     if value is None or isinstance(value, (bool, int, float, str)):
         if isinstance(value, float) and value != value:
             return {"__float__": "nan"}
@@ -234,17 +255,18 @@ def encode(value):
         return {"__bytes__": base64.b64encode(bytes(value)).decode("ascii")}
     if isinstance(value, tuple):
         return {"__tuple__": [encode(v) for v in value]}
-    if isinstance(value, (list, set, frozenset, type({}.keys()), type({}.values()), type({}.items()),
-                          collections.abc.KeysView, collections.abc.ValuesView)):
-        return [encode(v) for v in value]
-    if isinstance(value, dict):
-        encoded = {"__dict__": [[encode(k), encode(v)] for k, v in value.items()]}
-        if type(value).__name__ in ("DotDict", "_DotDict"):
-            encoded["dot"] = True
-        return encoded
-    ref = str(id(value))
-    _REFS[ref] = value
-    return {"__ref__": ref, "repr": _safe_str(value), "type": type(value).__name__}
+    try:
+        if isinstance(value, (list, set, frozenset, type({}.keys()), type({}.values()), type({}.items()),
+                              collections.abc.KeysView, collections.abc.ValuesView)):
+            return [encode(v) for v in value]
+        if isinstance(value, dict):
+            encoded = {"__dict__": [[encode(k), encode(v)] for k, v in value.items()]}
+            if type(value).__name__ in ("DotDict", "_DotDict"):
+                encoded["dot"] = True
+            return encoded
+    except Exception:  # noqa: BLE001 - objects that fail to iterate stay Python objects
+        pass
+    return _encode_ref(value)
 
 
 def decode(value):
@@ -481,9 +503,28 @@ def _spec(func):
 
 
 def _type_name(value):
-    names = {str: "string", int: "integer", float: "float", bool: "boolean", type(None): "None",
-             dict: "dictionary", list: "list", tuple: "tuple", bytes: "bytes"}
-    return names.get(type(value), type(value).__name__)
+    """robot.utils.type_name."""
+    typ = value if isinstance(value, type) else type(value)
+    if issubclass(typ, io.IOBase):
+        return "file"
+    names = {str: "string", bool: "boolean", int: "integer", type(None): "None", dict: "dictionary"}
+    return names.get(typ, typ.__name__.strip("_"))
+
+
+def _is_list_like(item):
+    try:
+        if isinstance(item, (str, bytes, bytearray, collections.UserString, io.IOBase)):
+            return False
+    except AttributeError:
+        return False
+    return isinstance(item, collections.abc.Iterable)
+
+
+def _is_dict_like(item):
+    try:
+        return isinstance(item, collections.abc.Mapping)
+    except AttributeError:
+        return False
 
 
 def _static_tags(attr):
@@ -637,7 +678,25 @@ def _convert(func, args, kwargs):
                     except Exception:
                         pass
             continue
+        members = _union_members(ann)
+        if members is not None:
+            if not isinstance(value, str) or "str" in members or not all(m in _CONVERTERS for m in members):
+                continue
+            for m in members:
+                try:
+                    bound.arguments[name] = _CONVERTERS[m](value)
+                    break
+                except Exception:
+                    pass
+            else:
+                names = [_NAMES[m] for m in members]
+                raise ValueError("Argument '%s' got value '%s' that cannot be converted to %s."
+                                 % (name, value, ", ".join(names[:-1]) + " or " + names[-1]))
+            continue
         tname = ann if isinstance(ann, str) else getattr(ann, "__name__", None)
+        if tname == "str" and isinstance(value, (int, float)) and not isinstance(value, bool):
+            bound.arguments[name] = str(value)  # StringConverter accepts numbers
+            continue
         if tname not in _CONVERTERS or not isinstance(value, str) or (tname == "str"):
             continue
         try:
@@ -645,6 +704,19 @@ def _convert(func, args, kwargs):
         except Exception:
             raise ValueError("Argument '%s' got value '%s' that cannot be converted to %s." % (name, value, _NAMES[tname]))
     return bound.args, bound.kwargs
+
+
+def _union_members(ann):
+    """Member type names of a union annotation ('int | float', Union[...])."""
+    if isinstance(ann, str):
+        if "|" not in ann:
+            return None
+        return [m.strip() for m in ann.split("|")]
+    import typing
+    origin = typing.get_origin(ann)
+    if origin is typing.Union or type(ann).__name__ == "UnionType":
+        return [getattr(a, "__name__", str(a)) for a in typing.get_args(ann)]
+    return None
 
 
 def _variables(path, args):
@@ -661,28 +733,87 @@ def _variables(path, args):
     module = importlib.util.module_from_spec(spec)
     sys.path.insert(0, os.path.dirname(os.path.abspath(path)))
     spec.loader.exec_module(module)
-    getter = getattr(module, "get_variables", None) or getattr(module, "getVariables", None)
+    # Importer.import_class_or_module: a class named like the module is
+    # instantiated without arguments.
+    var_file = module
+    candidate = getattr(module, module_name, None)
+    if inspect.isclass(candidate):
+        var_file = candidate()
+    args = [decode(a) for a in args]
+    getter = getattr(var_file, "get_variables", None) or getattr(var_file, "getVariables", None)
     if getter is not None:
-        data = getter(*[decode(a) for a in args])
-        if not isinstance(data, dict):
-            raise TypeError("Expected '%s' to return a dictionary-like value, got %s." % (getter.__name__, type(data).__name__))
+        pos = [a for a in args if not (isinstance(a, str) and _named_arg(getter, a))]
+        named = dict(a.split("=", 1) for a in args if isinstance(a, str) and _named_arg(getter, a))
+        _validate_variable_file_args(getter, pos, named)
+        pos, named = _convert(getter, pos, named)
+        data = getter(*pos, **named)
+        if not _is_dict_like(data):
+            raise _VariableFileError("Expected '%s' to return a dictionary-like value, got %s."
+                                     % (getter.__name__, _type_name(data)))
         items = list(data.items())
+    elif args:
+        raise _VariableFileError("Static variable files do not accept arguments.")
     else:
-        names = getattr(module, "__all__", None) or [n for n in dir(module) if not n.startswith("_")]
-        items = []
-        for name in names:
-            value = getattr(module, name)
-            if inspect.ismodule(value) or inspect.isfunction(value) or inspect.isclass(value):
-                continue
-            items.append((name, value))
+        names = [n for n in dir(var_file) if not n.startswith("_")]
+        if hasattr(var_file, "__all__"):
+            names = [n for n in names if n in var_file.__all__]
+        items = [(n, getattr(var_file, n)) for n in names]
+        if not inspect.ismodule(var_file):
+            items = [(n, v) for n, v in items if not callable(v)]
     result = []
     for name, value in items:
         if name.startswith("LIST__"):
+            if not _is_list_like(value):
+                raise _VariableFileError("Invalid variable '%s': Expected a list-like value, got %s."
+                                         % (name, _type_name(value)))
             name, value = name[6:], list(value)
         elif name.startswith("DICT__"):
+            if not _is_dict_like(value):
+                raise _VariableFileError("Invalid variable '%s': Expected a dictionary-like value, got %s."
+                                         % (name, _type_name(value)))
             name, value = name[6:], _DotDict(value)
         result.append([name, encode(value)])
     return result
+
+
+def _validate_variable_file_args(func, pos, named):
+    """ArgumentValidator for get_variables (counts only)."""
+    try:
+        params = list(inspect.signature(func).parameters.values())
+    except (TypeError, ValueError):
+        return
+    positional = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+    varargs = any(p.kind is p.VAR_POSITIONAL for p in params)
+    minargs = len([p for p in positional if p.default is p.empty])
+    maxargs = len(positional)
+    given = len(pos) + len([n for n in named if n in [p.name for p in positional]])
+    if minargs <= given and (varargs or given <= maxargs):
+        return
+    if varargs:
+        expected = "at least %d argument%s" % (minargs, "" if minargs == 1 else "s")
+    elif minargs == maxargs:
+        expected = "%d argument%s" % (minargs, "" if minargs == 1 else "s")
+    else:
+        expected = "%d to %d arguments" % (minargs, maxargs)
+    raise _VariableFileError("Variable file expected %s, got %d." % (expected, given))
+
+
+class _VariableFileError(Exception):
+    """A DataError: reported without the exception name."""
+    ROBOT_SUPPRESS_NAME = True
+
+
+def _named_arg(func, arg):
+    name, sep, _ = arg.partition("=")
+    if not sep:
+        return False
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+    if any(p.kind is p.VAR_KEYWORD for p in params.values()):
+        return name.isidentifier()
+    return name in params and params[name].kind in (params[name].POSITIONAL_OR_KEYWORD, params[name].KEYWORD_ONLY)
 
 
 class _Model(types.SimpleNamespace):
@@ -832,6 +963,14 @@ def _dispatch(request):
             response["result"] = None
         elif method == "getattr":
             response["result"] = encode(getattr(_REFS[request["ref"]], request["name"]))
+        elif method == "getitem":
+            response["result"] = encode(_REFS[request["ref"]][decode(request["key"])])
+        elif method == "as_list":
+            target = _REFS[request["ref"]]
+            response["result"] = encode(list(target)) if _is_list_like(target) else None
+        elif method == "as_dict":
+            target = _REFS[request["ref"]]
+            response["result"] = encode(dict(target)) if _is_dict_like(target) else None
         elif method == "setattr":
             setattr(_REFS[request["ref"]], request["name"], decode(request.get("value")))
             response["result"] = None

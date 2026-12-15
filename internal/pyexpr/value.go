@@ -273,12 +273,20 @@ func Str(v any) string {
 		return x
 	case []byte:
 		return Repr(x)
+	case PyRepresented:
+		// Foreign objects know both str() and repr().
+		if st, ok := v.(fmt.Stringer); ok {
+			return st.String()
+		}
 	}
 	return Repr(v)
 }
 
 // Repr mirrors Python repr().
 func Repr(v any) string {
+	if pr, ok := v.(PyRepresented); ok {
+		return pr.PyRepr()
+	}
 	switch x := v.(type) {
 	case nil:
 		return "None"
@@ -388,6 +396,10 @@ func Equal(a, b any) bool {
 			return fa == fb
 		}
 		return false
+	}
+	if ia, ok := a.(Identified); ok {
+		ib, ok := b.(Identified)
+		return ok && ia.Identity() == ib.Identity()
 	}
 	switch x := a.(type) {
 	case nil:

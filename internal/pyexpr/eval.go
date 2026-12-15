@@ -18,6 +18,23 @@ type Object interface {
 	TypeName() string
 }
 
+// ListLike is implemented by foreign objects that may be list-like in the
+// robot.utils.is_list_like sense; AsList returns their items.
+type ListLike interface {
+	AsList() (items []any, listLike bool, err error)
+}
+
+// DictLike is implemented by foreign objects that may be mappings.
+type DictLike interface {
+	AsDict() (d *Dict, dictLike bool, err error)
+}
+
+// Identified objects are equal when their identities are (Python's
+// default object equality).
+type Identified interface {
+	Identity() string
+}
+
 // Module is a namespace of attributes (for example re, os, math).
 type Module struct {
 	Name  string
@@ -681,6 +698,11 @@ func Iterate(v any) ([]any, error) {
 			out[i] = int64(c)
 		}
 		return out, nil
+	case ListLike:
+		items, ok, err := x.AsList()
+		if err != nil || ok {
+			return items, err
+		}
 	}
 	return nil, errorf("TypeError", "'%s' object is not iterable", TypeName(v))
 }
@@ -693,7 +715,20 @@ func normIndex(i int64, n int) (int, bool) {
 }
 
 // Index implements value[idx].
+// Subscriptable objects support obj[key] (foreign objects).
+type Subscriptable interface {
+	GetItem(key any) (any, error)
+}
+
+// PyRepresented objects know their Python repr().
+type PyRepresented interface {
+	PyRepr() string
+}
+
 func Index(v, idx any) (any, error) {
+	if sub, ok := v.(Subscriptable); ok {
+		return sub.GetItem(idx)
+	}
 	switch x := v.(type) {
 	case *List:
 		i, ok := asInt(idx)

@@ -410,6 +410,16 @@ func (r *Resolver) Resolve(m Match) (any, error) {
 		switch m.Identifier {
 		case '@':
 			// Replacer._validate_value returns list(value): a new list.
+			if ll, ok := v.(pyexpr.ListLike); ok {
+				items, listLike, err := ll.AsList()
+				if err != nil {
+					return nil, errf("Resolving variable '%s' failed: %s", name, err.Error())
+				}
+				if !listLike {
+					return nil, errf("Value of variable '%s' is not list or list-like.", name)
+				}
+				return pyexpr.NewList(items...), nil
+			}
 			l, ok := v.(*pyexpr.List)
 			if !ok {
 				d, isDict := v.(*pyexpr.Dict)
@@ -420,6 +430,16 @@ func (r *Resolver) Resolve(m Match) (any, error) {
 			}
 			return pyexpr.NewList(append([]any(nil), l.Items...)...), nil
 		case '&':
+			if dl, ok := v.(pyexpr.DictLike); ok {
+				d, dictLike, err := dl.AsDict()
+				if err != nil {
+					return nil, errf("Resolving variable '%s' failed: %s", name, err.Error())
+				}
+				if !dictLike {
+					return nil, errf("Value of variable '%s' is not dictionary or dictionary-like.", name)
+				}
+				v = d
+			}
 			d, ok := v.(*pyexpr.Dict)
 			if !ok {
 				return nil, errf("Value of variable '%s' is not dictionary or dictionary-like.", name)

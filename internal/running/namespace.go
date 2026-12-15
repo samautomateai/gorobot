@@ -361,7 +361,11 @@ func (r *Runner) loadVariableFile(path, name string, args []any) ([]NamedValue, 
 	}
 	pairs, err := r.python.Variables(path, args)
 	if err != nil {
-		return nil, dataErrorf("Processing variable file '%s' failed: %v", path, err)
+		withArgs := ""
+		if len(args) > 0 {
+			withArgs = "with arguments " + pyexpr.Repr(pyexpr.NewList(args...)) + " "
+		}
+		return nil, dataErrorf("Processing variable file '%s' %sfailed: %v", path, withArgs, err)
 	}
 	out := make([]NamedValue, len(pairs))
 	for i, p := range pairs {
