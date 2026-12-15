@@ -26,21 +26,23 @@ type Item struct {
 
 // Result is the outcome of a keyword or control structure.
 type Result struct {
-	Type       string // KEYWORD SETUP TEARDOWN FOR ITERATION IF BRANCH TRY WHILE RETURN BREAK CONTINUE VAR GROUP ERROR
-	BranchType string // IF, ELSE IF, ELSE, TRY, EXCEPT, FINALLY
-	Name       string
-	Owner      string
-	SourceName string
-	Args       []string
-	Assign     []string
-	Tags       []string
-	Doc        string
-	Timeout    string
-	Items      []Item
-	Status     string
-	Message    string
-	Start      time.Time
-	Elapsed    time.Duration
+	// passMessage is the message of Pass Execution used in this step.
+	passMessage string
+	Type        string // KEYWORD SETUP TEARDOWN FOR ITERATION IF BRANCH TRY WHILE RETURN BREAK CONTINUE VAR GROUP ERROR
+	BranchType  string // IF, ELSE IF, ELSE, TRY, EXCEPT, FINALLY
+	Name        string
+	Owner       string
+	SourceName  string
+	Args        []string
+	Assign      []string
+	Tags        []string
+	Doc         string
+	Timeout     string
+	Items       []Item
+	Status      string
+	Message     string
+	Start       time.Time
+	Elapsed     time.Duration
 	// Control structure details.
 	Flavor      string
 	Values      []string

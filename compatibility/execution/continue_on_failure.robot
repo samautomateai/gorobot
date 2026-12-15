@@ -44,6 +44,22 @@ Template Stop On Failure
     1    2
     3    4
 
+Pass Execution After Continuable Failure In Keyword
+    Keyword With Failure Then Pass
+    Fail    not executed
+
+Pass Execution In Setup Sets Message
+    [Setup]    Pass Execution    From setup
+    No Operation
+
+Pass Execution In Teardown Overrides Message
+    Fail    original
+    [Teardown]    Pass Execution    From teardown
+
+Pass Execution If Resolves Lazily
+    Pass Execution If    False    ${not resolved}
+    Pass Execution If    True    Passed    tag1    -tag?
+
 Excluded Tests Do Not Run Setups
     [Tags]    robot:skip
     Fail    not run
@@ -79,6 +95,11 @@ Keyword Returning After Continuable Failure
 
 Keyword Failing Continuably Without Return
     Run Keyword And Continue On Failure    Fail    continuable 2
+
+Keyword With Failure Then Pass
+    Run Keyword And Continue On Failure    Fail    earlier
+    Pass Execution    ignored
+    Fail    not executed either
 
 Teardown Keyword
     Fail    td 1

@@ -104,10 +104,7 @@ func (r *Runner) runFor(st Step, cont bool) error {
 			failures = append(failures, e)
 			continue
 		}
-		if len(failures) > 0 && !e.isFlow() {
-			return r.finish(res, combine(append(failures, e)))
-		}
-		return r.finish(res, e)
+		return r.finish(res, withEarlierFailures(failures, e))
 	}
 	if len(iterations) == 0 {
 		it := r.startResult(&Result{Type: "ITERATION", Status: NOTRUN})
@@ -556,7 +553,7 @@ func (r *Runner) runWhile(st Step, cont bool) error {
 			failures = append(failures, e)
 			continue
 		}
-		return r.finish(res, e)
+		return r.finish(res, withEarlierFailures(failures, e))
 	}
 	if count == 0 {
 		it := r.startResult(&Result{Type: "ITERATION"})

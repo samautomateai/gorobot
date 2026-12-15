@@ -933,16 +933,32 @@ func newBuiltIn() *Library {
 			r.Log("INFO", "Execution passed with message:\n"+msg, false)
 			return nil, &ExecError{Message: msg, Kind: KindPassExecution}
 		}),
-		kw("Pass Execution If", "condition, message, *tags", "Conditionally skips rest of the current test, setup, or teardown with PASS status.", func(r *Runner, a *Bound) (any, error) {
-			ok, err := r.isTrue(a.Get("condition"))
+		lazy("Pass Execution If", "Conditionally skips rest of the current test, setup, or teardown with PASS status.", func(r *Runner, raw []string) (any, error) {
+			// run_keyword_variant(resolve=1): message and tags are resolved
+			// only when the condition is true.
+			if len(raw) < 2 {
+				return nil, dataErrorf("Keyword 'BuiltIn.Pass Execution If' expected at least 2 arguments, got %d.", len(raw))
+			}
+			cond, err := r.res.ReplaceScalar(raw[0])
+			if err != nil {
+				return nil, err
+			}
+			ok, err := r.isTrue(cond)
 			if err != nil || !ok {
 				return nil, err
 			}
-			msg := strings.TrimSpace(a.Str("message"))
+			rest, err := r.res.ReplaceList(raw[1:])
+			if err != nil {
+				return nil, err
+			}
+			if len(rest) == 0 {
+				return nil, dataErrorf("Keyword 'BuiltIn.Pass Execution If' expected at least 2 arguments, got 1.")
+			}
+			msg := strings.TrimSpace(pyexpr.Str(rest[0]))
 			if msg == "" {
 				return nil, failf("Message cannot be empty.")
 			}
-			r.alterTags(a.VarArgs)
+			r.alterTags(rest[1:])
 			r.Log("INFO", "Execution passed with message:\n"+msg, false)
 			return nil, &ExecError{Message: msg, Kind: KindPassExecution}
 		}),
@@ -2194,23 +2210,29 @@ func (r *Runner) refreshTags() {
 	r.scopes.SetTest("TEST TAGS", pyexpr.NewList(tags...))
 }
 
+// alterTags is BuiltIn._set_and_remove_tags: "-pattern" tags are removed
+// first, then the others are added.
 func (r *Runner) alterTags(tags []any) {
 	if r.test == nil || len(tags) == 0 {
 		return
 	}
 	for _, t := range tags {
 		s := pyexpr.Str(t)
-		if strings.HasPrefix(s, "-") {
-			var kept []string
-			for _, x := range r.test.Tags {
-				if !globMatch(s[1:], x, true) {
-					kept = append(kept, x)
-				}
-			}
-			r.test.Tags = kept
+		if !strings.HasPrefix(s, "-") {
 			continue
 		}
-		r.test.Tags = AddTag(r.test.Tags, s)
+		var kept []string
+		for _, x := range r.test.Tags {
+			if !MatchTagPattern(s[1:], []string{x}) {
+				kept = append(kept, x)
+			}
+		}
+		r.test.Tags = kept
+	}
+	for _, t := range tags {
+		if s := pyexpr.Str(t); !strings.HasPrefix(s, "-") {
+			r.test.Tags = AddTag(r.test.Tags, s)
+		}
 	}
 	r.refreshTags()
 }

@@ -563,8 +563,8 @@ func (r *Runner) execTest(t *Test, res *TestResult, parentFailure, parentSkip st
 		case SKIP:
 			failure = &ExecError{Message: res.Setup.Message, Kind: KindSkip}
 		}
-		if res.Setup.Status == PASS && res.Setup.Message != "" {
-			*r.testMessage = res.Setup.Message
+		if res.Setup.Status == PASS && res.Setup.passMessage != "" {
+			*r.testMessage = res.Setup.passMessage
 		}
 	}
 	passMsg := ""
@@ -580,7 +580,11 @@ func (r *Runner) execTest(t *Test, res *TestResult, parentFailure, parentSkip st
 			e := asExec(err)
 			switch e.Kind {
 			case KindPassExecution:
-				passMsg = e.Message
+				if len(e.Errors) > 0 {
+					failure = combine(e.Errors)
+				} else {
+					passMsg = e.Message
+				}
 			case KindReturn, KindBreak, KindContinue:
 			default:
 				failure = e
@@ -620,6 +624,11 @@ func (r *Runner) execTest(t *Test, res *TestResult, parentFailure, parentSkip st
 		case SKIP:
 			if res.Status != FAIL {
 				res.Status, res.Message = SKIP, res.Teardown.Message
+			}
+		case PASS:
+			// Pass Execution in teardown overrides the message.
+			if res.Teardown.passMessage != "" && res.Status != SKIP {
+				res.Message = res.Teardown.passMessage
 			}
 		}
 	}
@@ -675,20 +684,7 @@ func (r *Runner) runSteps(steps []Step, cont bool) error {
 			continue
 		}
 		r.notRun(steps[i+1:])
-		if len(failures) > 0 && !e.isFlow() {
-			return combine(append(failures, e))
-		}
-		if len(failures) > 0 && e.isFlow() {
-			c := combine(failures)
-			if e.Kind == KindReturn {
-				c = &ExecError{Message: c.Message, Errors: c.Errors, Continuable: c.Continuable, Syntax: c.Syntax, Returned: true, Returns: e.Returns, ListReturn: e.ListReturn}
-				if len(c.Errors) == 0 {
-					c.Errors = failures
-				}
-			}
-			return c
-		}
-		return e
+		return withEarlierFailures(failures, e)
 	}
 	if len(failures) > 0 {
 		return combine(failures)
@@ -844,7 +840,14 @@ func (r *Runner) finish(res *Result, err error) error {
 	case KindSkip:
 		res.Status = SKIP
 		res.Message = e.Message
-	case KindPassExecution, KindBreak, KindContinue, KindReturn:
+	case KindPassExecution:
+		if len(e.Errors) > 0 {
+			res.Status, res.Message = FAIL, combine(e.Errors).Message
+			break
+		}
+		res.Status = PASS
+		res.passMessage = e.Message
+	case KindBreak, KindContinue, KindReturn:
 		res.Status = PASS
 	default:
 		res.Status = FAIL
@@ -1237,6 +1240,10 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 			e := asExec(err)
 			if e.Kind == KindReturn {
 				returns, returned, listReturn = e.Returns, true, e.ListReturn
+			} else if e.Kind == KindPassExecution && len(e.Errors) > 0 {
+				// The earlier failures fail the keyword and are not continuable.
+				bodyErr = combine(e.Errors)
+				bodyErr.Continuable = false
 			} else {
 				bodyErr = e
 				if e.Returned {
@@ -1287,6 +1294,41 @@ func (r *Runner) runUserKeyword(h *handler, items []argItem, res *Result) (any, 
 		return nil, bodyErr
 	}
 	return value, nil
+}
+
+// withEarlierFailures combines continuable failures that happened before e
+// with e. Pass Execution and RETURN keep their meaning and carry the earlier
+// failures (ExecutionPassed.earlier_failures, ExecutionFailed.return_value).
+func withEarlierFailures(failures []*ExecError, e *ExecError) *ExecError {
+	if len(failures) == 0 {
+		return e
+	}
+	switch {
+	case e.Kind == KindPassExecution:
+		return &ExecError{Kind: KindPassExecution, Message: e.Message, Errors: append(append([]*ExecError{}, failures...), e.Errors...)}
+	case e.Kind == KindReturn:
+		c := combine(failures)
+		return &ExecError{Message: c.Message, Errors: flatErrors(failures), Continuable: c.Continuable, Syntax: c.Syntax, Returned: true, Returns: e.Returns, ListReturn: e.ListReturn}
+	case e.isFlow():
+		return combine(failures)
+	case e.Returned:
+		c := combine(append(failures, e))
+		c.Returned, c.Returns, c.ListReturn = true, e.Returns, e.ListReturn
+		return c
+	}
+	return combine(append(failures, e))
+}
+
+func flatErrors(errs []*ExecError) []*ExecError {
+	var flat []*ExecError
+	for _, e := range errs {
+		if len(e.Errors) > 0 {
+			flat = append(flat, e.Errors...)
+		} else {
+			flat = append(flat, e)
+		}
+	}
+	return flat
 }
 
 // failureMode tells whether execution continues after a failure; cont is
