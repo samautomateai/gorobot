@@ -456,14 +456,6 @@ def _dot_nested(value):
     return value
 
 
-def _dot_tree(value):
-    if isinstance(value, dict):
-        return _DotDict((k, _dot_tree(v)) for k, v in value.items())
-    if isinstance(value, (list, tuple)):
-        return [_dot_tree(v) for v in value]
-    return value
-
-
 def _import_by_path(path):
     """robot.utils.Importer._import_by_path: the module's directory is on
     sys.path while the module is imported."""
@@ -806,6 +798,7 @@ _ABC_NAMES = [
     ("MutableMapping", collections.abc.MutableMapping), ("Set", collections.abc.Set),
     ("MutableSet", collections.abc.MutableSet), ("Collection", collections.abc.Collection),
     ("PathLike", os.PathLike), ("PurePath", pathlib.PurePath),
+    ("Iterable", collections.abc.Iterable), ("IOBase", io.IOBase), ("UserString", collections.UserString),
 ]
 
 
@@ -1318,14 +1311,13 @@ def _run_converter(handle, index, value):
 
 
 def _variables(path, args):
+    """Loads a variable file and reports raw values; the engine validates them."""
     ext = os.path.splitext(path)[1].lower()
     if ext in (".yaml", ".yml"):
         import yaml  # PyYAML is required for YAML variable files, as in Robot Framework
         with open(path, encoding="utf-8") as handle:
-            data = yaml.safe_load(handle) or {}
-        if not isinstance(data, dict):
-            raise TypeError("YAML variable file must be a mapping, got %s." % type(data).__name__)
-        return [[str(k), encode(_dot_tree(v))] for k, v in data.items()]
+            data = yaml.load(handle) if yaml.__version__.split(".")[0] == "3" else yaml.full_load(handle)
+        return {"yaml": data}
     module_name = os.path.splitext(os.path.basename(path))[0]
     spec = importlib.util.spec_from_file_location(module_name, path)
     module = importlib.util.module_from_spec(spec)
@@ -1337,43 +1329,20 @@ def _variables(path, args):
     candidate = getattr(module, module_name, None)
     if inspect.isclass(candidate):
         var_file = candidate()
-    args = [decode(a) for a in args]
     getter = getattr(var_file, "get_variables", None) or getattr(var_file, "getVariables", None)
     if getter is not None:
         pos, named = _arguments(getter, "Variable file")
-        data = getter(*pos, **named)
-        if not _is_dict_like(data):
-            raise _VariableFileError("Expected '%s' to return a dictionary-like value, got %s."
-                                     % (getter.__name__, _type_name(data)))
-        items = list(data.items())
-    elif args:
-        raise _VariableFileError("Static variable files do not accept arguments.")
-    else:
-        names = [n for n in dir(var_file) if not n.startswith("_")]
-        if hasattr(var_file, "__all__"):
-            names = [n for n in names if n in var_file.__all__]
-        items = [(n, getattr(var_file, n)) for n in names]
-        if not inspect.ismodule(var_file):
-            items = [(n, v) for n, v in items if not callable(v)]
-    result = []
-    for name, value in items:
-        if name.startswith("LIST__"):
-            if not _is_list_like(value):
-                raise _VariableFileError("Invalid variable '%s': Expected a list-like value, got %s."
-                                         % (name, _type_name(value)))
-            name, value = name[6:], list(value)
-        elif name.startswith("DICT__"):
-            if not _is_dict_like(value):
-                raise _VariableFileError("Invalid variable '%s': Expected a dictionary-like value, got %s."
-                                         % (name, _type_name(value)))
-            name, value = name[6:], _DotDict(value)
-        result.append([name, encode(value)])
-    return result
-
-
-class _VariableFileError(Exception):
-    """A DataError: reported without the exception name."""
-    ROBOT_SUPPRESS_NAME = True
+        return {"getter": getter.__name__, "value": getter(*pos, **named)}
+    if args:
+        return {"getter": None, "items": None}
+    # PythonImporter._get_static: listing the module's public attributes.
+    names = [n for n in dir(var_file) if not n.startswith("_")]
+    if hasattr(var_file, "__all__"):
+        names = [n for n in names if n in var_file.__all__]
+    items = [(n, getattr(var_file, n)) for n in names]
+    if not inspect.ismodule(var_file):
+        items = [(n, v) for n, v in items if not callable(v)]
+    return {"getter": None, "items": [[n, v] for n, v in items]}
 
 
 class _Model(types.SimpleNamespace):
@@ -1514,7 +1483,7 @@ def _dispatch(request):
                 value = _run_async(value)
             response["result"] = encode(value)
         elif method == "variables":
-            response["result"] = _variables(request["path"], (request.get("args") or []))
+            response["result"] = encode(_variables(request["path"], (request.get("args") or [])))
         elif method == "listener":
             target, _ = _import(request["name"], request.get("args") or [], request.get("paths") or [])
             response["result"] = encode(_listener_descriptor(target))

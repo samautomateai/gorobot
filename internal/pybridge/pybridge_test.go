@@ -211,10 +211,62 @@ func TestVariables(t *testing.T) {
 	if _, err := p.Variables(bad, []any{"x"}); err == nil {
 		t.Fatal("bad get_variables accepted")
 	}
+	if _, err := p.Variables(bad, nil); err == nil || !strings.Contains(err.Error(), "Expected 'get_variables' to return a dictionary-like value, got integer.") {
+		t.Errorf("get_variables result: %v", err)
+	}
+	foreign := filepath.Join(dir, "foreign.py")
+	os.WriteFile(foreign, []byte("import io\nfrom collections import OrderedDict, UserDict\n"+
+		"def get_variables():\n    return {'LIST__gen': (i for i in 'ab'), 'LIST__keys': {'k': 1}, 'LIST__file': io.StringIO('x'),\n"+
+		"            'DICT__ud': UserDict(a={'b': 1}, l=[{'c': 2}]), 'plain': 1}\n"), 0o600)
+	if _, err := p.Variables(foreign, nil); err == nil || !strings.Contains(err.Error(), "Invalid variable 'LIST__file': Expected a list-like value, got file.") {
+		t.Errorf("file object accepted as list: %v", err)
+	}
+	os.WriteFile(foreign, []byte("from collections import UserDict\n"+
+		"def get_variables():\n    return {'LIST__gen': (i for i in 'ab'), 'LIST__keys': {'k': 1},\n"+
+		"            'DICT__ud': UserDict(a={'b': 1}, l=[{'c': 2}]), 'DICT__bad': 1}\n"), 0o600)
+	if _, err := p.Variables(foreign, nil); err == nil || !strings.Contains(err.Error(), "Invalid variable 'DICT__bad': Expected a dictionary-like value, got integer.") {
+		t.Errorf("DICT__ validation: %v", err)
+	}
+	os.WriteFile(foreign, []byte("from collections import UserDict\n"+
+		"def get_variables():\n    return {'LIST__gen': (i for i in 'ab'), 'LIST__keys': {'k': 1},\n"+
+		"            'DICT__ud': UserDict(a={'b': 1}, l=[{'c': 2}]), 'DICT__dd': {'x': 1}}\n"), 0o600)
+	vars, err = p.Variables(foreign, nil)
+	if err != nil || len(vars) != 4 {
+		t.Fatalf("foreign values: %v %v", vars, err)
+	}
+	got := map[string]string{}
+	for _, v := range vars {
+		got[v[0].(string)] = pyexpr.Repr(v[1])
+	}
+	if got["gen"] != "['a', 'b']" || got["keys"] != "['k']" || !strings.Contains(got["ud"], "'b': 1") {
+		t.Errorf("converted values: %v", got)
+	}
+	for _, v := range vars {
+		if v[0] == "ud" {
+			d := v[1].(*pyexpr.Dict)
+			a, _ := d.Get("a")
+			l, _ := d.Get("l")
+			if !d.Dot || !a.(*pyexpr.Dict).Dot || !l.(*pyexpr.List).Items[0].(*pyexpr.Dict).Dot {
+				t.Errorf("DICT__ value not dotted: %v", d)
+			}
+		}
+	}
 	yml := filepath.Join(dir, "v.yaml")
 	os.WriteFile(yml, []byte("- 1\n"), 0o600)
-	if _, err := p.Variables(yml, nil); err == nil {
-		t.Log("yaml list accepted or PyYAML missing")
+	if _, err := p.Variables(yml, nil); err == nil || !strings.Contains(err.Error(), "YAML variable file must be a mapping, got list.") {
+		t.Errorf("yaml list: %v", err)
+	}
+	os.WriteFile(yml, []byte(""), 0o600)
+	if _, err := p.Variables(yml, nil); err == nil || !strings.Contains(err.Error(), "got None.") {
+		t.Errorf("empty yaml: %v", err)
+	}
+	os.WriteFile(yml, []byte("d:\n  k: v\nl:\n  - {a: 1}\n"), 0o600)
+	if _, err := p.Variables(yml, []any{"x"}); err == nil || !strings.Contains(err.Error(), "YAML variable files do not accept arguments.") {
+		t.Errorf("yaml args: %v", err)
+	}
+	vars, err = p.Variables(yml, nil)
+	if err != nil || len(vars) != 2 || !vars[0][1].(*pyexpr.Dict).Dot || !vars[1][1].(*pyexpr.List).Items[0].(*pyexpr.Dict).Dot {
+		t.Errorf("yaml values: %v %v", vars, err)
 	}
 }
 

@@ -52,7 +52,7 @@ func rfTypeName(v any) string {
 	if t, ok := v.(interface{ RFTypeName() string }); ok {
 		return t.RFTypeName()
 	}
-	switch v.(type) {
+	switch x := v.(type) {
 	case nil:
 		return "None"
 	case string:
@@ -61,12 +61,17 @@ func rfTypeName(v any) string {
 		return "boolean"
 	case int64:
 		return "integer"
-	}
-	name := pyexpr.TypeName(v)
-	if name == "dict" {
+	case float64:
+		return "float"
+	case []byte:
+		return "bytes"
+	case *pyexpr.Dict:
+		if x.Dot {
+			return "DotDict"
+		}
 		return "dictionary"
 	}
-	return name
+	return pyexpr.TypeName(v)
 }
 
 // toString is _to_string: strings, UTF-8 bytes, optionally tuples and None.
