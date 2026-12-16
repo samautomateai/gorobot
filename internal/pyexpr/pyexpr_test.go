@@ -4,6 +4,7 @@ import (
 	"math"
 	"math/big"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -865,7 +866,7 @@ func TestSecretValue(t *testing.T) {
 func TestForeignValues(t *testing.T) {
 	p := &Path{S: "a/b"}
 	pp := &Path{S: "a/b", Pure: true}
-	if Repr(p) != "PosixPath('a/b')" || Repr(pp) != "PurePosixPath('a/b')" || Str(p) != "a/b" || TypeName(pp) != "PurePosixPath" {
+	if runtime.GOOS != "windows" && (Repr(p) != "PosixPath('a/b')" || Repr(pp) != "PurePosixPath('a/b')" || Str(p) != "a/b" || TypeName(pp) != "PurePosixPath") {
 		t.Error(Repr(p), Repr(pp))
 	}
 	if Equal(p, pp) || !Equal(p, &Path{S: "a/b"}) || Equal(p, "a/b") {

@@ -30,7 +30,7 @@ func TestDecimalAndPathHelpers(t *testing.T) {
 		}
 	}
 	for in, want := range map[string]string{"": ".", "a//b/": "a/b", "./a": "a", "/x/./y": "/x/y", "//net/p": "//net/p", "///x": "/x", ".": "."} {
-		if got := cleanPath(in); got != want {
+		if got := cleanPosixPath(in); got != want {
 			t.Errorf("Path(%q) = %q want %q", in, got, want)
 		}
 	}
@@ -153,7 +153,7 @@ func TestDescriptorTypes(t *testing.T) {
 
 func TestStandardConversionsForLibraries(t *testing.T) {
 	cases := []struct{ typ, in, want string }{
-		{"decimal", "1_000.50", "Decimal('1000.50')"}, {"path", "a//b", "PosixPath('a/b')"},
+		{"decimal", "1_000.50", "Decimal('1000.50')"}, {"path", "a//b", (&pyexpr.Path{}).TypeName() + "('a/b')"},
 		{"bytearray", "ab", "bytearray(b'ab')"}, {"frozenset[int]", "[1, '1']", "frozenset({1})"},
 		{"int", "1e30", "1000000000000000000000000000000"}, {"str", "x", "'x'"},
 	}
@@ -351,7 +351,7 @@ Converted keyword arguments
     ${d} =    ConversionLib.Decimal    1.5
     Should Be Equal    ${d}    Decimal:1.5
     ${t} =    ConversionLib.Path    x/y
-    Should Be Equal    ${t}    PosixPath
+    Should End With    ${t}    Path
     ${f} =    ConversionLib.Fraction
     ${r} =    ConversionLib.Real    ${f}
     Should Be Equal    ${r}    ${0.5}

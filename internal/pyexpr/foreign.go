@@ -3,6 +3,8 @@ package pyexpr
 import (
 	"fmt"
 	"math/big"
+	"runtime"
+	"strings"
 )
 
 // Values produced by argument conversion for library keywords written in
@@ -22,12 +24,22 @@ type Path struct {
 }
 
 func (p *Path) String() string { return p.S }
-func (p *Path) PyRepr() string { return p.TypeName() + "(" + Repr(p.S) + ")" }
+
+// PyRepr uses the POSIX form like pathlib.
+func (p *Path) PyRepr() string {
+	return p.TypeName() + "(" + Repr(strings.ReplaceAll(p.S, "\\", "/")) + ")"
+}
+
+// TypeName is the concrete pathlib class on this platform.
 func (p *Path) TypeName() string {
-	if p.Pure {
-		return "PurePosixPath"
+	flavour := "Posix"
+	if runtime.GOOS == "windows" {
+		flavour = "Windows"
 	}
-	return "PosixPath"
+	if p.Pure {
+		return "Pure" + flavour + "Path"
+	}
+	return flavour + "Path"
 }
 func (p *Path) PyEqual(o any) (bool, bool) {
 	if q, ok := o.(*Path); ok {

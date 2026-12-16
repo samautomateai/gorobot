@@ -3,6 +3,7 @@ package running
 import (
 	"fmt"
 	"math/big"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -528,8 +529,15 @@ func decimalFromFloat(f float64) *pyexpr.Decimal {
 	return d
 }
 
-// cleanPath is pathlib.Path(s) string form on POSIX.
+// cleanPath is the string form of pathlib.Path(s).
 func cleanPath(s string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ReplaceAll(cleanPosixPath(strings.ReplaceAll(s, "\\", "/")), "/", "\\")
+	}
+	return cleanPosixPath(s)
+}
+
+func cleanPosixPath(s string) string {
 	if s == "" {
 		return "."
 	}

@@ -431,8 +431,8 @@ class LibListeners:
 func TestForeignValueRoundTrip(t *testing.T) {
 	p := provider(t)
 	for expr, want := range map[string]string{
-		"pathlib.Path('a/b')":                    "PosixPath('a/b')",
-		"pathlib.PurePath('a')":                  "PurePosixPath('a')",
+		"pathlib.Path('a/b')":                    (&pyexpr.Path{S: "a/b"}).TypeName() + "('a/b')",
+		"pathlib.PurePath('a')":                  (&pyexpr.Path{Pure: true}).TypeName() + "('a')",
 		"decimal.Decimal('1.50')":                "Decimal('1.50')",
 		"bytearray(b'x')":                        "bytearray(b'x')",
 		"10**30":                                 "1000000000000000000000000000000",
