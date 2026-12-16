@@ -277,6 +277,8 @@ type Keyword struct {
 	Spec   Spec     `json:"spec"`
 	Doc    string   `json:"doc"`
 	Tags   []string `json:"tags"`
+	// RobotTags is the raw robot_tags attribute of a static keyword.
+	RobotTags any `json:"robot_tags"`
 	// Dynamic keywords run through run_keyword; NamedSupport tells whether
 	// it accepts (name, args, kwargs).
 	Dynamic      bool `json:"dynamic"`
@@ -512,6 +514,7 @@ func (p *Provider) Import(name string, args []any, kwargs [][2]any, paths []stri
 		return "", nil, err
 	}
 	for i := range result.Keywords {
+		p.staticTags(&result.Keywords[i])
 		if result.Keywords[i].Name == "" {
 			// Keyword names come from robot.utils.printable_name in Go.
 			result.Keywords[i].Name = PrintableName(result.Keywords[i].Method, true)

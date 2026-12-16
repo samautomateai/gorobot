@@ -168,3 +168,27 @@ func TestBuildDynamicKeywords(t *testing.T) {
 		t.Fatal("bad json accepted")
 	}
 }
+
+func TestStaticTags(t *testing.T) {
+	p := &Provider{}
+	k := Keyword{RobotTags: []any{"a", json.Number("1")}}
+	p.staticTags(&k)
+	if len(k.Tags) != 2 || k.Tags[1] != "1" || k.Error != "" {
+		t.Fatalf("%+v", k)
+	}
+	k = Keyword{RobotTags: "tag"}
+	p.staticTags(&k)
+	if k.Error != "Expected tags to be list-like, got string." {
+		t.Fatalf("%+v", k)
+	}
+	k = Keyword{RobotTags: map[string]any{"__dict__": []any{[]any{"x", json.Number("1")}}}}
+	p.staticTags(&k)
+	if len(k.Tags) != 1 || k.Tags[0] != "x" {
+		t.Fatalf("dict tags %+v", k)
+	}
+	k = Keyword{Error: "first"}
+	p.staticTags(&k)
+	if k.Error != "first" || k.Tags != nil {
+		t.Fatalf("%+v", k)
+	}
+}

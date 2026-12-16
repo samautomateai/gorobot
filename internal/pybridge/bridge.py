@@ -688,14 +688,6 @@ def _is_dict_like(item):
         return False
 
 
-def _static_tags(attr):
-    """StaticKeywordCreator.get_tags: returns (tags, error)."""
-    tags = getattr(attr, "robot_tags", ())
-    if isinstance(tags, (str, bytes)) or not hasattr(tags, "__iter__"):
-        return [], "Expected tags to be list-like, got %s." % _type_name(tags)
-    return [str(t) for t in tags], None
-
-
 # --- Type descriptions (introspection only; conversion happens in the engine) ---
 
 try:
@@ -1010,14 +1002,16 @@ def _arguments(func, kind, name=None):
 
 
 def _static_entry(name, kw_name, attr):
-    tags, error = _static_tags(attr)
+    """Describes a static keyword; robot_tags are validated by the engine."""
+    error = None
     try:
         inspect.signature(attr)
     except TypeError as err:  # PythonArgumentParser: not callable
         error = str(err)
     except ValueError:
         pass
-    entry = {"name": kw_name, "method": name, "spec": _spec(attr), "doc": inspect.getdoc(attr) or "", "tags": tags}
+    entry = {"name": kw_name, "method": name, "spec": _spec(attr), "doc": inspect.getdoc(attr) or "",
+             "robot_tags": encode(getattr(attr, "robot_tags", []))}
     if not error:
         try:
             _add_type_info(entry["spec"], attr)

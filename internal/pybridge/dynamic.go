@@ -424,3 +424,28 @@ func splitCamelCase(s string) []string {
 	}
 	return tokens
 }
+
+// staticTags is StaticKeywordCreator.get_tags for the raw robot_tags.
+func (p *Provider) staticTags(k *Keyword) {
+	if k.RobotTags == nil {
+		return
+	}
+	raw := Decode(k.RobotTags)
+	k.RobotTags = nil
+	k.Tags = []string{}
+	list, ok := raw.(*pyexpr.List)
+	if !ok {
+		if items, isList := p.listLike(raw); isList {
+			list, ok = pyexpr.NewList(items...), true
+		}
+	}
+	if !ok {
+		if k.Error == "" {
+			k.Error = fmt.Sprintf("Expected tags to be list-like, got %s.", rfTypeName(raw))
+		}
+		return
+	}
+	for _, t := range list.Items {
+		k.Tags = append(k.Tags, pyexpr.Str(t))
+	}
+}
