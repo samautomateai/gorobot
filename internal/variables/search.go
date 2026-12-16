@@ -4,6 +4,7 @@ package variables
 
 import (
 	"strings"
+	"unicode"
 )
 
 // Match describes one variable occurrence inside a string.
@@ -152,7 +153,8 @@ func IsAssign(s string, allowItems bool) bool {
 func Normalize(name string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(name) {
-		if r == ' ' || r == '_' || r == '\t' {
+		// normalize(name, ignore='_'): all (Unicode) whitespace is removed.
+		if r == ' ' || r == '_' || r == '\t' || unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f {
 			continue
 		}
 		b.WriteRune(r)

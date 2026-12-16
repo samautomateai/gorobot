@@ -29,7 +29,7 @@ func Lex(source string) ([]Row, error) {
 	var rows []Row
 	for i, line := range strings.Split(source, "\n") {
 		line = strings.TrimSuffix(line, "\r")
-		if strings.HasPrefix(strings.TrimSpace(line), "|") {
+		if isPipeRow(line) {
 			row, err := lexPipe(line, i+1)
 			if err != nil {
 				return nil, err
@@ -87,32 +87,73 @@ func splitSpaces(line string, number int) Row {
 	return row
 }
 
+// isPipeRow is Tokenizer._tokenize_line's check: a pipe in the first column
+// followed by whitespace or the end of the line.
+func isPipeRow(line string) bool {
+	if !strings.HasPrefix(line, "|") {
+		return false
+	}
+	if len(line) == 1 {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(line[1:])
+	return isPySpace(r)
+}
+
+// lexPipe is Tokenizer._split_from_pipes on the right-stripped line: cells
+// are separated by a pipe surrounded by whitespace (or line start/end).
 func lexPipe(line string, number int) (Row, error) {
 	row := Row{Line: number}
-	start := strings.IndexByte(line, '|') + 1
-	for i := start; i < len(line); i++ {
-		if line[i] == '\\' && i+1 < len(line) {
-			i++
+	line = strings.TrimRightFunc(line, isPySpace)
+	start := skipSpaces(line, 1)
+	segment := start // where the current split's string (\A) begins
+	for i := start; i < len(line); {
+		r, size := utf8.DecodeRuneInString(line[i:])
+		if r != '|' {
+			i += size
 			continue
 		}
-		if line[i] != '|' {
+		wsStart := i
+		for wsStart > segment {
+			pr, psize := utf8.DecodeLastRuneInString(line[:wsStart])
+			if !isPySpace(pr) {
+				break
+			}
+			wsStart -= psize
+		}
+		atStart := i == segment
+		after := i + 1
+		nextIsSpace := after == len(line)
+		if !nextIsSpace {
+			nr, _ := utf8.DecodeRuneInString(line[after:])
+			nextIsSpace = isPySpace(nr)
+		}
+		if (wsStart == i && !atStart) || !nextIsSpace {
+			i += size
 			continue
 		}
-		if i > start && line[i-1] != ' ' && line[i-1] != '\t' {
-			continue
-		}
-		if i+1 < len(line) && line[i+1] != ' ' && line[i+1] != '\t' {
-			continue
-		}
-		raw := line[start:i]
-		trimmed := strings.TrimLeft(raw, " \t")
-		row.Cells = append(row.Cells, Cell{Text: strings.TrimRight(trimmed, " \t"), Column: start + len(raw) - len(trimmed) + 1})
-		start = i + 1
+		row.Cells = append(row.Cells, Cell{Text: line[start:wsStart], Column: start + 1})
+		start = skipSpaces(line, after)
+		segment = start
+		i = start
 	}
-	if strings.TrimSpace(line[start:]) != "" {
-		raw := line[start:]
-		trimmed := strings.TrimLeft(raw, " \t")
-		row.Cells = append(row.Cells, Cell{Text: strings.TrimRight(trimmed, " \t"), Column: start + len(raw) - len(trimmed) + 1})
+	if start < len(line) {
+		row.Cells = append(row.Cells, Cell{Text: line[start:], Column: start + 1})
+	}
+	// Tokenizer._remove_trailing_empty
+	for len(row.Cells) > 0 && row.Cells[len(row.Cells)-1].Text == "" {
+		row.Cells = row.Cells[:len(row.Cells)-1]
 	}
 	return row, nil
+}
+
+func skipSpaces(line string, i int) int {
+	for i < len(line) {
+		r, size := utf8.DecodeRuneInString(line[i:])
+		if !isPySpace(r) {
+			break
+		}
+		i += size
+	}
+	return i
 }

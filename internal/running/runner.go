@@ -787,10 +787,15 @@ func (r *Runner) runFixture(f *Fixture, kind string) *Result {
 	}
 	step := Step{Kind: "KEYWORD", Name: f.Name, Args: f.Args, Line: f.Line}
 	name, err := r.res.ReplaceString(f.Name)
-	if err == nil && (name == "" || strings.EqualFold(name, "NONE")) {
+	if err != nil || name == "" || strings.EqualFold(name, "NONE") {
 		r.stack = r.stack[:len(r.stack)-1]
 		if kind == "TEARDOWN" {
 			r.teardown--
+		}
+		if err != nil {
+			// Setup/teardown names may contain variables; failing to
+			// resolve them fails the fixture (Keyword._get_name).
+			return &Result{Type: kind, Status: FAIL, Name: f.Name, Args: f.Args, Message: asExec(err).Message}
 		}
 		return &Result{Type: kind, Status: PASS, Name: name}
 	}
