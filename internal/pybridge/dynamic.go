@@ -15,10 +15,10 @@ import (
 // and builds keywords like Robot Framework's DynamicKeywordCreator.
 
 type dynamicCall struct {
-	Method    string `json:"method"`
-	Value     any    `json:"value"`
-	Error     string `json:"error"`
-	TypeError string `json:"type_error"`
+	Method    string   `json:"method"`
+	Value     any      `json:"value"`
+	Error     *Failure `json:"error"`
+	TypeError string   `json:"type_error"`
 }
 
 type dynamicKeyword struct {
@@ -135,8 +135,8 @@ func (c *dynamicCall) toListOfStrings(v any, allowTuples bool) ([]any, error) {
 }
 
 func (c *dynamicCall) result() (any, error) {
-	if c.Error != "" {
-		return nil, c.failed("%s", c.Error)
+	if c.Error != nil {
+		return nil, c.failed("%s", c.Error.Message)
 	}
 	if c.TypeError != "" {
 		return nil, &dynamicError{c.TypeError}
@@ -227,7 +227,7 @@ func buildDynamicKeyword(k *Keyword, raw dynamicKeyword, lib dynamicLibrary) err
 	}
 	spec.TypeInfo = map[string]any{"kind": "dict", "items": []any{}}
 	if raw.Types != nil {
-		if raw.Types.Error != "" || raw.Types.TypeError != "" {
+		if raw.Types.Error != nil || raw.Types.TypeError != "" {
 			_, err := raw.Types.result()
 			return err
 		}

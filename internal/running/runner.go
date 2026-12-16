@@ -605,15 +605,16 @@ var prevTestVariables = []string{"PREV_TEST_NAME", "PREV_TEST_STATUS", "PREV_TES
 
 func (r *Runner) execTest(t *Test, res *TestResult, parentFailure, parentSkip string) {
 	switch {
+	case r.fatal || r.stopped:
+		// TestStatus.message: exit takes precedence over parent failures.
+		res.Status, res.Message = FAIL, "Test execution stopped due to a fatal error."
+		res.Tags = AddTag(res.Tags, "robot:exit")
+		return
 	case parentFailure != "":
 		res.Status, res.Message = FAIL, parentFailure
 		return
 	case parentSkip != "":
 		res.Status, res.Message = SKIP, parentSkip
-		return
-	case r.fatal || r.stopped:
-		res.Status, res.Message = FAIL, "Test execution stopped due to a fatal error."
-		res.Tags = AddTag(res.Tags, "robot:exit")
 		return
 	case hasTag(res.Tags, "robot:skip"):
 		res.Status, res.Message = SKIP, "Test skipped using 'robot:skip' tag."
@@ -787,6 +788,9 @@ func (r *Runner) runFixture(f *Fixture, kind string) *Result {
 	r.stack = r.stack[:len(r.stack)-1]
 	res := holder.Children()[0]
 	res.Type = kind
+	if ferr != nil && asExec(ferr).Kind == KindFatal {
+		r.fatal = true
+	}
 	if ferr != nil && asExec(ferr).Kind == KindReturn {
 		res.Status, res.Message = FAIL, withEarlierFailuresMsg(asExec(ferr), "Invalid 'RETURN' usage.").Message
 	}

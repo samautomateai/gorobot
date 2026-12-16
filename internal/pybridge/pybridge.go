@@ -297,6 +297,11 @@ type Log struct {
 // Failure is an exception raised by a Python keyword.
 type Failure struct {
 	Message string `json:"message"`
+	// Name, Text and SuppressName describe a Python exception; Message is
+	// formatted from them.
+	Name         string `json:"name"`
+	Text         string `json:"text"`
+	SuppressName bool   `json:"suppress_name"`
 	// Plain errors are reported as they are, without context prefixes.
 	Plain       bool   `json:"plain"`
 	Continuable bool   `json:"continuable"`
@@ -306,6 +311,33 @@ type Failure struct {
 }
 
 func (f *Failure) Error() string { return f.Message }
+
+// UnmarshalJSON decodes a failure and formats the message of an exception.
+func (f *Failure) UnmarshalJSON(data []byte) error {
+	type plain Failure
+	if err := json.Unmarshal(data, (*plain)(f)); err != nil {
+		return err
+	}
+	if f.Message == "" {
+		f.Message = exceptionMessage(f.Name, f.Text, f.SuppressName)
+	}
+	return nil
+}
+
+var genericExceptionNames = map[string]bool{"AssertionError": true, "Error": true, "Exception": true, "RuntimeError": true}
+
+// exceptionMessage is ErrorDetails._format_message.
+func exceptionMessage(name, message string, suppress bool) string {
+	switch {
+	case message == "":
+		return name
+	case suppress || genericExceptionNames[name]:
+		return message
+	case strings.HasPrefix(message, "*HTML*"):
+		return "*HTML* " + name + ": " + strings.TrimLeft(strings.SplitN(message, "*", 3)[2], " \t\n\r\f\v")
+	}
+	return name + ": " + message
+}
 
 // Callback handles requests from Python code back into the engine.
 type Callback func(name string, args []any, kwargs [][2]any) (any, error)

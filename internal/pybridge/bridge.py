@@ -1053,7 +1053,7 @@ def _call_dynamic(method, *args, describe=None):
     except _TypeDescriptionError as err:
         result["type_error"] = str(err)
     except Exception as err:
-        result["error"] = _error(err)["message"]
+        result["error"] = _error(err)
     return result
 
 
@@ -1328,13 +1328,13 @@ def _namespace(payload):
 
 
 def _error(exc):
-    name = type(exc).__name__
-    message = str(exc)
-    if getattr(exc, "ROBOT_SUPPRESS_NAME", False) or name in ("AssertionError", "AssertionFailedError", "Exception", "Error", "RuntimeError", "RuntimeException"):
-        text = message or name
-    else:
-        text = "%s: %s" % (name, message) if message else name
-    return {"message": text, "plain": bool(getattr(exc, "GOROBOT_PLAIN", False)),
+    """Reports an exception; the engine formats the message like RF's ErrorDetails."""
+    robot_errors = sys.modules.get("robot.errors")
+    robot_error = bool(robot_errors and isinstance(exc, (getattr(robot_errors, "RobotError", ()),
+                                                          getattr(robot_errors, "TimeoutExceeded", ()))))
+    return {"name": type(exc).__name__.split(".")[-1], "text": _safe_str(exc),
+            "suppress_name": bool(getattr(exc, "ROBOT_SUPPRESS_NAME", False)) or robot_error,
+            "plain": bool(getattr(exc, "GOROBOT_PLAIN", False)),
             "continuable": bool(getattr(exc, "ROBOT_CONTINUE_ON_FAILURE", False)),
             "fatal": bool(getattr(exc, "ROBOT_EXIT_ON_FAILURE", False)), "skip": bool(getattr(exc, "ROBOT_SKIP_EXECUTION", False)),
             "traceback": traceback.format_exc()}

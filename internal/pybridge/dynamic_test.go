@@ -93,10 +93,8 @@ func TestDynamicConversions(t *testing.T) {
 			t.Errorf("rfTypeName(%v) = %q", v, got)
 		}
 	}
-	if (&dynamicCall{TypeError: "boom"}).Error == "" {
-		if _, err := (&dynamicCall{TypeError: "boom"}).result(); err == nil || err.Error() != "boom" {
-			t.Fatal(err)
-		}
+	if _, err := (&dynamicCall{TypeError: "boom"}).result(); err == nil || err.Error() != "boom" {
+		t.Fatal(err)
 	}
 }
 
@@ -107,7 +105,9 @@ func TestBuildDynamicKeywords(t *testing.T) {
 		}
 		return map[string]any{"method": method, "value": value}
 	}
-	fail := func(method, msg string) map[string]any { return map[string]any{"method": method, "error": msg} }
+	fail := func(method, msg string) map[string]any {
+		return map[string]any{"method": method, "error": map[string]any{"name": "Exception", "text": msg}}
+	}
 	lib := map[string]any{
 		"library": "Dyn", "run_keyword": "run_keyword", "named_support": false,
 		"names": call("get_keyword_names", &pyexpr.List{Items: []any{"first_kw", "second", "first_kw", "bad", "named", "kw", "tags", "doc", "types"}}),
@@ -190,5 +190,32 @@ func TestStaticTags(t *testing.T) {
 	p.staticTags(&k)
 	if k.Error != "first" || k.Tags != nil {
 		t.Fatalf("%+v", k)
+	}
+}
+
+func TestExceptionMessage(t *testing.T) {
+	cases := []struct {
+		name, text string
+		suppress   bool
+		want       string
+	}{
+		{"ValueError", "", false, "ValueError"},
+		{"ValueError", "bad", false, "ValueError: bad"},
+		{"AssertionError", "bad", false, "bad"},
+		{"Custom", "bad", true, "bad"},
+		{"ValueError", "*HTML* Invalid <b>value</b>", false, "*HTML* ValueError: Invalid <b>value</b>"},
+		{"RuntimeError", "*HTML* x", false, "*HTML* x"},
+	}
+	for _, c := range cases {
+		if got := exceptionMessage(c.name, c.text, c.suppress); got != c.want {
+			t.Errorf("%v: %q", c, got)
+		}
+	}
+	var f Failure
+	if err := json.Unmarshal([]byte(`{"name": "KeyError", "text": "'x'", "fatal": true}`), &f); err != nil || f.Message != "KeyError: 'x'" || !f.Fatal {
+		t.Fatalf("%+v %v", f, err)
+	}
+	if err := json.Unmarshal([]byte(`{"message": 1}`), &f); err == nil {
+		t.Fatal("invalid failure accepted")
 	}
 }
