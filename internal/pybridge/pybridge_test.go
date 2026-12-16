@@ -21,6 +21,19 @@ func provider(t *testing.T) *Provider {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { p.Close() })
+	// The engine binds and converts arguments; tests pass them through.
+	p.Arguments = func(kind, name string, spec Spec, args []any) ([]any, [][2]any, error) {
+		var pos []any
+		var kw [][2]any
+		for _, a := range args {
+			if n, ok := a.(*Named); ok {
+				kw = append(kw, [2]any{n.Name, n.Value})
+			} else {
+				pos = append(pos, a)
+			}
+		}
+		return pos, kw, nil
+	}
 	return p
 }
 
@@ -190,12 +203,6 @@ func TestVariables(t *testing.T) {
 	}
 	dyn := filepath.Join(dir, "dyn.py")
 	os.WriteFile(dyn, []byte("from collections import UserDict\ndef get_variables(a, b: 'int | float' = 1, s: str = 'x'):\n    return UserDict(a=a, b=b, s=s, LIST__bad=1)\n"), 0o600)
-	if _, err := p.Variables(dyn, []any{"1", "2", "3", "4"}); err == nil || !strings.Contains(err.Error(), "Variable file expected 1 to 3 arguments, got 4.") {
-		t.Errorf("arg count: %v", err)
-	}
-	if _, err := p.Variables(dyn, []any{"1", "b=x"}); err == nil || !strings.Contains(err.Error(), "cannot be converted to integer or float") {
-		t.Errorf("union conversion: %v", err)
-	}
 	if _, err := p.Variables(dyn, []any{"1", "2.5", int64(3)}); err == nil || !strings.Contains(err.Error(), "Expected a list-like value, got integer.") {
 		t.Errorf("LIST__ validation: %v", err)
 	}
@@ -354,31 +361,29 @@ class Dyn_:
 	if err != nil {
 		t.Fatal(err)
 	}
-	BooleanStrings = func() ([]string, []string) { return []string{"True", "Kyllä"}, []string{"False", "Ei"} }
-	defer func() { BooleanStrings = nil }()
-	if v, _, err := p.Call(handle, "flag", []any{"kyllä"}, nil, nil); err != nil || v != true {
-		t.Fatalf("flag: %v %v", v, err)
-	}
 	l := pyexpr.NewList(int64(1))
 	if v, _, err := p.Call(handle, "same", []any{l, l}, nil, nil); err != nil || v != true {
 		t.Fatalf("same: %v %v", v, err)
 	}
-	if v, _, err := p.Call(handle, "lit", []any{"ONE"}, nil, nil); err != nil || v != "one" {
-		t.Fatalf("lit: %v %v", v, err)
+	if v, status, _, err := p.ConvertCustom(handle, 0, "2+1j"); err != nil || status != "ok" || v == nil {
+		t.Fatalf("custom: %v %v %v", v, status, err)
 	}
-	if _, _, err := p.Call(handle, "lit", []any{"three"}, nil, nil); err == nil || !strings.Contains(err.Error(), "cannot be converted to 'one' or 2") {
-		t.Fatalf("lit error: %v", err)
+	if _, status, _, _ := p.ConvertCustom(handle, 0, pyexpr.NewList(int64(1))); status != "error" {
+		t.Fatalf("custom error status %v", status)
 	}
-	if v, _, err := p.Call(handle, "cpx", []any{"2+1j"}, nil, nil); err != nil || v != 2.0 {
-		t.Fatalf("cpx: %v %v", v, err)
-	}
-	os.WriteFile(filepath.Join(dir, "Dyn.py"), []byte("from Conv import Dyn_ as Dyn\n"), 0o644)
-	dyn, _, err := p.Import(filepath.Join(dir, "Dyn.py"), nil, nil, []string{dir})
+	_, kws, err := p.Import(lib, nil, nil, []string{dir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, _, err := p.CallKeyword(dyn, "__dynamic__:kw", []any{"42"}, nil, true, nil); err != nil || v != int64(42) {
-		t.Fatalf("dyn: %v %v", v, err)
+	for _, k := range kws {
+		if k.Method == "lit" && k.Spec.TypeInfo == nil {
+			t.Fatal("missing type info")
+		}
+	}
+	os.WriteFile(filepath.Join(dir, "Dyn.py"), []byte("from Conv import Dyn_ as Dyn\n"), 0o644)
+	_, dkws, err := p.Import(filepath.Join(dir, "Dyn.py"), nil, nil, []string{dir})
+	if err != nil || len(dkws) != 1 || dkws[0].Spec.TypeInfo == nil {
+		t.Fatalf("dynamic: %+v %v", dkws, err)
 	}
 }
 
@@ -420,5 +425,127 @@ class LibListeners:
 		} else if actions[0].Error == "" {
 			t.Fatal("missing error text")
 		}
+	}
+}
+
+func TestForeignValueRoundTrip(t *testing.T) {
+	p := provider(t)
+	for expr, want := range map[string]string{
+		"pathlib.Path('a/b')":                    "PosixPath('a/b')",
+		"pathlib.PurePath('a')":                  "PurePosixPath('a')",
+		"decimal.Decimal('1.50')":                "Decimal('1.50')",
+		"bytearray(b'x')":                        "bytearray(b'x')",
+		"10**30":                                 "1000000000000000000000000000000",
+		"enum.Enum('E', 'A B').B":                "<E.B: 2>",
+		"collections.deque([1])":                 "deque([1])",
+		"__import__('fractions').Fraction(1, 2)": "Fraction(1, 2)",
+	} {
+		v, err := p.Evaluate(expr, nil, nil, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", expr, err)
+		}
+		if got := pyexpr.Repr(v); got != want {
+			t.Errorf("%s: %s", expr, got)
+		}
+		back, err := p.Evaluate("repr($v)", map[string]any{"v": v}, nil, nil)
+		if err != nil || pyexpr.Str(back) != want {
+			t.Errorf("%s back: %v %v", expr, back, err)
+		}
+	}
+	frac, _ := p.Evaluate("__import__('fractions').Fraction(1, 2)", nil, nil, nil)
+	ref := frac.(*Ref)
+	if !ref.HasKind("Real") || ref.HasKind("Mapping") || len(ref.Classes) == 0 || !ref.IsInstance(ref.Classes[0]) || ref.IsInstance("x") {
+		t.Fatalf("kinds %v classes %v", ref.Kinds, ref.Classes)
+	}
+	if f, err := ref.Coerce("float"); err != nil || f != 0.5 {
+		t.Fatalf("coerce %v %v", f, err)
+	}
+	for _, kind := range []string{"int", "str", "list", "dict", "bad"} {
+		ref.Coerce(kind)
+	}
+	bad, _ := p.Evaluate("type('Bang', (), {'__str__': lambda self: 1/0})()", nil, nil, nil)
+	if bad.(*Ref).StrFailure() == "" {
+		t.Fatal("missing str failure")
+	}
+	if (&Ref{}).StrFailure() != "" {
+		t.Fatal("unexpected str failure")
+	}
+	if _, err := (&Ref{}).Coerce("float"); err == nil {
+		t.Fatal("coerce without provider")
+	}
+}
+
+func TestRefOperations(t *testing.T) {
+	p := provider(t)
+	d, err := p.Evaluate("collections.OrderedDict(a=1)", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dd, ok := d.(*pyexpr.Dict); ok {
+		d = dd
+	}
+	obj, err := p.Evaluate("type('O', (), {'items': [1, 2], '__getitem__': lambda s, k: k * 2, '__setitem__': lambda s, k, v: None, '__len__': lambda s: 3, '__iter__': lambda s: iter([1, 2])})()", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := obj.(*Ref)
+	if !r.HasGetItem() || !r.HasSetItem() || r.IsMapping() || r.RFTypeName() != "O" || r.Identity() == "" || r.String() == "" || r.PyRepr() == "" {
+		t.Fatalf("flags %+v", r)
+	}
+	if v, err := r.GetItem(int64(2)); err != nil || v != int64(4) {
+		t.Fatalf("getitem %v %v", v, err)
+	}
+	if err := r.SetItem("k", int64(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetAttr("x", int64(1)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := r.PyLen(); err != nil || n != 3 {
+		t.Fatalf("len %v %v", n, err)
+	}
+	if items, ok, err := r.AsList(); err != nil || !ok || len(items) != 2 {
+		t.Fatalf("aslist %v %v %v", items, ok, err)
+	}
+	r.AsDict()
+	empty := &Ref{Type: "X"}
+	if _, err := empty.GetItem(1); err == nil {
+		t.Fatal("getitem without provider")
+	}
+	if err := empty.SetItem(1, 1); err == nil {
+		t.Fatal("setitem without provider")
+	}
+	if err := empty.SetAttr("a", 1); err == nil {
+		t.Fatal("setattr without provider")
+	}
+	if _, err := empty.PyLen(); err == nil {
+		t.Fatal("len without provider")
+	}
+	if _, ok, _ := empty.AsList(); ok {
+		t.Fatal("aslist without provider")
+	}
+	if _, ok, _ := empty.AsDict(); ok {
+		t.Fatal("asdict without provider")
+	}
+	if empty.RFTypeName() != "X" {
+		t.Fatal("rf type name")
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "MyListener.py"), []byte(`
+class MyListener:
+    ROBOT_LISTENER_API_VERSION = 2
+    def __init__(self, arg="x"):
+        self.arg = arg
+    def startTest(self, name, attrs):
+        pass
+`), 0o644)
+	l, err := p.ImportListener(filepath.Join(dir, "MyListener.py"), []any{"a"}, []string{dir})
+	if err != nil || !l.Events["start_test"] {
+		t.Fatalf("listener %+v %v", l, err)
+	}
+	attrs := pyexpr.NewDict()
+	attrs.Set("name", "T")
+	if _, err := p.Event(l, "start_test", attrs, nil); err != nil {
+		t.Fatal(err)
 	}
 }

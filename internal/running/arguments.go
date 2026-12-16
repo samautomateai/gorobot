@@ -118,7 +118,11 @@ func (s ArgSpec) errorf(format string, args ...any) error {
 	if s.Name != "" {
 		name = "'" + s.Name + "' "
 	}
-	return &ExecError{Message: "Keyword " + name + fmt.Sprintf(format, args...) + "."}
+	typ := s.Type
+	if typ == "" {
+		typ = "Keyword"
+	}
+	return &ExecError{Message: typ + " " + name + fmt.Sprintf(format, args...) + "."}
 }
 
 func isDictVariable(s string) bool {

@@ -3,6 +3,7 @@ package running
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +28,24 @@ type TypeInfo struct {
 	literal    bool
 	litValue   any
 	nestedSeen bool // name[...] syntax was used (possibly empty)
+	// Foreign types described by library wrappers.
+	alias       string
+	enum        *enumInfo
+	typed       *typedDictInfo
+	custom      *customInfo
+	recursiveID string
+	target      *TypeInfo
+	// abc is the abstract base class (or "exact:Name" subclass) used for
+	// isinstance checks; mutable marks mutable abstract containers.
+	abc     string
+	mutable bool
+	// class is the wrapper identity of the type for isinstance checks.
+	class string
+}
+
+// foreign tells whether the type is a foreign type with its own converter.
+func (t *TypeInfo) foreign() bool {
+	return t.enum != nil && !t.literal || t.typed != nil || t.custom != nil || t.recursiveID != ""
 }
 
 var typeNames = map[string]string{
@@ -48,6 +67,12 @@ func (t *TypeInfo) isUnion() bool { return t.Name != "" && syntax.PyTitle(t.Name
 
 // String is TypeInfo.__str__.
 func (t *TypeInfo) String() string {
+	if t.alias != "" {
+		return t.alias
+	}
+	if t.recursiveID != "" {
+		return t.Name
+	}
 	if t.isUnion() {
 		parts := make([]string, len(t.Nested))
 		for i, n := range t.Nested {
@@ -365,6 +390,9 @@ var converterTypeNames = map[string]string{
 
 // TypeName is the converter's type_name used in error messages.
 func (t *TypeInfo) TypeName() string {
+	if t.foreign() {
+		return t.String()
+	}
 	switch {
 	case t.isUnion():
 		names := make([]string, len(t.Nested))
@@ -399,6 +427,16 @@ func (e *convError) Error() string { return e.msg }
 
 // Convert is TypeInfo.convert: kind is "Argument", "Return value", ...
 func (t *TypeInfo) Convert(v any, name *string, kind string) (any, error) {
+	if t.custom != nil {
+		return t.convertCustom(v, name, kind)
+	}
+	if t.recursiveID != "" && t.target != nil {
+		out, err := t.target.Convert(v, nil, "Argument")
+		if err != nil {
+			return nil, t.conversionError(v, name, kind, &convError{err.Error()})
+		}
+		return out, nil
+	}
 	if t.noConversionNeeded(v) {
 		return v, nil
 	}
@@ -444,6 +482,27 @@ func (t *TypeInfo) conversionError(v any, name *string, kind string, err *convEr
 func valueText(v any) string { return safeStrValue(v) }
 
 func (t *TypeInfo) noConversionNeeded(v any) bool {
+	switch {
+	case t.enum != nil && !t.literal:
+		return t.enumNoConversion(v)
+	case t.typed != nil:
+		return t.typedNoConversion(v)
+	case t.custom != nil, t.recursiveID != "":
+		return false
+	case t.abc != "":
+		if !isInstanceABC(v, t.abc) {
+			return false
+		}
+		if len(t.Nested) == 0 {
+			return true
+		}
+		if _, foreign := v.(foreignValue); foreign {
+			return false
+		}
+	}
+	if fv, ok := v.(foreignValue); ok {
+		return t.class != "" && len(t.Nested) == 0 && fv.IsInstance(t.class)
+	}
 	switch t.Kind {
 	case "", "any", "object":
 		return t.Kind != "" || false
@@ -472,15 +531,24 @@ func (t *TypeInfo) noConversionNeeded(v any) bool {
 		return ok
 	case "int":
 		switch v.(type) {
-		case int64, bool:
+		case int64, bool, *pyexpr.BigInt:
 			return true
 		}
 		return false
-	case "float", "decimal":
+	case "float":
 		_, ok := v.(float64)
 		return ok
-	case "bytes", "bytearray":
+	case "decimal":
+		_, ok := v.(*pyexpr.Decimal)
+		return ok
+	case "path":
+		p, ok := v.(*pyexpr.Path)
+		return ok && !p.Pure
+	case "bytes":
 		_, ok := v.([]byte)
+		return ok
+	case "bytearray":
+		_, ok := v.(*pyexpr.ByteArray)
 		return ok
 	case "none":
 		return v == nil
@@ -499,8 +567,20 @@ func (t *TypeInfo) noConversionNeeded(v any) bool {
 			return false
 		}
 		switch t.Kind {
-		case "list", "set", "frozenset":
-			if l.Tuple {
+		case "list":
+			if l.Tuple || l.Set {
+				return false
+			}
+		case "sequence":
+			if l.Set {
+				return false
+			}
+		case "set":
+			if !l.Set || l.Frozen {
+				return false
+			}
+		case "frozenset":
+			if !l.Frozen {
 				return false
 			}
 		case "tuple":
@@ -549,6 +629,40 @@ func (t *TypeInfo) noConversionNeeded(v any) bool {
 
 func (t *TypeInfo) handlesValue(v any) bool {
 	_, isStr := v.(string)
+	switch {
+	case t.enum != nil && !t.literal:
+		if t.enum.intEnum {
+			switch v.(type) {
+			case string, int64:
+				return true
+			}
+			return false
+		}
+		return isStr
+	case t.typed != nil:
+		if _, ok := v.(*pyexpr.Dict); ok {
+			return true
+		}
+		_, ok := v.(pyexpr.DictLike)
+		return isStr || ok
+	}
+	if fv, ok := v.(foreignValue); ok {
+		switch t.Kind {
+		case "", "any", "object", "str", "union", "literal":
+			return true
+		case "float":
+			return fv.HasKind("Real")
+		case "list", "tuple", "sequence", "bytes", "bytearray":
+			return fv.HasKind("Sequence")
+		case "set", "frozenset":
+			return fv.HasKind("Collection")
+		case "dict", "mapping":
+			return fv.HasKind("Mapping")
+		case "path":
+			return fv.HasKind("PurePath")
+		}
+		return false
+	}
 	switch t.Kind {
 	case "", "any", "object", "str", "union", "literal":
 		return true
@@ -572,25 +686,39 @@ func (t *TypeInfo) handlesValue(v any) bool {
 		case string, int64, float64:
 			return true
 		}
-	case "bytes", "bytearray":
+	case "path":
 		switch v.(type) {
-		case string, []byte, *pyexpr.List, int64:
+		case string, *pyexpr.Path:
 			return true
 		}
+	case "bytes", "bytearray":
+		switch x := v.(type) {
+		case string, []byte, *pyexpr.ByteArray, int64:
+			return true
+		case *pyexpr.List:
+			return !x.Set
+		}
 	case "list", "tuple", "sequence":
-		switch v.(type) {
-		case string, *pyexpr.List, []byte:
+		switch x := v.(type) {
+		case string, []byte:
+			return true
+		case *pyexpr.List:
+			return !x.Set
+		case pyexpr.ListLike:
 			return true
 		}
 	case "set", "frozenset":
 		switch v.(type) {
-		case string, *pyexpr.List, *pyexpr.Dict, []byte:
+		case string, *pyexpr.List, *pyexpr.Dict, []byte, pyexpr.ListLike:
 			return true
 		}
 	case "dict", "mapping":
 		switch v.(type) {
 		case string, *pyexpr.Dict:
 			return true
+		case pyexpr.DictLike:
+			_, ok := dictLike(v)
+			return ok
 		}
 	case "timedelta", "datetime":
 		switch v.(type) {
@@ -605,6 +733,12 @@ func (t *TypeInfo) handlesValue(v any) bool {
 
 func (t *TypeInfo) convertValue(v any) (any, *convError) {
 	s, isStr := v.(string)
+	switch {
+	case t.enum != nil && !t.literal:
+		return t.convertEnum(v)
+	case t.typed != nil:
+		return t.convertTypedDict(v)
+	}
 	switch t.Kind {
 	case "":
 		return v, nil
@@ -616,6 +750,15 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 		}
 		if _, secret := v.(*pyexpr.Secret); secret {
 			return nil, &convError{}
+		}
+		if fv, ok := v.(foreignValue); ok && fv.StrFailure() != "" {
+			return nil, &convError{fv.StrFailure()}
+		}
+		if b, ok := v.(*pyexpr.ByteArray); ok {
+			return latin1(b.B), nil
+		}
+		if b, ok := v.([]byte); ok {
+			return latin1(b), nil
 		}
 		return safeStrValue(v), nil
 	case "bool":
@@ -641,7 +784,26 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 			return nil, &convError{"Conversion would lose precision."}
 		}
 		return convertIntString(s)
-	case "float", "decimal":
+	case "decimal":
+		switch x := v.(type) {
+		case int64:
+			return &pyexpr.Decimal{S: strconv.FormatInt(x, 10)}, nil
+		case float64:
+			return decimalFromFloat(x), nil
+		}
+		d, ok := decimalFromString(removeNumberSeparators(s))
+		if !ok {
+			return nil, &convError{}
+		}
+		return d, nil
+	case "float":
+		if fv, ok := v.(foreignValue); ok {
+			out, err := fv.Coerce("float")
+			if err != nil {
+				return nil, &convError{}
+			}
+			return out, nil
+		}
 		switch x := v.(type) {
 		case int64:
 			return float64(x), nil
@@ -664,15 +826,26 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 		}
 		return nil, &convError{}
 	case "bytes", "bytearray":
-		return convertBytesValue(v)
+		if b, ok := v.(*pyexpr.ByteArray); ok {
+			if t.Kind == "bytes" {
+				return append([]byte{}, b.B...), nil
+			}
+			v = b.B
+		}
+		out, err := convertBytesValue(v)
+		if err != nil || t.Kind == "bytes" {
+			return out, err
+		}
+		return &pyexpr.ByteArray{B: out.([]byte)}, nil
 	case "list", "sequence", "set", "frozenset":
 		var l *pyexpr.List
 		switch x := v.(type) {
 		case string:
 			name := map[string]string{"list": "list", "sequence": "Sequence", "set": "set", "frozenset": "set"}[t.Kind]
+			setOK := t.Kind == "set" || t.Kind == "frozenset"
 			parsed, err := literalEval(x, name, func(p any) bool {
-				_, ok := p.(*pyexpr.List)
-				return ok
+				l, ok := p.(*pyexpr.List)
+				return ok && (setOK || !l.Set)
 			})
 			if err != nil {
 				return nil, err
@@ -688,8 +861,17 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 			l = pyexpr.NewList(items...)
 		case *pyexpr.Dict:
 			l = pyexpr.NewList(x.Keys()...)
+		case pyexpr.ListLike:
+			items, ok, err := x.AsList()
+			if err != nil || !ok {
+				return nil, &convError{}
+			}
+			l = pyexpr.NewList(items...)
 		}
-		tuple := l.Tuple && t.Kind == "sequence"
+		if l == nil {
+			return nil, &convError{}
+		}
+		tuple := l.Tuple && t.Kind == "sequence" && !t.mutable
 		items := append([]any{}, l.Items...)
 		if len(t.Nested) > 0 {
 			for i, it := range items {
@@ -706,7 +888,7 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 			}
 		}
 		if t.Kind == "set" || t.Kind == "frozenset" {
-			items = uniqueItems(items)
+			return pyexpr.NewSet(t.Kind == "frozenset", items...), nil
 		}
 		return &pyexpr.List{Items: items, Tuple: tuple}, nil
 	case "tuple":
@@ -714,8 +896,8 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 		switch x := v.(type) {
 		case string:
 			parsed, err := literalEval(x, "tuple", func(p any) bool {
-				_, ok := p.(*pyexpr.List)
-				return ok
+				l, ok := p.(*pyexpr.List)
+				return ok && !l.Set
 			})
 			if err != nil {
 				return nil, err
@@ -762,8 +944,12 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 				return nil, err
 			}
 			d = parsed.(*pyexpr.Dict)
+		} else if dd, ok := v.(*pyexpr.Dict); ok {
+			d = dd
+		} else if dd, ok := dictLike(v); ok {
+			d = dd
 		} else {
-			d = v.(*pyexpr.Dict)
+			return nil, &convError{}
 		}
 		out := pyexpr.NewDict()
 		for _, k := range d.Keys() {
@@ -805,8 +991,11 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 			if pyexpr.TypeName(v) == pyexpr.TypeName(expected) && pyexpr.Equal(v, expected) {
 				return expected, nil
 			}
-			kind := map[string]string{"str": "str", "int": "int", "bool": "bool", "NoneType": "none", "bytes": "bytes"}[pyexpr.TypeName(expected)]
-			converted, err := newTypeInfo(kind).Convert(v, nil, "Argument")
+			conv := newTypeInfo(map[string]string{"str": "str", "int": "int", "bool": "bool", "NoneType": "none", "bytes": "bytes"}[pyexpr.TypeName(expected)])
+			if n.enum != nil {
+				conv = &TypeInfo{Name: n.enum.typeName, enum: n.enum}
+			}
+			converted, err := conv.Convert(v, nil, "Argument")
 			if err != nil {
 				continue
 			}
@@ -814,7 +1003,7 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 				if cs, ok := converted.(string); ok && normalizeLiteral(cs) == normalizeLiteral(es) {
 					matches = append(matches, expected)
 				}
-			} else if pyexpr.TypeName(converted) == pyexpr.TypeName(expected) && pyexpr.Equal(converted, expected) {
+			} else if pyexpr.Equal(converted, expected) {
 				matches = append(matches, expected)
 			}
 		}
@@ -825,7 +1014,7 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 			return nil, &convError{"No unique match found."}
 		}
 		return nil, &convError{}
-	case "path", "datetime", "date", "timedelta", "secret":
+	case "datetime", "date", "timedelta", "secret":
 		switch t.Kind {
 		case "timedelta":
 			secs, err := TimestrToSecs(v)
@@ -853,8 +1042,29 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 			return pyexpr.NewDate(dt.T), nil
 		}
 		return v, nil
+	case "path":
+		if p, ok := v.(*pyexpr.Path); ok {
+			return &pyexpr.Path{S: p.S}, nil
+		}
+		if fv, ok := v.(foreignValue); ok {
+			out, err := fv.Coerce("str")
+			if err != nil {
+				return nil, &convError{}
+			}
+			return &pyexpr.Path{S: cleanPath(pyexpr.Str(out))}, nil
+		}
+		return &pyexpr.Path{S: cleanPath(s)}, nil
 	}
 	return v, nil
+}
+
+// latin1 is bytes.decode('latin-1').
+func latin1(b []byte) string {
+	r := make([]rune, len(b))
+	for i, c := range b {
+		r[i] = rune(c)
+	}
+	return string(r)
 }
 
 func normalizeLiteral(s string) string {
@@ -882,11 +1092,17 @@ func convertIntString(s string) (any, *convError) {
 		return n, nil
 	}
 	if base == 10 {
-		if f, err := strconv.ParseFloat(value, 64); err == nil && !math.IsInf(f, 0) && !math.IsNaN(f) {
-			if f != math.Trunc(f) {
-				return nil, &convError{"Conversion would lose precision."}
+		// Decimal(value).as_integer_ratio()
+		if d, ok := decimalFromString(value); ok {
+			if r, ok := new(big.Rat).SetString(d.S); ok {
+				if !r.IsInt() {
+					return nil, &convError{"Conversion would lose precision."}
+				}
+				if r.Num().IsInt64() {
+					return r.Num().Int64(), nil
+				}
+				return &pyexpr.BigInt{V: r.Num()}, nil
 			}
-			return int64(f), nil
 		}
 	}
 	return nil, &convError{}
@@ -927,29 +1143,15 @@ func convertBytesValue(v any) (any, *convError) {
 func literalEval(s, name string, ok func(any) bool) (any, *convError) {
 	v, err := pyexpr.Evaluate(s, &pyexpr.Env{Names: map[string]any{}})
 	if err != nil {
+		if pe, isPy := err.(*pyexpr.Error); isPy && pe.Type == "TypeError" {
+			return nil, &convError{"Evaluating expression failed: " + pe.Message}
+		}
 		return nil, &convError{"Invalid expression."}
 	}
 	if !ok(v) {
 		return nil, &convError{fmt.Sprintf("Value is %s, not %s.", typeNameRF(v), name)}
 	}
 	return v, nil
-}
-
-func uniqueItems(items []any) []any {
-	var out []any
-	for _, it := range items {
-		dup := false
-		for _, o := range out {
-			if pyexpr.Equal(o, it) && pyexpr.TypeName(o) == pyexpr.TypeName(it) {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			out = append(out, it)
-		}
-	}
-	return out
 }
 
 // safeStrValue is robot.utils.safe_str.

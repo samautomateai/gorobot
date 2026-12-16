@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,9 +27,6 @@ import (
 //go:embed bridge.py
 var bridgeSource string
 
-//go:embed typeconv.py
-var typeconvSource string
-
 // Ref is an opaque Python object that stays in the provider process.
 type Ref struct {
 	ID       string
@@ -40,6 +38,43 @@ type Ref struct {
 	setItem  bool
 	rfType   string
 	provider *Provider
+	// Kinds are the abstract base classes the object is an instance of
+	// (Sequence, Mapping, Real...); StrError is set when str() fails.
+	Kinds    []string
+	StrError string
+	Classes  []string
+}
+
+// IsInstance tells whether the object is an instance of the class with the
+// given wrapper identity.
+func (r *Ref) IsInstance(class string) bool {
+	for _, c := range r.Classes {
+		if c == class {
+			return true
+		}
+	}
+	return false
+}
+
+// HasKind tells whether the object is an instance of an abstract base class.
+func (r *Ref) HasKind(kind string) bool {
+	for _, k := range r.Kinds {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// StrFailure is the error message of str(obj), if it fails.
+func (r *Ref) StrFailure() string { return r.StrError }
+
+// Coerce converts the object to a standard value (float, int, str, list, dict).
+func (r *Ref) Coerce(kind string) (any, error) {
+	if r.provider == nil {
+		return nil, fmt.Errorf("cannot convert %s", r.Type)
+	}
+	return r.provider.simple(map[string]any{"method": "coerce", "ref": r.ID, "kind": kind})
 }
 
 // HasSetItem tells whether obj[key] = value is supported.
@@ -220,6 +255,10 @@ type Spec struct {
 	Types      map[string]string `json:"types"`
 	// PositionalOnly is the number of leading positional-only parameters.
 	PositionalOnly int `json:"positional_only"`
+	// TypeInfo describes argument types (nil: no conversion), DefaultTypes
+	// the types of default values; see the wrapper protocol document.
+	TypeInfo     any            `json:"type_info"`
+	DefaultTypes map[string]any `json:"default_types"`
 }
 
 // Keyword is a keyword exposed by a Python library.
@@ -272,15 +311,19 @@ type Provider struct {
 	out    *bufio.Reader
 	nextID int
 	script string
-	bools  string
 	// DefaultCallback handles callbacks during requests made without an
 	// explicit callback (for example BuiltIn() use while importing).
 	DefaultCallback Callback
+	// Arguments resolves and converts the arguments of a library
+	// initializer, variable file function or listener for the wrapper.
+	Arguments   ArgumentsHook
+	pending     []any
+	pendingName string
 }
 
-// BooleanStrings, when set, returns the localized true and false strings
-// used by argument conversion. They are sent to the provider when changed.
-var BooleanStrings func() (trues, falses []string)
+// ArgumentsHook binds args to spec and converts them; handle identifies the
+// library being imported (empty for other callables).
+type ArgumentsHook func(kind, name string, spec Spec, args []any) (pos []any, kwargs [][2]any, err error)
 
 // Executable returns the Python interpreter to use, or "" if none is found.
 func Executable() string {
@@ -305,7 +348,7 @@ func Start(python string) (*Provider, error) {
 		return nil, err
 	}
 	script := filepath.Join(dir, "bridge.py")
-	for name, src := range map[string]string{"bridge.py": bridgeSource, "gorobot_typeconv.py": typeconvSource} {
+	for name, src := range map[string]string{"bridge.py": bridgeSource} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
 			os.RemoveAll(dir)
 			return nil, err
@@ -337,6 +380,8 @@ type response struct {
 	Name     string          `json:"name"`
 	Args     []any           `json:"args"`
 	Kwargs   [][2]any        `json:"kwargs"`
+	Spec     json.RawMessage `json:"spec"`
+	Kind     string          `json:"kind"`
 }
 
 func (p *Provider) request(req map[string]any, cb Callback) (*response, error) {
@@ -364,7 +409,9 @@ func (p *Provider) request(req map[string]any, cb Callback) (*response, error) {
 		if cb == nil {
 			cb = p.DefaultCallback
 		}
-		if cb == nil {
+		if resp.Callback == "arguments" {
+			p.argumentsReply(resp.Kind, resp.Name, resp.Spec, reply)
+		} else if cb == nil {
 			reply["callback_error"] = "callbacks are not available"
 		} else {
 			args := make([]any, len(resp.Args))
@@ -394,6 +441,36 @@ func (p *Provider) request(req map[string]any, cb Callback) (*response, error) {
 	}
 }
 
+func (p *Provider) argumentsReply(kind, name string, raw json.RawMessage, reply map[string]any) {
+	var spec Spec
+	dec := json.NewDecoder(bytesReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&spec); err != nil {
+		reply["callback_error"] = err.Error()
+		return
+	}
+	if name == "" {
+		name = p.pendingName
+	}
+	pos, kwargs := p.pending, [][2]any(nil)
+	if p.Arguments != nil {
+		var err error
+		if pos, kwargs, err = p.Arguments(kind, name, spec, p.pending); err != nil {
+			reply["callback_error"] = err.Error()
+			return
+		}
+	}
+	encArgs := make([]any, len(pos))
+	for i, a := range pos {
+		encArgs[i] = Encode(a)
+	}
+	encKw := make([]any, len(kwargs))
+	for i, kv := range kwargs {
+		encKw[i] = []any{kv[0], Encode(kv[1])}
+	}
+	reply["callback_result"] = map[string]any{"args": encArgs, "kwargs": encKw}
+}
+
 // Import loads a library and returns its handle, keywords and documentation.
 func (p *Provider) Import(name string, args []any, kwargs [][2]any, paths []string) (string, []Keyword, error) {
 	encoded := make([]any, 0, len(args)+len(kwargs))
@@ -403,6 +480,9 @@ func (p *Provider) Import(name string, args []any, kwargs [][2]any, paths []stri
 	for _, kv := range kwargs {
 		encoded = append(encoded, []any{"__named__", []any{kv[0], Encode(kv[1])}})
 	}
+	p.pending = append(append([]any{}, args...), namedArgs(kwargs)...)
+	p.pendingName = name
+	defer func() { p.pending, p.pendingName = nil, "" }()
 	resp, err := p.request(map[string]any{"method": "import", "name": name, "args": encoded, "paths": paths}, nil)
 	if err != nil {
 		return "", nil, err
@@ -458,6 +538,28 @@ func (p *Provider) Scope(handle, event string) ([]ScopeAction, error) {
 		actions = append(actions, a)
 	}
 	return actions, nil
+}
+
+// ConvertCustom runs custom argument converter index of a library. Status
+// is "ok" (out is the result), "rejected" (the converter does not accept
+// the value's type) or "error" (msg is the error, already formatted).
+func (p *Provider) ConvertCustom(handle string, index int, value any) (out any, status, msg string, err error) {
+	v, err := p.simple(map[string]any{"method": "convert", "handle": handle, "converter": index, "value": Encode(value)})
+	if err != nil {
+		return nil, "", "", err
+	}
+	d, ok := v.(*pyexpr.Dict)
+	if !ok {
+		return v, "ok", "", nil
+	}
+	st, _ := d.Get("status")
+	status = pyexpr.Str(st)
+	out, _ = d.Get("result")
+	m, _ := d.Get("message")
+	if m != nil {
+		msg = pyexpr.Str(m)
+	}
+	return out, status, msg, nil
 }
 
 // ScopeAction is a library listener change caused by a scope event.
@@ -520,13 +622,6 @@ func (p *Provider) CallKeyword(handle, method string, args []any, kwargs [][2]an
 		kw[i] = [2]any{kv[0], Encode(kv[1])}
 	}
 	req := map[string]any{"method": "call", "handle": handle, "method_name": method, "args": enc, "kwargs": kw, "named_support": namedSupport}
-	if BooleanStrings != nil {
-		trues, falses := BooleanStrings()
-		if key := fmt.Sprint(trues, falses); key != p.bools {
-			p.bools = key
-			req["booleans"] = []any{trues, falses}
-		}
-	}
 	resp, err := p.request(req, cb)
 	if err != nil {
 		return nil, nil, err
@@ -545,6 +640,20 @@ func (p *Provider) Close() error {
 	err := p.cmd.Wait()
 	os.RemoveAll(p.script)
 	return err
+}
+
+// Named is an argument that is named for sure.
+type Named struct {
+	Name  string
+	Value any
+}
+
+func namedArgs(kwargs [][2]any) []any {
+	out := make([]any, len(kwargs))
+	for i, kv := range kwargs {
+		out[i] = &Named{Name: fmt.Sprint(kv[0]), Value: kv[1]}
+	}
+	return out
 }
 
 // MaybeNamed is a library import argument written as name=value in the
@@ -615,6 +724,16 @@ func Encode(v any) any {
 		return map[string]any{"__ref__": x.ID}
 	case *pyexpr.Secret:
 		return map[string]any{"__secret__": Encode(x.Value)}
+	case *pyexpr.EnumMember:
+		return map[string]any{"__enum__": []any{x.Type, x.Name}}
+	case *pyexpr.Path:
+		return map[string]any{"__path__": x.S, "pure": x.Pure}
+	case *pyexpr.BigInt:
+		return map[string]any{"__bigint__": x.V.String()}
+	case *pyexpr.Decimal:
+		return map[string]any{"__decimal__": x.S}
+	case *pyexpr.ByteArray:
+		return map[string]any{"__bytearray__": base64.StdEncoding.EncodeToString(x.B)}
 	case *MaybeNamed:
 		return []any{"__maybe_named__", []any{x.Name, Encode(x.Value), Encode(x.Full)}}
 	case *pyexpr.Datetime:
@@ -657,6 +776,17 @@ func Decode(v any) any {
 			r.getItem, _ = x["getitem"].(bool)
 			r.setItem, _ = x["setitem"].(bool)
 			r.rfType, _ = x["rftype"].(string)
+			r.StrError, _ = x["strerror"].(string)
+			if classes, ok := x["classes"].([]any); ok {
+				for _, c := range classes {
+					r.Classes = append(r.Classes, fmt.Sprint(c))
+				}
+			}
+			if kinds, ok := x["kinds"].([]any); ok {
+				for _, k := range kinds {
+					r.Kinds = append(r.Kinds, fmt.Sprint(k))
+				}
+			}
 			return r
 		}
 		if parts, ok := x["__datetime__"].([]any); ok && len(parts) == 7 {
@@ -685,6 +815,25 @@ func Decode(v any) any {
 			l := Decode(t).(*pyexpr.List)
 			l.Tuple = true
 			return l
+		}
+		if e, ok := x["__enum__"].([]any); ok && len(e) == 5 {
+			isInt, _ := e[4].(bool)
+			return &pyexpr.EnumMember{Type: fmt.Sprint(e[0]), TypeName: fmt.Sprint(e[1]), Name: fmt.Sprint(e[2]), Value: Decode(e[3]), Int: isInt}
+		}
+		if v, ok := x["__path__"].(string); ok {
+			pure, _ := x["pure"].(bool)
+			return &pyexpr.Path{S: v, Pure: pure}
+		}
+		if v, ok := x["__bigint__"].(string); ok {
+			n, _ := new(big.Int).SetString(v, 10)
+			return &pyexpr.BigInt{V: n}
+		}
+		if v, ok := x["__decimal__"].(string); ok {
+			return &pyexpr.Decimal{S: v}
+		}
+		if v, ok := x["__bytearray__"].(string); ok {
+			b, _ := base64.StdEncoding.DecodeString(v)
+			return &pyexpr.ByteArray{B: b}
 		}
 		if v, ok := x["__secret__"]; ok {
 			return pyexpr.NewSecret(Decode(v))
@@ -739,6 +888,8 @@ func (p *Provider) Variables(path string, args []any) ([][2]any, error) {
 	for i, a := range args {
 		enc[i] = Encode(a)
 	}
+	p.pending = args
+	defer func() { p.pending = nil }()
 	v, err := p.simple(map[string]any{"method": "variables", "path": path, "args": enc})
 	if err != nil {
 		return nil, err
@@ -764,6 +915,8 @@ func (p *Provider) ImportListener(name string, args []any, paths []string) (*Lis
 	for i, a := range args {
 		enc[i] = Encode(a)
 	}
+	p.pending = args
+	defer func() { p.pending = nil }()
 	v, err := p.simple(map[string]any{"method": "listener", "name": name, "args": enc, "paths": paths})
 	if err != nil {
 		return nil, err

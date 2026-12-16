@@ -54,7 +54,7 @@ func TestTypeConverters(t *testing.T) {
 		{"bytes", "ä", `b'\xe4'`}, {"bytes", int64(65), "b'A'"}, {"bytes", pyexpr.NewList(int64(1)), `b'\x01'`},
 		{"list[int]", "['1', 2]", "[1, 2]"}, {"list", []byte("a"), "[97]"}, {"Sequence", "(1, 2)", "(1, 2)"},
 		{"tuple[int, str]", "[1, 2]", "(1, '2')"}, {"tuple[int, ...]", pyexpr.NewList("1", "2"), "(1, 2)"},
-		{"dict[str, int]", "{'a': '1'}", "{'a': 1}"}, {"Mapping", "{}", "{}"}, {"set[int]", "[1, '1']", "[1]"},
+		{"dict[str, int]", "{'a': '1'}", "{'a': 1}"}, {"Mapping", "{}", "{}"}, {"set[int]", "[1, '1']", "{1}"},
 		{"int | None", "", "None"}, {"Literal['A', 2]", "a", "'A'"}, {"Literal[True]", "yes", "True"},
 		{"unknown | int", "x", "'x'"}, {"Any", pyexpr.NewList(), "[]"}, {"timedelta", "1 minute", "datetime.timedelta(seconds=60)"}, {"timedelta", int64(2), "datetime.timedelta(seconds=2)"}, {"datetime", "2014-06-11 10:07:42.5", "datetime.datetime(2014, 6, 11, 10, 7, 42, 500000)"}, {"date", "2014-06-11", "datetime.date(2014, 6, 11)"},
 	} {

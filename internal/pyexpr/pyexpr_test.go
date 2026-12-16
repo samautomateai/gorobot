@@ -2,6 +2,7 @@ package pyexpr
 
 import (
 	"math"
+	"math/big"
 	"os"
 	"strings"
 	"testing"
@@ -858,5 +859,49 @@ func TestSecretValue(t *testing.T) {
 	d.Set(NewSecret("x"), 2)
 	if d.Len() != 2 || Equal(s, NewSecret("x")) || !Equal(s, s) {
 		t.Fatal("secrets compare by identity")
+	}
+}
+
+func TestForeignValues(t *testing.T) {
+	p := &Path{S: "a/b"}
+	pp := &Path{S: "a/b", Pure: true}
+	if Repr(p) != "PosixPath('a/b')" || Repr(pp) != "PurePosixPath('a/b')" || Str(p) != "a/b" || TypeName(pp) != "PurePosixPath" {
+		t.Error(Repr(p), Repr(pp))
+	}
+	if Equal(p, pp) || !Equal(p, &Path{S: "a/b"}) || Equal(p, "a/b") {
+		t.Error("path equality")
+	}
+	d := &Decimal{S: "1.50"}
+	if Repr(d) != "Decimal('1.50')" || Str(d) != "1.50" || TypeName(d) != "Decimal" {
+		t.Error(Repr(d))
+	}
+	if !Equal(d, &Decimal{S: "1.5"}) || !Equal(&Decimal{S: "2"}, int64(2)) || !Equal(d, 1.5) || Equal(d, "1.5") || Equal(&Decimal{S: "x"}, d) {
+		t.Error("decimal equality")
+	}
+	b := &ByteArray{B: []byte("ab")}
+	if Repr(b) != "bytearray(b'ab')" || TypeName(b) != "bytearray" || !Equal(b, []byte("ab")) || !Equal([]byte("ab"), b) || Equal(b, "ab") {
+		t.Error(Repr(b))
+	}
+	if n, _ := Len(b); n != 2 || Str(b) != "bytearray(b'ab')" {
+		t.Error("bytearray len")
+	}
+	e := &EnumMember{Type: "1", TypeName: "Color", Name: "RED", Value: int64(1), Int: true}
+	if Repr(e) != "<Color.RED: 1>" || Str(e) != "Color.RED" || TypeName(e) != "Color" {
+		t.Error(Repr(e))
+	}
+	if !Equal(e, int64(1)) || !Equal(e, &EnumMember{Type: "1", Name: "RED"}) || Equal(e, &EnumMember{Type: "2", Name: "RED"}) {
+		t.Error("enum equality")
+	}
+	plain := &EnumMember{Type: "1", TypeName: "C", Name: "A", Value: int64(1)}
+	if Equal(plain, int64(1)) {
+		t.Error("plain enum equals value")
+	}
+	big1, _ := new(big.Int).SetString("123456789012345678901234567890", 10)
+	bi := &BigInt{V: big1}
+	if Repr(bi) != "123456789012345678901234567890" || TypeName(bi) != "int" || !Equal(bi, &BigInt{V: big1}) || Equal(bi, int64(1)) || Equal(bi, "x") {
+		t.Error("bigint")
+	}
+	if !Equal(&BigInt{V: big.NewInt(5)}, int64(5)) {
+		t.Error("small bigint")
 	}
 }

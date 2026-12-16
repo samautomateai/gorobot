@@ -12,8 +12,10 @@ import (
 
 // ArgSpec describes the arguments a keyword accepts.
 type ArgSpec struct {
-	// Name and Type are used in error messages ("Keyword 'X' ...").
+	// Name and Type are used in error messages ("Keyword 'X' ..."); Type
+	// defaults to "Keyword".
 	Name string
+	Type string
 	// PositionalOnly is how many leading Positional arguments are
 	// positional-only; Embedded how many are embedded in the keyword name.
 	PositionalOnly int

@@ -9,14 +9,9 @@ import (
 
 	"github.com/samautomateai/gorobot/internal/pybridge"
 	"github.com/samautomateai/gorobot/internal/pyexpr"
-	"github.com/samautomateai/gorobot/internal/syntax"
 )
 
 // pythonLibrary imports a Python keyword library through the provider bridge.
-func init() {
-	pybridge.BooleanStrings = func() ([]string, []string) { return syntax.Active.BooleanStrings() }
-}
-
 func (r *Runner) ensurePython() error {
 	if r.python != nil {
 		return nil
@@ -30,6 +25,7 @@ func (r *Runner) ensurePython() error {
 		return err
 	}
 	p.DefaultCallback = r.pythonCallback
+	p.Arguments = r.pythonArguments
 	r.python = p
 	return nil
 }
@@ -64,7 +60,12 @@ func (r *Runner) pythonLibraryFor(libName, handle string, kws []pybridge.Keyword
 			errs = append(errs, fmt.Sprintf("Adding keyword '%s' failed: %s", k.Method, k.Error))
 			continue
 		}
-		keywords = append(keywords, r.pythonKeyword(handle, k))
+		kw, err := r.pythonKeyword(handle, k)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("Adding keyword '%s' failed: %s", k.Method, asExec(err).Message))
+			continue
+		}
+		keywords = append(keywords, kw)
 	}
 	lib := NewLibrary(libName, false, keywords)
 	lib.Errors = append(errs, lib.Errors...)
@@ -172,54 +173,21 @@ func (e *pythonError) Error() string { return e.msg }
 
 var errNoPython = &pythonError{"No Python interpreter available for Python keyword libraries"}
 
-func (r *Runner) pythonKeyword(handle string, k pybridge.Keyword) *LibKeyword {
-	spec := ArgSpec{Positional: k.Spec.Positional, VarArgs: k.Spec.VarArgs, KwArgs: k.Spec.KwArgs, NamedOnly: k.Spec.NamedOnly,
-		PositionalOnly: k.Spec.PositionalOnly, Defaults: map[string]any{}}
-	rawDefaults := map[string]any{}
-	for _, d := range k.Spec.Defaults {
-		repr := "None"
-		if d[1] != nil {
-			repr = fmt.Sprint(d[1])
-			if b, ok := d[1].(bool); ok {
-				repr = map[bool]string{true: "True", false: "False"}[b]
-			}
-		}
-		spec.Defaults[d[0].(string)] = pythonDefault{repr: repr}
-		rawDefaults[d[0].(string)] = pybridge.Decode(d[1])
+func (r *Runner) pythonKeyword(handle string, k pybridge.Keyword) (*LibKeyword, error) {
+	spec, rawDefaults := specFromWrapper(k.Spec)
+	conv, err := r.newArgConverter(handle, k.Spec, spec, rawDefaults)
+	if err != nil {
+		return nil, err
 	}
 	method := k.Method
 	return &LibKeyword{Name: k.Name, Spec: spec, Doc: k.Doc, Types: k.Spec.Types, Run: func(r *Runner, b *Bound) (any, error) {
 		if k.Dynamic {
-			return r.callDynamic(handle, method, k, spec, rawDefaults, b)
+			return r.callDynamic(handle, method, k, spec, rawDefaults, conv, b)
 		}
-		var pos []any
-		var kwargs [][2]any
-		positional := true
-		for _, p := range spec.Positional {
-			v, given := b.Values[p]
-			if _, isDefault := v.(pythonDefault); isDefault || !given {
-				positional = false
-				continue
-			}
-			if positional {
-				pos = append(pos, v)
-			} else {
-				kwargs = append(kwargs, [2]any{p, v})
-			}
-		}
-		pos = append(pos, b.VarArgs...)
-		for _, p := range spec.NamedOnly {
-			if v, ok := b.Values[p]; ok {
-				if _, isDefault := v.(pythonDefault); !isDefault {
-					kwargs = append(kwargs, [2]any{p, v})
-				}
-			}
-		}
-		if b.KwArgs != nil {
-			for _, key := range b.KwArgs.Keys() {
-				v, _ := b.KwArgs.Get(key)
-				kwargs = append(kwargs, [2]any{pyexpr.Str(key), v})
-			}
+		pos, kwargs := callArguments(spec, b)
+		pos, kwargs, err := conv.convertCall(spec, pos, kwargs)
+		if err != nil {
+			return nil, err
 		}
 		value, logs, err := r.python.Call(handle, method, pos, kwargs, r.pythonCallback)
 		for _, l := range logs {
@@ -229,7 +197,7 @@ func (r *Runner) pythonKeyword(handle string, k pybridge.Keyword) *LibKeyword {
 			return nil, providerFailure(r, err)
 		}
 		return value, nil
-	}}
+	}}, nil
 }
 
 // pythonDefault marks a Python parameter left to its own default value.
@@ -271,12 +239,14 @@ func (r *Runner) Finish() {
 // callDynamic runs a dynamic library keyword. With named-argument support the
 // arguments are passed as given; otherwise ArgumentSpec.map fills positional
 // slots, using defaults for omitted middle arguments.
-func (r *Runner) callDynamic(handle, method string, k pybridge.Keyword, spec ArgSpec, defaults map[string]any, b *Bound) (any, error) {
+func (r *Runner) callDynamic(handle, method string, k pybridge.Keyword, spec ArgSpec, defaults map[string]any, conv *argConverter, b *Bound) (any, error) {
 	var pos []any
 	var kwargs [][2]any
 	if k.NamedSupport {
-		pos = b.Positional
-		kwargs = b.Named
+		var err error
+		if pos, kwargs, err = conv.convertCall(spec, b.Positional, b.Named); err != nil {
+			return nil, err
+		}
 	} else {
 		last := -1
 		for i, p := range spec.Positional {
@@ -287,12 +257,22 @@ func (r *Runner) callDynamic(handle, method string, k pybridge.Keyword, spec Arg
 		for i := 0; i <= last; i++ {
 			p := spec.Positional[i]
 			if b.given[p] {
-				pos = append(pos, b.Values[p])
+				v, err := conv.convert(p, b.Values[p])
+				if err != nil {
+					return nil, err
+				}
+				pos = append(pos, v)
 			} else {
 				pos = append(pos, defaults[p])
 			}
 		}
-		pos = append(pos, b.VarArgs...)
+		for _, v := range b.VarArgs {
+			cv, err := conv.convert(spec.VarArgs, v)
+			if err != nil {
+				return nil, err
+			}
+			pos = append(pos, cv)
+		}
 	}
 	value, logs, err := r.python.CallKeyword(handle, method, pos, kwargs, k.NamedSupport, r.pythonCallback)
 	for _, l := range logs {

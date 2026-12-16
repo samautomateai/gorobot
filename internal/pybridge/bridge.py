@@ -6,6 +6,11 @@ itself is never imported or required: a minimal `robot.api` shim provides the
 decorators and logger commonly used by keyword libraries.
 """
 import base64
+import typing
+import numbers
+import decimal
+import pathlib
+import enum
 import collections
 import datetime
 import collections.abc
@@ -20,7 +25,6 @@ import sys
 import traceback
 import types
 
-import gorobot_typeconv
 
 PROTOCOL_OUT = sys.stdout
 sys.stdout = io.StringIO()
@@ -79,9 +83,9 @@ class ExecutionFailed(Exception):
         self.message = message
 
 
-def _callback(kind, **payload):
+def _callback(callback_name, **payload):
     """Ask the GoRobot engine to do something (for example run a keyword)."""
-    payload["callback"] = kind
+    payload["callback"] = callback_name
     _write(payload)
     while True:
         reply = json.loads(sys.stdin.readline())
@@ -240,11 +244,10 @@ def _install_shim():
         setattr(api, cls.__name__, cls)
     api.deco, api.exceptions = deco, exceptions
     api_types = types.ModuleType("robot.api.types")
-    api_types.Secret = gorobot_typeconv.Secret
-    api_types.KeywordName = gorobot_typeconv.KeywordName
-    api_types.KeywordArgument = gorobot_typeconv.KeywordArgument
+    api_types.Secret = Secret
+    api_types.KeywordName = KeywordName
+    api_types.KeywordArgument = KeywordArgument
     api.types = api_types
-    api.TypeInfo = gorobot_typeconv.TypeInfo
     sys.modules["robot.api.types"] = api_types
     robot.api = api
     errors = types.ModuleType("robot.errors")
@@ -276,6 +279,15 @@ def _encode_ref(value):
     _REFS[ref] = value
     encoded = {"__ref__": ref, "repr": _safe_str(value), "type": type(value).__name__, "pyrepr": _safe_repr(value)}
     try:
+        encoded["classes"] = [str(id(c)) for c in type(value).__mro__]
+        encoded["kinds"] = [name for name, base in _ABC_NAMES if isinstance(value, base)]
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        str(value)
+    except Exception as error:  # noqa: BLE001
+        encoded["strerror"] = _error_message(error)
+    try:
         encoded["mapping"] = _is_dict_like(value)
         encoded["getitem"] = hasattr(value, "__getitem__")
         encoded["setitem"] = callable(getattr(value, "__setitem__", None))
@@ -293,8 +305,21 @@ def _safe_repr(value):
 
 
 def _encode(value):
-    if isinstance(value, int) and not isinstance(value, bool) and not -2**63 <= value < 2**63:
-        return _encode_ref(value)  # Python integers are unbounded.
+    if isinstance(value, enum.Enum):
+        type_ref = str(id(type(value)))
+        _REFS[type_ref] = type(value)
+        return {"__enum__": [type_ref, type(value).__name__, value.name, encode(value.value),
+                             isinstance(value, int)]}
+    if type(value) in (pathlib.Path, pathlib.PosixPath, pathlib.WindowsPath):
+        return {"__path__": str(value)}
+    if type(value) in (pathlib.PurePath, pathlib.PurePosixPath, pathlib.PureWindowsPath):
+        return {"__path__": str(value), "pure": True}
+    if type(value) is decimal.Decimal:
+        return {"__decimal__": str(value)}
+    if type(value) is bytearray:
+        return {"__bytearray__": base64.b64encode(bytes(value)).decode("ascii")}
+    if type(value) is int and not -2**63 <= value < 2**63:
+        return {"__bigint__": str(value)}  # Python integers are unbounded.
     if value is None or isinstance(value, (bool, int, float, str)):
         if isinstance(value, float) and value != value:
             return {"__float__": "nan"}
@@ -305,7 +330,7 @@ def _encode(value):
         return {"__bytes__": base64.b64encode(value).decode("ascii")}
     if isinstance(value, tuple):
         return {"__tuple__": [encode(v) for v in value]}
-    if gorobot_typeconv._is_secret_type(type(value)):
+    if _is_secret_type(type(value)):
         return {"__secret__": encode(value.value)}
     if type(value) in (set, frozenset):
         return {"__set__": [encode(v) for v in value], "frozen": type(value) is frozenset}
@@ -341,7 +366,7 @@ def _secret_class():
             from robot.api.types import Secret
             return Secret
         except ImportError:
-            return gorobot_typeconv.Secret
+            return Secret
 
 
 def decode(value):
@@ -372,6 +397,16 @@ def decode(value):
             return base64.b64decode(value["__bytes__"])
         if "__tuple__" in value:
             return tuple(decode(v) for v in value["__tuple__"])
+        if "__bigint__" in value:
+            return int(value["__bigint__"])
+        if "__enum__" in value:
+            return getattr(_REFS[value["__enum__"][0]], value["__enum__"][1])
+        if "__path__" in value:
+            return (pathlib.PurePath if value.get("pure") else pathlib.Path)(value["__path__"])
+        if "__decimal__" in value:
+            return decimal.Decimal(value["__decimal__"])
+        if "__bytearray__" in value:
+            return bytearray(base64.b64decode(value["__bytearray__"]))
         if "__secret__" in value:
             return _secret_class()(decode(value["__secret__"]))
         if "__generator__" in value:
@@ -500,31 +535,8 @@ def _import(name, args, base_dirs):
 
 
 def _init_arguments(target, args):
-    """Library init arguments: named argument detection and type conversion."""
-    try:
-        spec = _keyword_spec(target)
-    except gorobot_typeconv.DataError:
-        spec = None
-    names = set()
-    if spec is not None:
-        names = set(spec.positional[spec.positional_only:]) | set(spec.named_only)
-    pos, named = [], {}
-    for a in args:
-        if isinstance(a, list) and len(a) == 2 and a[0] == "__named__":
-            named[a[1][0]] = decode(a[1][1])
-        elif isinstance(a, list) and len(a) == 2 and a[0] == "__maybe_named__":
-            name, value, full = a[1]
-            if spec is not None and (name in names or spec.var_named) and name not in named:
-                named[name] = decode(value)
-            elif named:
-                named[name] = decode(value)  # positional after named: let Python report it
-            else:
-                pos.append(decode(full))
-        else:
-            pos.append(decode(a))
-    if spec is not None:
-        pos, named = gorobot_typeconv.convert_arguments(spec, pos, named)
-    return pos, named
+    """Library init arguments are resolved and converted by the engine."""
+    return _arguments(target, "Library")
 
 
 def _library_scope(factory):
@@ -796,6 +808,313 @@ def _static_tags(attr):
     return [str(t) for t in tags], None
 
 
+# --- Type descriptions (introspection only; conversion happens in the engine) ---
+
+try:
+    from types import UnionType as _UnionType
+except ImportError:  # Python < 3.10
+    _UnionType = typing.Union
+try:
+    from typing import TypeAliasType as _TypeAliasType
+except ImportError:  # Python < 3.12
+    _TypeAliasType = type("TypeAliasType", (), {})
+try:
+    from typing import NoDefault as _NoDefault
+except ImportError:  # Python < 3.13
+    _NoDefault = None
+
+_TYPEDDICT_TYPES = (type(typing.TypedDict("_Dummy", {})),)
+try:
+    from typing_extensions import TypedDict as _ExtTypedDict
+    _TYPEDDICT_TYPES += (type(_ExtTypedDict("_Dummy", {})),)
+except ImportError:
+    pass
+
+
+class Secret:
+    """Stand-in for robot.api.types.Secret when Robot Framework is not installed."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def __str__(self):
+        return "<secret>"
+
+    def __repr__(self):
+        return f"{type(self).__name__}(value=<secret>)"
+
+
+class KeywordName(str):
+    """Name of a keyword executed by another keyword."""
+
+
+class KeywordArgument:
+    """Argument of a keyword executed by another keyword."""
+
+
+def _is_secret_type(typ):
+    return isinstance(typ, type) and typ.__name__ == "Secret" and (
+        typ is Secret or "robot" in getattr(typ, "__module__", ""))
+
+
+# Exact types and the engine's standard kinds, then abstract base classes in
+# the order Robot Framework's converters check them.
+_EXACT_KINDS = {
+    typing.Any: "any", object: "object", str: "str", bool: "bool", int: "int", float: "float",
+    decimal.Decimal: "decimal", bytes: "bytes", bytearray: "bytearray", datetime.datetime: "datetime",
+    datetime.date: "date", datetime.timedelta: "timedelta", pathlib.Path: "path", type(None): "none",
+    collections.abc.Sequence: "sequence", list: "list", tuple: "tuple", collections.abc.Mapping: "mapping",
+    dict: "dict", set: "set", frozenset: "frozenset", typing.Union: "union", typing.Literal: "literal",
+}
+_ABC_KINDS = [
+    (str, "str"), (numbers.Integral, "int"), (numbers.Real, "float"), (decimal.Decimal, "decimal"),
+    (bytes, "bytes"), (bytearray, "bytearray"), (datetime.datetime, "datetime"), (datetime.date, "date"),
+    (datetime.timedelta, "timedelta"), (os.PathLike, "path"), (collections.abc.Sequence, "sequence"),
+    (list, "list"), (tuple, "tuple"), (collections.abc.Mapping, "mapping"), (dict, "dict"),
+    (collections.abc.Set, "set"), (frozenset, "frozenset"),
+]
+
+
+_ABC_NAMES = [
+    ("Integral", numbers.Integral), ("Real", numbers.Real), ("Sequence", collections.abc.Sequence),
+    ("MutableSequence", collections.abc.MutableSequence), ("Mapping", collections.abc.Mapping),
+    ("MutableMapping", collections.abc.MutableMapping), ("Set", collections.abc.Set),
+    ("MutableSet", collections.abc.MutableSet), ("Collection", collections.abc.Collection),
+    ("PathLike", os.PathLike), ("PurePath", pathlib.PurePath),
+]
+
+
+def _coerce(value, kind):
+    """Converts a foreign object to a standard value (float(), list(), ...)."""
+    if kind == "float":
+        return float(value)
+    if kind == "int":
+        return int(value)
+    if kind == "str":
+        return str(value)
+    if kind == "list":
+        return list(value)
+    if kind == "dict":
+        return dict(value)
+    raise TypeError(f"Cannot coerce to {kind}.")
+
+
+def _type_repr(typ, nested=True):
+    if typ is type(None):
+        return "None"
+    if typ is Ellipsis:
+        return "..."
+    if typing.get_origin(typ) in (typing.Union, _UnionType):
+        return " | ".join(_type_repr(a) for a in typing.get_args(typ)) if nested else "Union"
+    name = getattr(typ, "__name__", None)
+    if name is None:
+        name = getattr(typ, "_name", None) or (
+            _type_repr(typing.get_origin(typ), False) if typing.get_origin(typ) else str(typ))
+    if nested:
+        args = [repr(a) if isinstance(a, str) else _type_repr(a) for a in typing.get_args(typ)]
+        if args:
+            return f"{name}[{', '.join(args)}]"
+    return name
+
+
+class _Describer:
+    """Describes Python type hints for the engine's TypeInfo."""
+
+    def __init__(self, converters=None):
+        self.converters = converters or []
+        self.aliases = {}
+
+    def hint(self, hint, sequence_is_union=False):
+        if isinstance(hint, str):
+            return {"string": hint}
+        if isinstance(hint, typing.ForwardRef):
+            return {"string": hint.__forward_arg__}
+        if isinstance(hint, _TypeAliasType):
+            return self.alias(hint, ())
+        origin = typing.get_origin(hint)
+        if isinstance(origin, _TypeAliasType):
+            return self.alias(origin, typing.get_args(hint))
+        if isinstance(hint, (list, tuple)) and not origin:
+            if sequence_is_union:
+                return {"kind": "union", "name": "Union", "nested": [self.hint(h, True) for h in hint]}
+            if isinstance(hint, list):
+                items = [t.__name__ if isinstance(t, type) else repr(t) for t in hint]
+                return {"kind": "", "name": f"[{', '.join(items)}]"}
+        if hint is None:
+            hint = type(None)
+        custom = self.custom(hint)
+        if custom:
+            return custom
+        if isinstance(hint, _TYPEDDICT_TYPES):
+            try:
+                hints = typing.get_type_hints(hint)
+            except Exception:
+                hints = dict(getattr(hint, "__annotations__", {}))
+            return {"kind": "typeddict", "name": hint.__name__,
+                    "items": [[k, self.hint(v)] for k, v in hints.items()],
+                    "required": sorted(getattr(hint, "__required_keys__", ()))}
+        if origin:
+            args = typing.get_args(hint)
+            if origin in (typing.Union, _UnionType):
+                return {"kind": "union", "name": "Union", "nested": [self.hint(a) for a in args]}
+            if origin is typing.Literal:
+                return {"kind": "literal", "name": "Literal", "nested": [self.literal(a) for a in args]}
+            desc = self.hint(origin)
+            desc["name"] = _type_repr(hint, nested=False)
+            desc["nested"] = [self.hint(a) for a in args] if args else None
+            return desc
+        if hint is Ellipsis:
+            return {"kind": "ellipsis", "name": "..."}
+        if hint is typing.Union:
+            return {"kind": "union", "name": "Union", "nested": []}
+        if _is_secret_type(hint):
+            return {"kind": "secret", "name": "Secret"}
+        if isinstance(hint, type) and issubclass(hint, enum.Enum):
+            type_ref = str(id(hint))
+            _REFS[type_ref] = hint
+            return {"kind": "enum", "name": hint.__name__, "type": type_ref, "int": issubclass(hint, int),
+                    "members": [[name, encode(member.value)] for name, member in hint.__members__.items()]}
+        try:
+            kind = _EXACT_KINDS.get(hint)
+        except TypeError:
+            kind = None
+        desc = {}
+        if kind is None and isinstance(hint, type):
+            kind = next((k for base, k in _ABC_KINDS if issubclass(hint, base)), "")
+            if kind:
+                # isinstance checks use the hint itself (abstract base classes, subclasses).
+                desc["abc"] = next((n for n, base in _ABC_NAMES if base is hint), "") or "exact:" + hint.__name__
+                desc["mutable"] = issubclass(hint, (collections.abc.MutableSequence, collections.abc.MutableMapping,
+                                                    collections.abc.MutableSet))
+        name = "Any" if hint is typing.Any else _type_repr(hint) if isinstance(hint, type) else str(hint)
+        desc.update(kind=kind or "", name=name)
+        if isinstance(hint, type):
+            desc["class"] = str(id(hint))
+        return desc
+
+    def literal(self, value):
+        if isinstance(value, enum.Enum):
+            return {"kind": "literal_value", "name": value.name, "value": encode(value),
+                    "enum": self.hint(type(value))}
+        if not isinstance(value, (int, str, bytes, bool, type(None))):
+            return {"kind": "literal_value", "name": repr(value), "invalid": _type_name(value)}
+        return {"kind": "literal_value", "name": repr(value), "value": encode(value)}
+
+    def custom(self, hint):
+        if not isinstance(hint, type):
+            return None
+        for index, (typ, accepts, _) in enumerate(self.converters):
+            if issubclass(hint, typ):
+                return {"kind": "custom", "name": _type_name(typ), "converter": index}
+        return None
+
+    def alias(self, alias, args):
+        """Type aliases (type statement): resolved here, recursion marked."""
+        key = (id(alias), tuple(id(a) for a in args))
+        if key in self.aliases:
+            if self.aliases[key] is None:
+                return {"kind": "recursive", "name": alias.__name__, "id": f"{key}"}
+            return self.aliases[key]
+        self.aliases[key] = None
+        try:
+            value = alias.__value__
+            params = getattr(alias, "__type_params__", ()) or ()
+            if args or params:
+                mapping = dict(zip(params, args))
+                for var in params[len(args):]:
+                    default = getattr(var, "__default__", _NoDefault)
+                    if _NoDefault is not None and default is not _NoDefault:
+                        mapping[var] = default
+                value = self.substitute(value, mapping)
+        except Exception as err:
+            raise _TypeDescriptionError(f"Resolving type alias '{alias.__name__}' failed: {_error_message(err)}")
+        desc = self.hint(value)
+        desc = dict(desc, alias=alias.__name__ + (f"[{', '.join(_type_repr(a) for a in args)}]" if args else ""),
+                    alias_id=f"{key}")
+        self.aliases[key] = desc
+        return desc
+
+    def substitute(self, value, mapping):
+        if isinstance(value, typing.TypeVar):
+            if value not in mapping:
+                raise ValueError(f"Type variable '{value.__name__}' has not value.")
+            return mapping[value]
+        origin = typing.get_origin(value)
+        if origin:
+            args = tuple(self.substitute(a, mapping) for a in typing.get_args(value))
+            origin = typing.Union if origin is _UnionType else origin
+            return origin[args]
+        return value
+
+
+class _TypeDescriptionError(Exception):
+    ROBOT_SUPPRESS_NAME = True
+
+
+def _argument_types(func):
+    """Raw type information of a keyword: robot_types or annotations."""
+    if inspect.isclass(func):
+        func = func.__init__
+    types = getattr(func, "robot_types", ())
+    if types or types is None:
+        return types
+    try:
+        return typing.get_type_hints(func)
+    except Exception:
+        try:
+            return dict(getattr(func, "__annotations__", {}))
+        except Exception:
+            return {}
+
+
+def _describe_types(types, describer):
+    """Describes robot_types / annotations: None, a mapping or a list."""
+    if types is None:
+        return None
+    if not types:
+        return {"kind": "dict", "items": []}
+    if _is_dict_like(types):
+        return {"kind": "dict", "items": [[str(k), describer.hint(v, sequence_is_union=True)]
+                                          for k, v in types.items() if k != "return"]}
+    if _is_list_like(types):
+        return {"kind": "list", "items": [describer.hint(v, sequence_is_union=True) if v else None
+                                          for v in types]}
+    return {"kind": "invalid", "name": _type_name(types)}
+
+
+def _describe_defaults(defaults, describer):
+    """Types of default values that are not strings or None."""
+    result = {}
+    for name, value in defaults.items():
+        if not isinstance(value, (str, type(None))):
+            result[name] = describer.hint(type(value))
+    return result
+
+
+_DESCRIBER = [None]
+
+
+def _add_type_info(spec, func, types=None, defaults=None):
+    """Adds type descriptions to a keyword specification."""
+    describer = _DESCRIBER[0] or _Describer()
+    spec["type_info"] = _describe_types(_argument_types(func) if func is not None else types, describer)
+    if defaults is None:
+        try:
+            defaults = {p.name: p.default for p in inspect.signature(func).parameters.values()
+                        if p.default is not p.empty}
+        except (TypeError, ValueError):
+            defaults = {}
+    spec["default_types"] = _describe_defaults(defaults, describer)
+    return spec
+
+
+def _arguments(func, kind, name=None):
+    """Asks the engine to resolve and convert arguments for calling func."""
+    spec = _add_type_info(_spec(func), func)
+    result = _callback("arguments", spec=spec, kind=kind, name=name)
+    return [decode(a) for a in result["args"]], {k: decode(v) for k, v in result["kwargs"]}
+
+
 def _static_entry(name, kw_name, attr):
     tags, error = _static_tags(attr)
     try:
@@ -807,11 +1126,9 @@ def _static_entry(name, kw_name, attr):
     entry = {"name": kw_name, "method": name, "spec": _spec(attr), "doc": inspect.getdoc(attr) or "", "tags": tags}
     if not error:
         try:
-            _keyword_spec(attr)
-        except gorobot_typeconv.DataError as err:
+            _add_type_info(entry["spec"], attr)
+        except _TypeDescriptionError as err:
             error = str(err)
-        except Exception:  # signature not available: conversion is skipped
-            pass
     if error:
         entry["error"] = error
     return entry
@@ -944,14 +1261,20 @@ def _keywords(lib):
                     if spec["kwargs"]:
                         raise _DynamicError(prefix + "free named arguments.")
                 entry["spec"] = spec
-                _dynamic_keyword_spec(lib, name, args)
+                defaults = {}
+                for a in args:
+                    if isinstance(a, tuple) and len(a) == 2:
+                        defaults[a[0]] = a[1]
+                types_getter = _dynamic_method(lib, "get_keyword_types")
+                _add_type_info(spec, None, types=_call_dynamic(types_getter, name) if types_getter else {},
+                               defaults=defaults)
                 tag_getter = _dynamic_method(lib, "get_keyword_tags")
                 if tag_getter:
                     entry["tags"] = _to_list_of_strings(tag_getter, _call_dynamic(tag_getter, name))
                 doc_getter = _dynamic_method(lib, "get_keyword_documentation")
                 if doc_getter:
                     entry["doc"] = _to_string(doc_getter, _call_dynamic(doc_getter, name) or "")
-            except (_DynamicError, gorobot_typeconv.DataError) as err:
+            except (_DynamicError, _TypeDescriptionError) as err:
                 entry["error"] = str(err)
             result.append(entry)
         return result
@@ -1105,87 +1428,84 @@ def _evaluate(expression, store, namespace):
     return eval(expression, namespace, _EvaluationNamespace(store, namespace))
 
 
-_DYNAMIC_SPECS = {}
+_CONVERTERS = {}
 
 
-def _dynamic_keyword_spec(lib, name, args=None):
-    """ArgumentSpec with type information for a dynamic library keyword."""
-    key = (lib if inspect.ismodule(lib) else type(lib), name)
-    if key in _DYNAMIC_SPECS:
-        return _DYNAMIC_SPECS[key]
-    if args is None:
-        arg_getter = _dynamic_method(lib, "get_keyword_arguments")
-        args = _call_dynamic(arg_getter, name) if arg_getter else None
-    if args is None:
-        args = ["*varargs", "**kwargs"]
-    raw = _dynamic_spec(args)
-    defaults = {}
-    for a in args or []:
-        if isinstance(a, tuple) and len(a) == 2 and isinstance(a[0], str):
-            defaults[a[0]] = a[1]
-        elif isinstance(a, str) and "=" in a:
-            n, d = a.split("=", 1)
-            defaults[n] = d
-    spec = gorobot_typeconv.ArgumentSpec(raw["positional"], raw["varargs"] or None, raw["named_only"],
-                                         raw["kwargs"] or None, defaults, raw["positional_only"])
-    types_getter = _dynamic_method(lib, "get_keyword_types")
-    spec.set_types(_call_dynamic(types_getter, name) if types_getter else {})
-    _DYNAMIC_SPECS[key] = spec
-    return spec
-
-
-_SPECS = {}
-
-
-def _keyword_spec(func):
-    """ArgumentSpec with type information for a keyword (cached per function)."""
-    key = getattr(func, "__func__", func)
-    try:
-        return _SPECS[key]
-    except (KeyError, TypeError):
-        pass
-    try:
-        spec = gorobot_typeconv.ArgumentSpec.from_function(func)
-    except gorobot_typeconv.DataError:
-        raise
-    except Exception:
-        spec = gorobot_typeconv.ArgumentSpec(var_positional="args", var_named="kwargs")
-        spec.types = None
-    try:
-        _SPECS[key] = spec
-    except TypeError:
-        pass
-    return spec
-
-
-_LIB_CONVERTERS = {}
-
-
-def _custom_converters(handle):
-    """ROBOT_LIBRARY_CONVERTERS of a library, created once per library."""
-    if handle in _LIB_CONVERTERS:
-        return _LIB_CONVERTERS[handle]
-    lib = _STATE["libraries"].get(handle)
-    info = _STATE["scopes"].get(handle)
-    owner = info["factory"][0] if info else lib
+def _library_converters(owner, library_name, handle):
+    """ROBOT_LIBRARY_CONVERTERS validated like ConverterInfo.for_converter."""
     converters = getattr(owner, "ROBOT_LIBRARY_CONVERTERS", None)
-    result = None
-    if converters is not None:
-        if not isinstance(converters, dict):
-            _log(f"Error in library '{getattr(owner, '__name__', type(owner).__name__)}': Argument converters must "
-                 f"be given as a dictionary, got {gorobot_typeconv.type_name(converters)}.", "ERROR")
-        else:
-            result = gorobot_typeconv.CustomArgumentConverters.from_dict(
-                converters, library=lambda: _instance(handle),
-                report_error=lambda msg: _log(f"Error in library '{getattr(owner, '__name__', type(owner).__name__)}': {msg}", "ERROR"))
-    _LIB_CONVERTERS[handle] = result
+    result = []
+    if converters is None:
+        return result
+    if not _is_dict_like(converters):
+        _log(f"Error in library '{library_name}': Argument converters must be given as a dictionary, "
+             f"got {_type_name(converters)}.", "ERROR")
+        return result
+    for typ, converter in converters.items():
+        try:
+            result.append(_converter_info(typ, converter))
+        except TypeError as err:
+            _log(f"Error in library '{library_name}': {err}", "ERROR")
+    _CONVERTERS[handle] = result
     return result
 
 
-def _convert(func, args, kwargs, handle=None):
-    spec = _keyword_spec(func)
-    converters = _custom_converters(handle) if handle is not None else None
-    return gorobot_typeconv.convert_arguments(spec, list(args), dict(kwargs), converters)
+def _converter_info(typ, converter):
+    if not isinstance(typ, type):
+        raise TypeError(f"Custom converters must be specified using types, got {_type_name(typ)} {typ!r}.")
+    if converter is None:
+        def converter(arg):
+            raise TypeError(f"Only {typ.__name__} instances are accepted, got {_type_name(arg)}.")
+    if not callable(converter):
+        raise TypeError(f"Custom converters must be callable, converter for {_type_name(typ)} "
+                        f"is {_type_name(converter)}.")
+    try:
+        params = list(inspect.signature(converter).parameters.values())
+    except (TypeError, ValueError):
+        params = []
+    hints_from = converter.__init__ if inspect.isclass(converter) else converter
+    positional = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+    varargs = any(p.kind is p.VAR_POSITIONAL for p in params)
+    required = [p.name for p in positional if p.default is p.empty]
+    name = getattr(converter, "__name__", type(converter).__name__)
+    if len(required) > 2:
+        raise TypeError(f"Custom converters cannot have more than two mandatory arguments, "
+                        f"'{name}' has {', '.join(repr(r) for r in required[:-1])} and {required[-1]!r}."
+                        .replace('"', "'"))
+    if not positional and not varargs:
+        raise TypeError(f"Custom converters must accept one positional argument, '{name}' accepts none.")
+    kwonly = sorted(p.name for p in params if p.kind is p.KEYWORD_ONLY and p.default is p.empty)
+    if kwonly:
+        quoted = [f"'{k}'" for k in kwonly]
+        joined = quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " and " + quoted[-1]
+        raise TypeError(f"Custom converters cannot have mandatory keyword-only arguments, '{name}' has {joined}.")
+    accepts = ()
+    first = positional[0] if positional else next((p for p in params if p.kind is p.VAR_POSITIONAL), None)
+    try:
+        hints = typing.get_type_hints(hints_from)
+    except Exception:
+        hints = getattr(hints_from, "__annotations__", {}) or {}
+    hint = hints.get(first.name) if first is not None else None
+    if hint is not None:
+        accepts = typing.get_args(hint) if typing.get_origin(hint) in (typing.Union, _UnionType) else (hint,)
+        accepts = tuple(type(None) if a is None else a for a in accepts if isinstance(a, type) or a is None)
+    pass_library = len(required) == 2 or varargs
+    return typ, accepts, (converter, pass_library)
+
+
+def _run_converter(handle, index, value):
+    typ, accepts, (converter, pass_library) = _CONVERTERS[handle][index]
+    if isinstance(value, typ):
+        return {"status": "ok", "result": value}
+    if accepts and not isinstance(value, accepts):
+        return {"status": "rejected"}
+    try:
+        result = converter(value, _instance(handle)) if pass_library else converter(value)
+    except ValueError as err:
+        return {"status": "error", "message": str(err)}
+    except Exception as err:
+        return {"status": "error", "message": f"{_type_name(err)}: {err}" if str(err) else _type_name(err)}
+    return {"status": "ok", "result": result}
 
 
 def _variables(path, args):
@@ -1211,10 +1531,7 @@ def _variables(path, args):
     args = [decode(a) for a in args]
     getter = getattr(var_file, "get_variables", None) or getattr(var_file, "getVariables", None)
     if getter is not None:
-        pos = [a for a in args if not (isinstance(a, str) and _named_arg(getter, a))]
-        named = dict(a.split("=", 1) for a in args if isinstance(a, str) and _named_arg(getter, a))
-        _validate_variable_file_args(getter, pos, named)
-        pos, named = _convert(getter, pos, named)
+        pos, named = _arguments(getter, "Variable file")
         data = getter(*pos, **named)
         if not _is_dict_like(data):
             raise _VariableFileError("Expected '%s' to return a dictionary-like value, got %s."
@@ -1346,7 +1663,14 @@ def _dispatch(request):
             handle = str(len(libraries) + 1)
             libraries[handle] = lib
             scope = _library_scope(factory)
-            response["result"] = {"handle": handle, "keywords": _keywords(lib),
+            owner = factory[0] if factory is not None else lib
+            converters = _library_converters(owner, _library_name(lib), handle)
+            _DESCRIBER[0] = _Describer(converters)
+            try:
+                keywords = _keywords(lib)
+            finally:
+                _DESCRIBER[0] = None
+            response["result"] = {"handle": handle, "keywords": keywords,
                                   "doc": inspect.getdoc(lib) or "", "scope": scope}
             if factory is not None:
                 _STATE["scopes"][handle] = {"factory": factory, "scope": scope, "cache": []}
@@ -1357,6 +1681,8 @@ def _dispatch(request):
         elif method == "copy":
             # TestLibrary.copy(name=alias): same code, own instance handling.
             source = request["handle"]
+            if source in _CONVERTERS:
+                _CONVERTERS[str(len(libraries) + 1)] = _CONVERTERS[source]
             handle = str(len(libraries) + 1)
             libraries[handle] = _instance(source)
             info = _STATE["scopes"].get(source)
@@ -1388,16 +1714,11 @@ def _dispatch(request):
         elif method == "instance":
             response["result"] = encode(_instance(request["handle"]))
         elif method == "call":
-            if "booleans" in request:
-                gorobot_typeconv.set_languages(*request["booleans"])
             lib = _instance(request["handle"])
             args = [decode(a) for a in (request.get("args") or [])]
             kwargs = {k: decode(v) for k, v in (request.get("kwargs") or [])}
             method_name = request["method_name"]
             if method_name.startswith("__dynamic__:"):
-                spec = _dynamic_keyword_spec(lib, method_name[len("__dynamic__:"):])
-                args, kwargs = gorobot_typeconv.convert_arguments(
-                    spec, args, kwargs, _custom_converters(request["handle"]))
                 # RunKeyword.__call__ passes positional arguments as a tuple.
                 run_keyword = _dynamic_method(lib, "run_keyword")
                 if request.get("named_support"):
@@ -1406,7 +1727,6 @@ def _dispatch(request):
                     value = run_keyword(method_name[len("__dynamic__:"):], tuple(args))
             else:
                 func = getattr(lib, method_name)
-                args, kwargs = _convert(func, args, kwargs, request["handle"])
                 value = func(*args, **kwargs)
             if inspect.iscoroutine(value) and not _loop_running():
                 value = _run_async(value)
@@ -1452,6 +1772,11 @@ def _dispatch(request):
         elif method == "setattr":
             setattr(_REFS[request["ref"]], request["name"], decode(request.get("value")))
             response["result"] = None
+        elif method == "coerce":
+            response["result"] = encode(_coerce(_REFS[request["ref"]], request["kind"]))
+        elif method == "convert":
+            response["result"] = encode(_run_converter(request["handle"], request["converter"],
+                                                       decode(request["value"])))
         elif method == "len":
             response["result"] = len(_REFS[request["ref"]])
         elif method == "call_ref":

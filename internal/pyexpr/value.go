@@ -255,7 +255,9 @@ func TypeName(v any) string {
 		return "module"
 	case Callable:
 		return "builtin_function_or_method"
-	case Object:
+	case *EnumMember:
+		return x.TypeName
+	case interface{ TypeName() string }:
 		return x.TypeName()
 	}
 	return fmt.Sprintf("%T", v)
@@ -445,6 +447,9 @@ func numeric(v any) (float64, bool, bool) {
 
 // Equal mirrors Python ==.
 func Equal(a, b any) bool {
+	if eq, ok := equalForeign(a, b); ok {
+		return eq
+	}
 	if fa, _, ok := numeric(a); ok {
 		if fb, _, ok2 := numeric(b); ok2 {
 			ia, aInt := asInt(a)
