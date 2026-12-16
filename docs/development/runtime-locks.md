@@ -1,0 +1,3 @@
+# Runtime integrity
+
+Validate development metadata with `go run ./cmd/gorobot-runtime -manifest toolchains/runtimes.lock.json`. Add `-release` to reject unresolved entries. All six platform/architecture combinations are required. Resolved entries require exact CPython 3.15 patch versions, HTTPS sources and SHA-256 digests. Verify actual local bytes with `go run ./cmd/gorobot-runtime -file PATH -sha256 TRUSTED_DIGEST`. Metadata validation is not provenance or packaging certification. Resolver, cache, upstream trust and release integration remain outstanding. The temporary CI negative check must be replaced when all entries are resolved.

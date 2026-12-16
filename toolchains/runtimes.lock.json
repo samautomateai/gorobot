@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "runtimes": [
+    {
+      "name": "cpython",
+      "version": "3.15",
+      "platform": "linux",
+      "arch": "amd64",
+      "status": "unresolved",
+      "source": "",
+      "sha256": ""
+    },
+    {
+      "name": "cpython",
+      "version": "3.15",
+      "platform": "linux",
+      "arch": "arm64",
+      "status": "unresolved",
+      "source": "",
+      "sha256": ""
+    },
+    {
+      "name": "cpython",
+      "version": "3.15",
+      "platform": "windows",
+      "arch": "amd64",
+      "status": "unresolved",
+      "source": "",
+      "sha256": ""
+    },
+    {
+      "name": "cpython",
+      "version": "3.15",
+      "platform": "windows",
+      "arch": "arm64",
+      "status": "unresolved",
+      "source": "",
+      "sha256": ""
+    },
+    {
+      "name": "cpython",
+      "version": "3.15",
+      "platform": "darwin",
+      "arch": "amd64",
+      "status": "unresolved",
+      "source": "",
+      "sha256": ""
+    },
+    {
+      "name": "cpython",
+      "version": "3.15",
+      "platform": "darwin",
+      "arch": "arm64",
+      "status": "unresolved",
+      "source": "",
+      "sha256": ""
+    }
+  ]
+}

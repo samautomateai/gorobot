@@ -1,0 +1,3 @@
+# Candidate execution adapter
+
+The adapter accepts an argument-vector command, fixture, reference XML, candidate output path, expected exit code and timeout. It deletes stale candidate output, protects input paths, captures process evidence and compares semantic XML only after the expected exit code. Unit tests use Python subprocess doubles solely to exercise the harness; they do not certify native execution. CI discovery of test_candidate.py is required. Output capture is currently unbounded and timeout terminates the direct process only; production process isolation and output limits remain future hardening.

@@ -1,0 +1,3 @@
+# Task validation
+
+The Task validation workflow installs Task v3.45.4 using Go and runs task check, generate-check, runtime-check, coverage and benchmark on Linux, Windows and macOS. The separate Linux Docker job runs task docker. The aggregate check invokes build, vet, test and reports. Existing CI remains independent until Task validation passes. The Task version is an explicit provisional pin, not a claim that it is the latest release; availability and toolchain compatibility require CI verification. Coverage and benchmark tasks collect measurements but do not yet enforce thresholds. New public tasks must have CI coverage or a documented reason for exclusion.

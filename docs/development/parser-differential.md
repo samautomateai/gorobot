@@ -1,0 +1,3 @@
+# Differential parser gate
+
+Scope v3 compares declarations, ordered keyword calls, raw arguments, assignment tokens, source lines and nested block/branch topology against the official RF parser. Native negative fixtures separately require exit code 1 and a diagnostic; they do not certify RF diagnostic parity. CI publishes parser.json, Go coverage profile and function summary, and five parser benchmark samples. Coverage thresholds and performance regression limits are not enforced yet. Block header arguments, END positions, settings, variables, inline IF and execution semantics remain outside this comparison.

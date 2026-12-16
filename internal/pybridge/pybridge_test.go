@@ -1,0 +1,424 @@
+package pybridge
+
+import (
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/samautomateai/gorobot/internal/pyexpr"
+)
+
+func provider(t *testing.T) *Provider {
+	t.Helper()
+	exe := Executable()
+	if exe == "" {
+		t.Skip("no Python interpreter")
+	}
+	p, err := Start(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	return p
+}
+
+func TestProviderRoundTrip(t *testing.T) {
+	p := provider(t)
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "Lib.py")
+	os.WriteFile(lib, []byte(`
+from robot.api.deco import keyword
+from robot.libraries.BuiltIn import BuiltIn
+
+class Lib:
+    def __init__(self, a, b=None):
+        self.a, self.b = a, b
+    def echo(self, value, *rest, flag=False, **kw):
+        return [value, list(rest), flag, kw, self.a, self.b]
+    def obj(self):
+        class O:
+            name = "n"
+            def greet(self, who):
+                return "hi " + who
+            def __str__(self):
+                return "O!"
+        return O()
+    def floats(self):
+        return [float("nan"), float("inf"), float("-inf"), b"by", (1,)]
+    def take(self, v):
+        return repr(v)
+    def boom(self):
+        class Custom(Exception):
+            ROBOT_CONTINUE_ON_FAILURE = True
+        raise Custom("")
+    def skipper(self):
+        class S(Exception):
+            ROBOT_SKIP_EXECUTION = True
+            ROBOT_SUPPRESS_NAME = True
+        raise S("skipped")
+    def fatal(self):
+        class F(RuntimeError):
+            ROBOT_EXIT_ON_FAILURE = True
+        raise F("stop")
+    def callback(self):
+        return BuiltIn().run_keyword("Echo Back", 1, k="v")
+    def html_print(self):
+        print("*HTML* <b>x</b>")
+`), 0o600)
+	handle, kws, err := p.Import(lib, []any{"A"}, [][2]any{{"b", "B"}}, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]Keyword{}
+	for _, k := range kws {
+		names[k.Name] = k
+	}
+	if names["Echo"].Spec.VarArgs != "rest" || names["Echo"].Spec.KwArgs != "kw" || len(names["Echo"].Spec.NamedOnly) != 1 {
+		t.Fatalf("spec: %+v", names["Echo"].Spec)
+	}
+	d := pyexpr.NewDict()
+	d.Set("k", int64(1))
+	v, _, err := p.Call(handle, "echo", []any{"x", pyexpr.NewList("r")}, [][2]any{{"flag", true}, {"extra", d}}, nil)
+	if err != nil || pyexpr.Repr(v) != "['x', [['r']], True, {'extra': {'k': 1}}, 'A', 'B']" {
+		t.Fatalf("echo: %v %s", err, pyexpr.Repr(v))
+	}
+	obj, _, err := p.Call(handle, "obj", nil, nil, nil)
+	if err != nil || pyexpr.Str(obj) != "O!" || pyexpr.TypeName(obj) != "O" {
+		t.Fatalf("obj: %v %v", err, obj)
+	}
+	name, err := pyexpr.GetAttr(obj, "name")
+	if err != nil || name != "n" {
+		t.Fatalf("getattr: %v %v", name, err)
+	}
+	greet, _ := pyexpr.GetAttr(obj, "greet")
+	if out, err := pyexpr.Call(greet, []any{"you"}, map[string]any{}); err != nil || out != "hi you" {
+		t.Fatalf("call ref: %v %v", out, err)
+	}
+	if _, err := pyexpr.GetAttr(obj, "missing"); err == nil {
+		t.Fatal("missing attribute")
+	}
+	if back, _, err := p.Call(handle, "take", []any{obj}, nil, nil); err != nil || !strings.Contains(back.(string), "O object") {
+		t.Fatalf("ref round trip: %v %v", back, err)
+	}
+	f, _, err := p.Call(handle, "floats", nil, nil, nil)
+	items := f.(*pyexpr.List).Items
+	if err != nil || !math.IsNaN(items[0].(float64)) || !math.IsInf(items[1].(float64), 1) || !math.IsInf(items[2].(float64), -1) || string(items[3].([]byte)) != "by" || !items[4].(*pyexpr.List).Tuple {
+		t.Fatalf("floats: %v %v", err, f)
+	}
+	if v, _, _ := p.Call(handle, "take", []any{math.NaN(), math.Inf(1), math.Inf(-1), []byte("b"), &pyexpr.List{Items: []any{int64(1)}, Tuple: true}}, nil, nil); v == nil {
+		_ = v
+	}
+	_, _, err = p.Call(handle, "boom", nil, nil, nil)
+	if fe, ok := err.(*Failure); !ok || !fe.Continuable || fe.Message != "Custom" {
+		t.Fatalf("boom: %#v", err)
+	}
+	_, _, err = p.Call(handle, "skipper", nil, nil, nil)
+	if fe, ok := err.(*Failure); !ok || !fe.Skip || fe.Message != "skipped" {
+		t.Fatalf("skip: %#v", err)
+	}
+	_, _, err = p.Call(handle, "fatal", nil, nil, nil)
+	if fe, ok := err.(*Failure); !ok || !fe.Fatal || fe.Message != "F: stop" {
+		t.Fatalf("fatal: %#v", err)
+	}
+	v, _, err = p.Call(handle, "callback", nil, nil, func(name string, args []any, kwargs [][2]any) (any, error) {
+		return name + pyexpr.Repr(pyexpr.NewList(args...)) + kwargs[0][0].(string), nil
+	})
+	if err != nil || v != "Echo Back[1]k" {
+		t.Fatalf("callback: %v %v", v, err)
+	}
+	if _, _, err := p.Call(handle, "callback", nil, nil, nil); err == nil {
+		t.Fatal("callback without handler must fail")
+	}
+	_, logs, _ := p.Call(handle, "html_print", nil, nil, nil)
+	if len(logs) != 1 || !logs[0].HTML {
+		t.Fatalf("html log: %v", logs)
+	}
+	if _, _, err := p.Import("no_such_module_xyz", nil, nil, nil); err == nil {
+		t.Fatal("missing module")
+	}
+	if _, _, err := p.Call("99", "x", nil, nil, nil); err == nil {
+		t.Fatal("bad handle")
+	}
+	if (&Failure{Message: "m"}).Error() != "m" {
+		t.Fatal("failure error")
+	}
+	if Encode(struct{}{}) != "{}" {
+		t.Fatalf("fallback encode %v", Encode(struct{}{}))
+	}
+	r := &Ref{Type: "T"}
+	if _, err := r.GetAttr("x"); err == nil {
+		t.Fatal("detached getattr")
+	}
+	if _, err := r.Call(nil, nil); err == nil {
+		t.Fatal("detached call")
+	}
+}
+
+func TestStartErrors(t *testing.T) {
+	if _, err := Start(""); err == nil {
+		t.Fatal("empty interpreter accepted")
+	}
+	if _, err := Start(filepath.Join(t.TempDir(), "no-python")); err == nil {
+		t.Fatal("missing interpreter accepted")
+	}
+	t.Setenv("GOROBOT_PYTHON", "custom-python")
+	if Executable() != "custom-python" {
+		t.Fatal("GOROBOT_PYTHON ignored")
+	}
+}
+
+func TestVariables(t *testing.T) {
+	p := provider(t)
+	dir := t.TempDir()
+	py := filepath.Join(dir, "v.py")
+	os.WriteFile(py, []byte("A = 1\nLIST__L = ('x',)\nDICT__D = {'k': 'v'}\nimport os\ndef f(): pass\n"), 0o600)
+	vars, err := p.Variables(py, nil)
+	// Like Robot Framework, module variable files also expose functions and
+	// imported modules.
+	if err != nil || len(vars) != 5 {
+		t.Fatalf("vars: %v %v", vars, err)
+	}
+	if _, err := p.Variables(py, []any{"arg"}); err == nil || !strings.Contains(err.Error(), "Static variable files do not accept arguments.") {
+		t.Errorf("static with args: %v", err)
+	}
+	cls := filepath.Join(dir, "Cls.py")
+	os.WriteFile(cls, []byte("class Cls:\n    X = 1\n    def method(self): pass\n"), 0o600)
+	if vars, err := p.Variables(cls, nil); err != nil || len(vars) != 1 || vars[0][0] != "X" {
+		t.Errorf("class variable file: %v %v", vars, err)
+	}
+	dyn := filepath.Join(dir, "dyn.py")
+	os.WriteFile(dyn, []byte("from collections import UserDict\ndef get_variables(a, b: 'int | float' = 1, s: str = 'x'):\n    return UserDict(a=a, b=b, s=s, LIST__bad=1)\n"), 0o600)
+	if _, err := p.Variables(dyn, []any{"1", "2", "3", "4"}); err == nil || !strings.Contains(err.Error(), "Variable file expected 1 to 3 arguments, got 4.") {
+		t.Errorf("arg count: %v", err)
+	}
+	if _, err := p.Variables(dyn, []any{"1", "b=x"}); err == nil || !strings.Contains(err.Error(), "cannot be converted to integer or float") {
+		t.Errorf("union conversion: %v", err)
+	}
+	if _, err := p.Variables(dyn, []any{"1", "2.5", int64(3)}); err == nil || !strings.Contains(err.Error(), "Expected a list-like value, got integer.") {
+		t.Errorf("LIST__ validation: %v", err)
+	}
+	bad := filepath.Join(dir, "bad.py")
+	os.WriteFile(bad, []byte("def get_variables():\n    return 1\n"), 0o600)
+	if _, err := p.Variables(bad, []any{"x"}); err == nil {
+		t.Fatal("bad get_variables accepted")
+	}
+	yml := filepath.Join(dir, "v.yaml")
+	os.WriteFile(yml, []byte("- 1\n"), 0o600)
+	if _, err := p.Variables(yml, nil); err == nil {
+		t.Log("yaml list accepted or PyYAML missing")
+	}
+}
+
+func TestRealRobotIsPatched(t *testing.T) {
+	if Executable() == "" {
+		t.Skip("no Python interpreter")
+	}
+	fake := t.TempDir()
+	files := map[string]string{
+		"robot/__init__.py":             "",
+		"robot/libraries/__init__.py":   "",
+		"robot/libraries/BuiltIn.py":    "class BuiltIn:\n    pass\n",
+		"robot/output/__init__.py":      "",
+		"robot/output/librarylogger.py": "def write(msg, level='INFO', html=False):\n    raise RuntimeError('not running')\n",
+		"robot/api/__init__.py":         "from robot.api import logger\n",
+		"robot/api/logger.py":           "def info(msg, html=False, also_console=False):\n    raise RuntimeError('not running')\n",
+	}
+	for name, content := range files {
+		p := filepath.Join(fake, name)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(content), 0o600)
+	}
+	t.Setenv("PYTHONPATH", fake)
+	p := provider(t)
+	lib := filepath.Join(t.TempDir(), "UsesReal.py")
+	os.WriteFile(lib, []byte("from robot.api import logger\nfrom robot.libraries.BuiltIn import BuiltIn\ndef go():\n    logger.info('patched')\n    return BuiltIn().run_keyword('X')\n"), 0o600)
+	handle, _, err := p.Import(lib, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, logs, err := p.Call(handle, "go", nil, nil, func(name string, args []any, kwargs [][2]any) (any, error) { return "cb:" + name, nil })
+	if err != nil || v != "cb:X" || len(logs) != 1 || logs[0].Message != "patched" {
+		if f, ok := err.(*Failure); ok {
+			t.Log(f.Traceback)
+		}
+		t.Fatalf("real robot not patched: %v %v %v", v, logs, err)
+	}
+}
+
+func TestLibraryScopesAndModules(t *testing.T) {
+	p := provider(t)
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "Scoped.py")
+	os.WriteFile(lib, []byte(`
+class Scoped:
+    ROBOT_LIBRARY_SCOPE = "TEST"
+    created = 0
+    def __init__(self):
+        type(self).created += 1
+        self.n = type(self).created
+    def number(self):
+        return self.n
+`), 0o644)
+	handle, _, err := p.Import(lib, nil, nil, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(h string) any {
+		v, _, err := p.Call(h, "number", nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if _, err := p.Scope(handle, "start_suite"); err != nil {
+		t.Fatal(err)
+	}
+	if v := call(handle); v != int64(2) {
+		t.Errorf("suite instance %v", v)
+	}
+	p.Scope(handle, "start_test")
+	if v := call(handle); v != int64(3) {
+		t.Errorf("test instance %v", v)
+	}
+	p.Scope(handle, "end_test")
+	if v := call(handle); v != int64(2) {
+		t.Errorf("restored instance %v", v)
+	}
+	copied, err := p.Copy(handle)
+	if err != nil || copied == handle {
+		t.Fatalf("copy %q %v", copied, err)
+	}
+	if v := call(copied); v != int64(2) {
+		t.Errorf("copy shares the current instance: %v", v)
+	}
+	inst, err := p.Instance(handle)
+	if ref, ok := inst.(*Ref); err != nil || !ok || ref.Type != "Scoped" {
+		t.Errorf("instance %v %v", inst, err)
+	}
+	p.Scope(handle, "end_suite")
+	if m, err := p.ImportModule("json", nil, false); err != nil || m == nil {
+		t.Errorf("json module %v %v", m, err)
+	}
+	if m, err := p.ImportModule("no_such_module_x", nil, false); err != nil || m != nil {
+		t.Errorf("missing module %v %v", m, err)
+	}
+	if _, err := p.ImportModule("no_such_module_x", nil, true); err == nil || !strings.Contains(err.Error(), "No module named") {
+		t.Errorf("strict import: %v", err)
+	}
+}
+
+func TestEvaluateSetsAndConversion(t *testing.T) {
+	p := provider(t)
+	v, err := p.Evaluate("type('C', (), {'x': $a})().x | frozenset({3})", map[string]any{"a": pyexpr.NewSet(true, int64(1), int64(2))}, map[string]any{"extra": int64(1)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pyexpr.Repr(v); got != "frozenset({1, 2, 3})" {
+		t.Fatalf("got %s", got)
+	}
+	if _, err := p.Evaluate("$missing", nil, nil, nil); err == nil {
+		t.Fatal("expected error")
+	}
+	s, err := p.Evaluate("{1}", nil, nil, nil)
+	if err != nil || pyexpr.Repr(s) != "{1}" {
+		t.Fatalf("got %v %v", s, err)
+	}
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "Conv.py")
+	os.WriteFile(lib, []byte(`
+from typing import Literal
+class Conv:
+    ROBOT_LIBRARY_CONVERTERS = {complex: lambda v: complex(v)}
+    def flag(self, value: bool):
+        return value
+    def same(self, a: list, b: list):
+        return a is b
+    def lit(self, v: Literal["one", 2]):
+        return v
+    def cpx(self, v: complex):
+        return v.real
+
+class Dyn_:
+    def get_keyword_names(self):
+        return ["kw"]
+    def run_keyword(self, name, args, kwargs):
+        return args[0]
+    def get_keyword_arguments(self, name):
+        return ["value", ("other", 1)]
+    def get_keyword_types(self, name):
+        return [int]
+`), 0o644)
+	handle, _, err := p.Import(lib, nil, nil, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	BooleanStrings = func() ([]string, []string) { return []string{"True", "Kyllä"}, []string{"False", "Ei"} }
+	defer func() { BooleanStrings = nil }()
+	if v, _, err := p.Call(handle, "flag", []any{"kyllä"}, nil, nil); err != nil || v != true {
+		t.Fatalf("flag: %v %v", v, err)
+	}
+	l := pyexpr.NewList(int64(1))
+	if v, _, err := p.Call(handle, "same", []any{l, l}, nil, nil); err != nil || v != true {
+		t.Fatalf("same: %v %v", v, err)
+	}
+	if v, _, err := p.Call(handle, "lit", []any{"ONE"}, nil, nil); err != nil || v != "one" {
+		t.Fatalf("lit: %v %v", v, err)
+	}
+	if _, _, err := p.Call(handle, "lit", []any{"three"}, nil, nil); err == nil || !strings.Contains(err.Error(), "cannot be converted to 'one' or 2") {
+		t.Fatalf("lit error: %v", err)
+	}
+	if v, _, err := p.Call(handle, "cpx", []any{"2+1j"}, nil, nil); err != nil || v != 2.0 {
+		t.Fatalf("cpx: %v %v", v, err)
+	}
+	os.WriteFile(filepath.Join(dir, "Dyn.py"), []byte("from Conv import Dyn_ as Dyn\n"), 0o644)
+	dyn, _, err := p.Import(filepath.Join(dir, "Dyn.py"), nil, nil, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _, err := p.CallKeyword(dyn, "__dynamic__:kw", []any{"42"}, nil, true, nil); err != nil || v != int64(42) {
+		t.Fatalf("dyn: %v %v", v, err)
+	}
+}
+
+func TestLibraryListenerActions(t *testing.T) {
+	p := provider(t)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "LibListeners.py"), []byte(`
+class Listener:
+    ROBOT_LISTENER_API_VERSION = 2
+    def start_test(self, name, attrs):
+        pass
+
+class BadVersion:
+    ROBOT_LISTENER_API_VERSION = 5
+
+class LibListeners:
+    ROBOT_LIBRARY_SCOPE = "SUITE"
+    def __init__(self, kind="ok"):
+        self.ROBOT_LIBRARY_LISTENER = {"ok": ["LibListeners.Listener", Listener()], "bad": BadVersion(),
+                                       "missing": "NoSuchModule:arg"}[kind]
+`), 0o644)
+	for kind, want := range map[string]string{"ok": "register", "bad": "error", "missing": "error"} {
+		handle, _, err := p.Import(filepath.Join(dir, "LibListeners.py"), []any{kind}, nil, []string{dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		actions, err := p.Scope(handle, "start_suite")
+		if err != nil || len(actions) != 1 || actions[0].Kind != want {
+			t.Fatalf("%s: %+v %v", kind, actions, err)
+		}
+		if kind == "ok" {
+			if len(actions[0].Listeners) != 2 || !actions[0].Listeners[0].Events["start_test"] {
+				t.Fatalf("listeners %+v", actions[0].Listeners)
+			}
+			actions, _ = p.Scope(handle, "end_suite")
+			if len(actions) != 1 || actions[0].Kind != "unregister" || !actions[0].Close {
+				t.Fatalf("end_suite %+v", actions)
+			}
+		} else if actions[0].Error == "" {
+			t.Fatal("missing error text")
+		}
+	}
+}

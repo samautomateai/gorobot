@@ -1,0 +1,81 @@
+version: '3'
+tasks:
+  build:
+    cmds:
+      - go build ./...
+  test:
+    cmds:
+      - go test -race ./...
+  vet:
+    cmds:
+      - go vet ./...
+  reports:
+    cmds:
+      - go run ./cmd/gorobot-report -check
+  check:
+    cmds:
+      - task: vet
+      - task: test
+      - task: build
+      - task: reports
+  docker:
+    cmds:
+      - docker build -t gorobot:dev .
+      - docker run --rm gorobot:dev --version
+  generate-check:
+    cmds:
+      - go run ./cmd/gorobot-generate -check
+  runtime-check:
+    cmds:
+      - go run ./cmd/gorobot-runtime -manifest toolchains/runtimes.lock.json
+  coverage:
+    cmds:
+      - go test -covermode=atomic -coverprofile=coverage.out ./...
+      - go tool cover -func=coverage.out
+  benchmark:
+    cmds:
+      - go test ./internal/syntax -run '^$' -bench BenchmarkParseModel -benchmem -count=5
+  coverage:check:
+    cmds:
+      - task: coverage
+      - go run ./cmd/gorobot-quality coverage.out
+  license:
+    cmds:
+      - go run ./cmd/gorobot-license
+  fmt:
+    cmds:
+      - gofmt -w cmd internal
+  fmt:check:
+    cmds:
+      - go run ./cmd/gorobot-format
+  lint:
+    cmds:
+      - go vet ./...
+      - staticcheck ./...
+  security:
+    cmds:
+      - govulncheck ./...
+  secrets:
+    cmds:
+      - gitleaks dir --redact --no-banner .
+  secrets:history:
+    cmds:
+      - gitleaks git --redact --no-banner --log-opts="--all HEAD" .
+  ci:validate:
+    cmds:
+      - actionlint
+  ci:audit:
+    cmds:
+      - zizmor --offline --min-severity medium --min-confidence medium .github/workflows
+  sbom:
+    cmds:
+      - syft dir:. -o spdx-json=build/source.spdx.json
+  docker:resolve:
+    cmds:
+      - docker buildx imagetools inspect docker.io/library/golang:1.27.5
+  license:dependencies:
+    cmds:
+      - python3 engineering/check_licenses.py build/source.spdx.json
+  spec:validate:
+    cmds:
+      - openspec validate --all --strict --json

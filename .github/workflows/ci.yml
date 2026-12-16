@@ -1,0 +1,227 @@
+name: CI
+# macOS runs for PR review checkpoints, version tags and manual dispatch, not every push.
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+    types: [opened, reopened, ready_for_review]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  go:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'pull_request') && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout exact SHA-256 commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          git init --object-format=sha256 .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git ls-remote origin HEAD
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse --show-object-format)" = sha256
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: go build ./...
+      - run: go run ./cmd/gorobot-report -check
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact SHA-256 commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          git init --object-format=sha256 .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git ls-remote origin HEAD
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse --show-object-format)" = sha256
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.15'
+      - run: python -m pip install --require-hashes -r compatibility/requirements.txt
+      - run: python -m unittest discover -s compatibility -p 'test_*.py'
+      - run: python compatibility/reference.py
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - run: go build -o "$RUNNER_TEMP/gorobot" ./cmd/gorobot
+      - run: python compatibility/parser_reference.py --binary "$RUNNER_TEMP/gorobot"
+      - name: M2 differential diagnostic smoke gate
+        run: |
+          python compatibility/parser_differential.py --gorobot "$RUNNER_TEMP/gorobot" --output compatibility/results/m2-diagnostic-smoke.json compatibility/fixtures/smoke.robot
+      - name: M2 settings and variables AST parity gate
+        run: python compatibility/ast_declarations.py --binary "$RUNNER_TEMP/gorobot" --output compatibility/results/m2-declarations.json compatibility/fixtures/variables.robot compatibility/m2-fixtures/declarations-continuations.robot compatibility/m2-fixtures/declarations-basic.robot
+      - name: Generate compatibility evidence report
+        run: python compatibility/report.py
+      - name: Verify machine-readable M1 evidence provenance
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          evidence = json.loads(Path("compatibility/results/compatibility-evidence.json").read_text(encoding="utf-8"))
+          scope = json.loads(Path("compatibility/scope.json").read_text(encoding="utf-8"))
+          expected = sum(bool(f.get(kind)) for f in scope["fixtures"] for kind in ("reference", "parser"))
+          assert evidence["schema"] == 1
+          assert evidence["commit"] == os.environ["GITHUB_SHA"]
+          assert evidence["referenceVersion"] == scope["reference"]
+          assert evidence["parserScope"] == scope["parserScope"]
+          assert evidence["nativeExecutionCertified"] is False
+          assert evidence["total"] == evidence["passed"] == len(evidence["fixtures"]) == expected
+          expected_ids = {
+              (kind, Path(f["file"]).stem if kind == "reference" else Path(f["file"]).name)
+              for f in scope["fixtures"] for kind in ("reference", "parser") if f.get(kind)
+          }
+          actual_ids = [(item["kind"], item["fixture"]) for item in evidence["fixtures"]]
+          assert len(actual_ids) == len(set(actual_ids)), "duplicate fixture evidence"
+          assert set(actual_ids) == expected_ids, "missing or unexpected fixture evidence"
+          assert all(item["passed"] is True for item in evidence["fixtures"])
+          print(f"Verified {expected} M1 fixture checks at {evidence['commit']}")
+          PY
+      - name: Collect Go coverage
+        if: always()
+        run: |
+          mkdir -p compatibility/results
+          go test -covermode=atomic -coverprofile=compatibility/results/go-coverage.out ./...
+          go tool cover -func=compatibility/results/go-coverage.out > compatibility/results/go-coverage.txt
+      - name: Enforce M0 coverage thresholds on reference evidence
+        run: go run ./cmd/gorobot-quality compatibility/results/go-coverage.out
+      - name: Collect parser benchmark
+        if: always()
+        run: |
+          mkdir -p compatibility/results
+          go test ./internal/syntax -run '^$' -bench BenchmarkParseModel -benchmem -count=5 > compatibility/results/parser-benchmark.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: reference-results
+          path: compatibility/results/
+  execution-parity:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact SHA-256 commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          git init --object-format=sha256 .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git ls-remote origin HEAD
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse --show-object-format)" = sha256
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.15'
+      - run: python -m pip install --require-hashes -r compatibility/requirements.txt
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - run: go build -o "$RUNNER_TEMP/gorobot" ./cmd/gorobot
+      - name: M5 native execution differential gate (reference RF vs native GoRobot)
+        run: |
+          python compatibility/execution_differential.py --gorobot "$RUNNER_TEMP/gorobot" \
+            --output compatibility/results/m5-execution-differential.json \
+            compatibility/execution/assertions.robot \
+            compatibility/execution/variables.robot \
+            compatibility/execution/control_flow.robot \
+            compatibility/execution/keywords.robot \
+            compatibility/execution/fixtures_status.robot \
+            compatibility/execution/stdlibs.robot \
+            compatibility/execution/semantics.robot \
+            compatibility/execution/operatingsystem.robot \
+            compatibility/execution/datetime.robot \
+            compatibility/execution/process.robot \
+            compatibility/execution/python_libraries.robot \
+            compatibility/execution/variable_files.robot \
+            compatibility/execution/probes.robot \
+            compatibility/execution/xml.robot \
+            compatibility/execution/localisation.robot \
+            compatibility/execution/settings_validation.robot \
+            compatibility/execution/recommendations.robot \
+            compatibility/execution/invalid_structures.robot \
+            compatibility/execution/nesting.robot \
+            compatibility/execution/parsing_recovery.robot \
+            compatibility/execution/embedded.robot \
+            compatibility/execution/arguments.robot \
+            compatibility/execution/typed_variables.robot \
+            compatibility/execution/normalization.robot \
+            compatibility/execution/variable_resolution.robot \
+            compatibility/execution/var_scopes \
+            compatibility/execution/continue_on_failure.robot \
+            compatibility/execution/for_loops.robot \
+            compatibility/execution/failures.robot \
+            compatibility/execution/library_scopes \
+            compatibility/execution/secrets.robot \
+            compatibility/execution/library_listeners \
+            compatibility/execution/tree
+      - name: M14 localisation table matches reference Robot Framework
+        if: always()
+        run: |
+          python compatibility/generate_languages.py "$RUNNER_TEMP/languages.json"
+          diff -u internal/syntax/languages.json "$RUNNER_TEMP/languages.json"
+      - name: M5 dry-run differential gate
+        if: always()
+        run: |
+          python compatibility/execution_differential.py --gorobot "$RUNNER_TEMP/gorobot" --option=--dryrun \
+            --output compatibility/results/m5-dryrun-differential.json \
+            compatibility/execution/dryrun.robot
+      - name: M13 libdoc differential gate
+        if: always()
+        run: |
+          python compatibility/libdoc_differential.py --gorobot "$RUNNER_TEMP/gorobot" \
+            --output compatibility/results/m13-libdoc-differential.json \
+            BuiltIn Collections String OperatingSystem DateTime Process XML \
+            +compatibility/execution/libs/PyFixtureLib.py \
+            +compatibility/execution/tree/shared.resource
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: execution-parity-results
+          path: compatibility/results/
+  generated:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact SHA-256 commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${#GITHUB_SHA}" -eq 64
+          git init --object-format=sha256 .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git ls-remote origin HEAD
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse --show-object-format)" = sha256
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - run: go run ./cmd/gorobot-generate -check
+      - run: go run ./cmd/gorobot-runtime -manifest toolchains/runtimes.lock.json
+      - name: Reject unresolved release metadata
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/runtime-check" ./cmd/gorobot-runtime
+          if "$RUNNER_TEMP/runtime-check" -manifest toolchains/runtimes.lock.json -release; then
+            echo 'Unexpected acceptance of unresolved manifest'
+            exit 1
+          fi

@@ -1,0 +1,34 @@
+{
+  "reference": "7.5.1",
+  "nativeExecutionCertified": false,
+  "parserScope": "declarations-calls-blocks-v3",
+  "fixtures": [
+    {
+      "file": "fixtures/smoke.robot",
+      "reference": true,
+      "parser": true
+    },
+    {
+      "file": "fixtures/control.robot",
+      "reference": true,
+      "parser": true
+    },
+    {
+      "file": "fixtures/variables.robot",
+      "reference": true,
+      "parser": true
+    },
+    {
+      "file": "parser-fixtures/tasks.robot",
+      "parser": true
+    },
+    {
+      "file": "invalid-parser-fixtures/unclosed.robot",
+      "parser": true
+    },
+    {
+      "file": "invalid-parser-fixtures/orphan-end.robot",
+      "parser": true
+    }
+  ]
+}

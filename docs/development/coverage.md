@@ -1,0 +1,3 @@
+# Coverage acceptance
+
+Run `task coverage:check`. It generates an atomic Go statement coverage profile and fails if overall coverage is below 90% or the current core syntax package is below 95%. The Task matrix enforces this on all three OS targets. The initial core scope is internal/syntax; future execution and provider core packages must be added as introduced. Missing or malformed profiles fail closed. The profile covers packages selected by go test ./...; coverage is not a substitute for compatibility or security evidence. Existing coverage gaps are expected to block closure and must be addressed rather than lowering thresholds.

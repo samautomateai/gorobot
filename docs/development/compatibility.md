@@ -1,0 +1,3 @@
+# Differential compatibility
+
+The reference runner executes official Robot Framework 7.5.1 fixtures. The comparator compares a declared XML semantic subset, retaining ordered suites, tests, keywords, arguments, statuses and selected control-flow nodes while ignoring timing and source metadata. Run `python compatibility/compare.py reference.xml candidate.xml --output comparison.json`. Matching this subset is not full compatibility certification. Unknown XML elements are currently ignored; schema validation, full semantic coverage, candidate invocation and fixture-level certification remain outstanding.

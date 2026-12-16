@@ -1,0 +1,3 @@
+# Local build
+
+Install Go 1.27.5. Run `go vet ./...`, `go test -race ./...`, `go build ./...` and `go run ./cmd/gorobot-report -check`, or `task check` with Task installed. Docker development smoke: `docker build -t gorobot:dev .` then `docker run --rm gorobot:dev --version`. The scratch image contains only the native CLI, not Python or a server. Base image digest and registry availability are not yet verified. Renovate configuration proposes updates without automerge; service activation is separate. OpenSpec validation and Docker CI verification remain required. Apache-2.0 licence text must still be installed and verified before closure.

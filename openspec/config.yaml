@@ -1,0 +1,6 @@
+schema: spec-driven
+context: |
+  GoRobot is a native Go Robot Framework-compatible engine targeting RF 7.5.1.
+  Python is a keyword provider, never the delegated test execution engine.
+  Compatibility evidence is required before declaring support.
+  Core Go coverage must reach 95%; overall Go coverage must reach 90%.

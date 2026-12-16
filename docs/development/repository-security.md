@@ -1,0 +1,5 @@
+# Repository security gates
+
+Run `task secrets` for the working tree, `task secrets:history` for reachable Git history, and `task ci:validate` for GitHub Actions workflow validation. CI runs these platform-independent repository checks on Linux with a non-shallow SHA-256 checkout of the exact event commit. Findings are redacted; no blanket exclusions or failure suppression are configured. History coverage is limited to fetched commit ancestry and local refs, not every remote branch. Gitleaks v8.30.1 and actionlint v1.7.7 are exact provisional pins; installation, compatibility and current stable status require verification. Gitleaks upstream describes the project as feature complete with security maintenance; evaluate successor separately. Workflow security auditing, immutable action pins and SBOM remain open.
+
+Task 29 confirmed Gitleaks v8.30.1 declares `github.com/zricethezav/gitleaks/v8` rather than the relocated repository path. Use the declared module path. Install actionlint separately so a Gitleaks installation failure cannot suppress workflow validation. No scan result was obtained in Task 29.
