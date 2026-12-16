@@ -252,21 +252,19 @@ func TestVariables(t *testing.T) {
 		}
 	}
 	yml := filepath.Join(dir, "v.yaml")
-	os.WriteFile(yml, []byte("- 1\n"), 0o600)
-	if _, err := p.Variables(yml, nil); err == nil || !strings.Contains(err.Error(), "YAML variable file must be a mapping, got list.") {
-		t.Errorf("yaml list: %v", err)
+	os.WriteFile(yml, []byte("d:\n  k: v\nl:\n  - {a: 1}\n"), 0o600)
+	vars, err = p.Variables(yml, nil)
+	if err != nil && strings.Contains(err.Error(), "No module named 'yaml'") {
+		// YAML variable files require PyYAML, as in Robot Framework; the
+		// engine-side semantics are covered by TestYAMLVariables.
+		return
+	}
+	if err != nil || len(vars) != 2 || !vars[0][1].(*pyexpr.Dict).Dot || !vars[1][1].(*pyexpr.List).Items[0].(*pyexpr.Dict).Dot {
+		t.Errorf("yaml values: %v %v", vars, err)
 	}
 	os.WriteFile(yml, []byte(""), 0o600)
 	if _, err := p.Variables(yml, nil); err == nil || !strings.Contains(err.Error(), "got None.") {
 		t.Errorf("empty yaml: %v", err)
-	}
-	os.WriteFile(yml, []byte("d:\n  k: v\nl:\n  - {a: 1}\n"), 0o600)
-	if _, err := p.Variables(yml, []any{"x"}); err == nil || !strings.Contains(err.Error(), "YAML variable files do not accept arguments.") {
-		t.Errorf("yaml args: %v", err)
-	}
-	vars, err = p.Variables(yml, nil)
-	if err != nil || len(vars) != 2 || !vars[0][1].(*pyexpr.Dict).Dot || !vars[1][1].(*pyexpr.List).Items[0].(*pyexpr.Dict).Dot {
-		t.Errorf("yaml values: %v %v", vars, err)
 	}
 }
 
@@ -594,5 +592,29 @@ class MyListener:
 	attrs.Set("name", "T")
 	if _, err := p.Event(l, "start_test", attrs, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestYAMLVariables(t *testing.T) {
+	if _, err := yamlVariables(pyexpr.NewList(int64(1)), nil); err == nil || err.Error() != "YAML variable file must be a mapping, got list." {
+		t.Errorf("list: %v", err)
+	}
+	if _, err := yamlVariables(nil, nil); err == nil || err.Error() != "YAML variable file must be a mapping, got None." {
+		t.Errorf("None: %v", err)
+	}
+	inner := pyexpr.NewDict()
+	inner.Set("a", int64(1))
+	data := pyexpr.NewDict()
+	data.Set("d", inner)
+	data.Set("l", pyexpr.NewList(inner, "x"))
+	if _, err := yamlVariables(data, []any{"x"}); err == nil || err.Error() != "YAML variable files do not accept arguments." {
+		t.Errorf("args: %v", err)
+	}
+	vars, err := yamlVariables(data, nil)
+	if err != nil || len(vars) != 2 || !vars[0][1].(*pyexpr.Dict).Dot || !vars[1][1].(*pyexpr.List).Items[0].(*pyexpr.Dict).Dot {
+		t.Errorf("values: %v %v", vars, err)
+	}
+	if inner.Dot {
+		t.Error("original dict modified")
 	}
 }

@@ -82,15 +82,16 @@ func TestListenerDescriptions(t *testing.T) {
 }
 
 func TestSplitArgsFromNameOrPath(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "with:colon.py")
-	os.WriteFile(file, nil, 0o600)
 	cases := map[string][]string{
 		"name":          {"name"},
 		"name:a:b":      {"name", "a", "b"},
 		"name;a:b;c":    {"name", "a:b", "c"},
 		`C:\x\l.py:arg`: {`C:\x\l.py`, "arg"},
 		"C:/x/l.py":     {"C:/x/l.py"},
-		file:            {file},
+	}
+	// An existing path is never split (colons are not valid in Windows names).
+	if file := filepath.Join(t.TempDir(), "with:colon.py"); os.WriteFile(file, nil, 0o600) == nil {
+		cases[file] = []string{file}
 	}
 	for in, want := range cases {
 		name, args := SplitArgsFromNameOrPath(in)
