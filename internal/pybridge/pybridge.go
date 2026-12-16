@@ -328,6 +328,7 @@ type Provider struct {
 	Arguments   ArgumentsHook
 	pending     []any
 	pendingName string
+	scopes      map[string]string
 }
 
 // ArgumentsHook binds args to spec and converts them; handle identifies the
@@ -502,6 +503,7 @@ func (p *Provider) Import(name string, args []any, kwargs [][2]any, paths []stri
 	var result struct {
 		Handle   string    `json:"handle"`
 		Keywords []Keyword `json:"keywords"`
+		Scope    string    `json:"scope"`
 	}
 	dec := json.NewDecoder(bytesReader(resp.Result))
 	dec.UseNumber() // keep 3 and 3.0 distinct in argument defaults
@@ -509,44 +511,50 @@ func (p *Provider) Import(name string, args []any, kwargs [][2]any, paths []stri
 		return "", nil, err
 	}
 	sort.SliceStable(result.Keywords, func(i, j int) bool { return result.Keywords[i].Name < result.Keywords[j].Name })
+	if p.scopes == nil {
+		p.scopes = map[string]string{}
+	}
+	p.scopes[result.Handle] = result.Scope
 	return result.Handle, result.Keywords, nil
 }
 
-// Scope sends a library scope event (start_suite, end_suite, start_test or
-// end_test) so suite and test scoped libraries get fresh instances.
-func (p *Provider) Scope(handle, event string) ([]ScopeAction, error) {
-	v, err := p.simple(map[string]any{"method": "scope", "handle": handle, "event": event})
+// LibraryScope is the scope (GLOBAL, SUITE or TEST) of an imported library.
+func (p *Provider) LibraryScope(handle string) string {
+	if s := p.scopes[handle]; s != "" {
+		return s
+	}
+	return "GLOBAL"
+}
+
+// PushInstance starts a new instance scope for a library: the next use
+// creates a new instance.
+func (p *Provider) PushInstance(handle string) error {
+	_, err := p.simple(map[string]any{"method": "push_instance", "handle": handle})
+	return err
+}
+
+// PopInstance ends an instance scope and restores the previous instance.
+func (p *Provider) PopInstance(handle string) error {
+	_, err := p.simple(map[string]any{"method": "pop_instance", "handle": handle})
+	return err
+}
+
+// LibraryListeners returns the listeners of the library's current instance
+// (ROBOT_LIBRARY_LISTENER), creating the instance if needed.
+func (p *Provider) LibraryListeners(handle string) ([]*Listener, error) {
+	v, err := p.simple(map[string]any{"method": "library_listeners", "handle": handle})
 	if err != nil {
 		return nil, err
 	}
-	var actions []ScopeAction
-	list, _ := v.(*pyexpr.List)
-	if list == nil {
-		return nil, nil
-	}
-	for _, item := range list.Items {
-		parts, ok := item.(*pyexpr.List)
-		if !ok || len(parts.Items) != 2 {
-			continue
-		}
-		a := ScopeAction{Kind: pyexpr.Str(parts.Items[0])}
-		switch a.Kind {
-		case "register":
-			if descs, ok := parts.Items[1].(*pyexpr.List); ok {
-				for _, d := range descs.Items {
-					if dd, ok := d.(*pyexpr.Dict); ok {
-						a.Listeners = append(a.Listeners, listenerFromDict(dd))
-					}
-				}
+	var out []*Listener
+	if list, ok := v.(*pyexpr.List); ok {
+		for _, d := range list.Items {
+			if dd, ok := d.(*pyexpr.Dict); ok {
+				out = append(out, listenerFromDict(dd))
 			}
-		case "unregister":
-			a.Close, _ = parts.Items[1].(bool)
-		case "error":
-			a.Error = pyexpr.Str(parts.Items[1])
 		}
-		actions = append(actions, a)
 	}
-	return actions, nil
+	return out, nil
 }
 
 // ConvertCustom runs custom argument converter index of a library. Status
@@ -571,14 +579,6 @@ func (p *Provider) ConvertCustom(handle string, index int, value any) (out any, 
 	return out, status, msg, nil
 }
 
-// ScopeAction is a library listener change caused by a scope event.
-type ScopeAction struct {
-	Kind      string // register, unregister or error
-	Listeners []*Listener
-	Close     bool
-	Error     string
-}
-
 // Copy returns a new handle for an aliased import of the same library.
 func (p *Provider) Copy(handle string) (string, error) {
 	v, err := p.simple(map[string]any{"method": "copy", "handle": handle})
@@ -586,6 +586,10 @@ func (p *Provider) Copy(handle string) (string, error) {
 		return "", err
 	}
 	s, _ := v.(string)
+	if p.scopes == nil {
+		p.scopes = map[string]string{}
+	}
+	p.scopes[s] = p.scopes[handle]
 	return s, nil
 }
 

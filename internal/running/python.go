@@ -87,43 +87,109 @@ func (r *Runner) pythonScope(ns *Namespace, event string) {
 	}
 }
 
-// libraryScopeEvent sends a scope event to a Python library and applies the
-// resulting library listener changes (output.listeners.LibraryListeners).
+// libraryScopeEvent implements the library scope managers of
+// robot.running.libraryscopes: suite and test scoped libraries get new
+// instances, and library listeners are registered in the current suite scope
+// (output.listeners.LibraryListeners).
 func (r *Runner) libraryScopeEvent(handle, event string) {
-	actions, err := r.python.Scope(handle, event)
-	if err != nil {
+	p := r.python
+	scope := p.LibraryScope(handle)
+	if scope == "GLOBAL" {
+		switch event {
+		case "start_suite":
+			r.registerLibraryListeners(handle)
+		case "end_suite":
+			r.unregisterLibraryListeners(handle, false)
+		case "close_global":
+			r.registerLibraryListeners(handle)
+			r.unregisterLibraryListeners(handle, true)
+		}
 		return
 	}
-	for _, a := range actions {
-		switch a.Kind {
-		case "register":
-			if len(r.libListeners) == 0 {
-				r.libListeners = append(r.libListeners, nil)
-			}
-			top := len(r.libListeners) - 1
-			for _, l := range a.Listeners {
-				r.libListeners[top] = append(r.libListeners[top], &pyListener{r: r, l: l, library: handle})
-			}
-		case "unregister":
-			if len(r.libListeners) == 0 {
-				continue
-			}
-			top := len(r.libListeners) - 1
-			var remaining []*pyListener
-			for _, l := range r.libListeners[top] {
-				if l.library != handle {
-					remaining = append(remaining, l)
-				} else if a.Close {
-					r.inListener = true
-					l.Close()
-					r.inListener = false
-				}
-			}
-			r.libListeners[top] = remaining
-		case "error":
-			r.reportError(fmt.Sprintf("Error in library '%s': %s", r.pyHandleNames[handle], a.Error))
+	switch {
+	case event == "start_suite":
+		_ = p.PushInstance(handle)
+		r.registerLibraryListeners(handle)
+	case event == "end_suite":
+		r.unregisterLibraryListeners(handle, true)
+		_ = p.PopInstance(handle)
+	case scope == "TEST" && event == "start_test":
+		r.unregisterLibraryListeners(handle, false)
+		_ = p.PushInstance(handle)
+		r.registerLibraryListeners(handle)
+	case scope == "TEST" && event == "end_test":
+		r.unregisterLibraryListeners(handle, true)
+		_ = p.PopInstance(handle)
+		r.registerLibraryListeners(handle)
+	}
+}
+
+// libraryListeners returns the current instance's listeners. Whether a
+// library has listeners is decided from its first instance (TestLibrary.listeners).
+func (r *Runner) libraryListeners(handle string) ([]*pybridge.Listener, error) {
+	if r.hasLibListeners == nil {
+		r.hasLibListeners = map[string]bool{}
+	}
+	if has, known := r.hasLibListeners[handle]; known && !has {
+		return nil, nil
+	}
+	listeners, err := r.python.LibraryListeners(handle)
+	if err != nil {
+		r.hasLibListeners[handle] = false
+		return nil, err
+	}
+	if _, known := r.hasLibListeners[handle]; !known {
+		r.hasLibListeners[handle] = len(listeners) > 0
+	}
+	return listeners, nil
+}
+
+func (r *Runner) registerLibraryListeners(handle string) {
+	listeners, err := r.libraryListeners(handle)
+	if err != nil {
+		msg := err.Error()
+		if f, ok := err.(*pybridge.Failure); ok {
+			msg = f.Message
+		}
+		r.reportError(fmt.Sprintf("Error in library '%s': Registering listeners failed: %s", r.pyHandleNames[handle], msg))
+		return
+	}
+	if len(listeners) == 0 {
+		return
+	}
+	if len(r.libListeners) == 0 {
+		r.libListeners = append(r.libListeners, nil)
+	}
+	top := len(r.libListeners) - 1
+	for _, l := range listeners {
+		r.libListeners[top] = append(r.libListeners[top], &pyListener{r: r, l: l, library: handle})
+	}
+}
+
+func (r *Runner) unregisterLibraryListeners(handle string, closeThem bool) {
+	if has, known := r.hasLibListeners[handle]; known && !has {
+		return
+	}
+	if _, known := r.hasLibListeners[handle]; !known {
+		if listeners, _ := r.libraryListeners(handle); len(listeners) == 0 {
+			return
 		}
 	}
+	if len(r.libListeners) == 0 {
+		return
+	}
+	top := len(r.libListeners) - 1
+	var remaining []*pyListener
+	for _, l := range r.libListeners[top] {
+		if l.library != handle {
+			remaining = append(remaining, l)
+		} else if closeThem {
+			r.inListener = true
+			l.Close()
+			r.inListener = false
+		}
+	}
+	r.libListeners[top] = remaining
 }
 
 // pythonImport is the expression evaluator's import hook: modules the native

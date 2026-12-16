@@ -279,17 +279,20 @@ class Scoped:
 		}
 		return v
 	}
-	if _, err := p.Scope(handle, "start_suite"); err != nil {
+	if p.LibraryScope(handle) != "TEST" {
+		t.Fatalf("scope %s", p.LibraryScope(handle))
+	}
+	if err := p.PushInstance(handle); err != nil {
 		t.Fatal(err)
 	}
 	if v := call(handle); v != int64(2) {
 		t.Errorf("suite instance %v", v)
 	}
-	p.Scope(handle, "start_test")
+	p.PushInstance(handle)
 	if v := call(handle); v != int64(3) {
 		t.Errorf("test instance %v", v)
 	}
-	p.Scope(handle, "end_test")
+	p.PopInstance(handle)
 	if v := call(handle); v != int64(2) {
 		t.Errorf("restored instance %v", v)
 	}
@@ -304,7 +307,7 @@ class Scoped:
 	if ref, ok := inst.(*Ref); err != nil || !ok || ref.Type != "Scoped" {
 		t.Errorf("instance %v %v", inst, err)
 	}
-	p.Scope(handle, "end_suite")
+	p.PopInstance(handle)
 	if m, err := p.ImportModule("json", nil, false); err != nil || m == nil {
 		t.Errorf("json module %v %v", m, err)
 	}
@@ -405,25 +408,17 @@ class LibListeners:
         self.ROBOT_LIBRARY_LISTENER = {"ok": ["LibListeners.Listener", Listener()], "bad": BadVersion(),
                                        "missing": "NoSuchModule:arg"}[kind]
 `), 0o644)
-	for kind, want := range map[string]string{"ok": "register", "bad": "error", "missing": "error"} {
+	for kind, wantErr := range map[string]bool{"ok": false, "bad": true, "missing": true} {
 		handle, _, err := p.Import(filepath.Join(dir, "LibListeners.py"), []any{kind}, nil, []string{dir})
 		if err != nil {
 			t.Fatal(err)
 		}
-		actions, err := p.Scope(handle, "start_suite")
-		if err != nil || len(actions) != 1 || actions[0].Kind != want {
-			t.Fatalf("%s: %+v %v", kind, actions, err)
+		listeners, err := p.LibraryListeners(handle)
+		if (err != nil) != wantErr {
+			t.Fatalf("%s: %v %v", kind, listeners, err)
 		}
-		if kind == "ok" {
-			if len(actions[0].Listeners) != 2 || !actions[0].Listeners[0].Events["start_test"] {
-				t.Fatalf("listeners %+v", actions[0].Listeners)
-			}
-			actions, _ = p.Scope(handle, "end_suite")
-			if len(actions) != 1 || actions[0].Kind != "unregister" || !actions[0].Close {
-				t.Fatalf("end_suite %+v", actions)
-			}
-		} else if actions[0].Error == "" {
-			t.Fatal("missing error text")
+		if kind == "ok" && (len(listeners) != 2 || !listeners[0].Events["start_test"]) {
+			t.Fatalf("listeners %+v %+v", listeners[0], listeners[1])
 		}
 	}
 }

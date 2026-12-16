@@ -562,74 +562,28 @@ def _instance(handle):
     return lib
 
 
-def _scope_event(handle, event):
-    """Scope managers of robot.running.libraryscopes. Returns library listener
-    actions ("register", "unregister" and "error") for the engine."""
-    actions = []
+def _push_instance(handle):
+    """Starts a new instance scope: the next use creates a new instance."""
     info = _STATE["scopes"].get(handle)
-    scope = info["scope"] if info is not None else "GLOBAL"
-    libraries = _STATE["libraries"]
-    if scope == "GLOBAL":
-        if event == "start_suite":
-            _register_listeners(handle, actions)
-        elif event == "end_suite":
-            _unregister_listeners(handle, actions)
-        elif event == "close_global":
-            _register_listeners(handle, actions)
-            _unregister_listeners(handle, actions, close=True)
-        return actions
-    if event == "start_suite":
-        info["cache"].append(libraries[handle])
-        libraries[handle] = None
-        _register_listeners(handle, actions)
-    elif event == "end_suite":
-        _unregister_listeners(handle, actions, close=True)
-        if info["cache"]:
-            libraries[handle] = info["cache"].pop()
-    elif scope == "TEST" and event == "start_test":
-        _unregister_listeners(handle, actions)
-        info["cache"].append(libraries[handle])
-        libraries[handle] = None
-        _register_listeners(handle, actions)
-    elif scope == "TEST" and event == "end_test":
-        _unregister_listeners(handle, actions, close=True)
-        if info["cache"]:
-            libraries[handle] = info["cache"].pop()
-        _register_listeners(handle, actions)
-    return actions
+    if info is not None:
+        info["cache"].append(_STATE["libraries"][handle])
+        _STATE["libraries"][handle] = None
+
+
+def _pop_instance(handle):
+    """Ends an instance scope and restores the previous instance."""
+    info = _STATE["scopes"].get(handle)
+    if info is not None and info["cache"]:
+        _STATE["libraries"][handle] = info["cache"].pop()
 
 
 def _library_listeners(handle):
-    """TestLibrary.listeners: whether the library has listeners is checked
-    from the first instance."""
-    state = _STATE["listeners"].setdefault(handle, {"has": None})
-    if state["has"] is None:
-        state["has"] = getattr(_instance(handle), "ROBOT_LIBRARY_LISTENER", None) is not None
-    if not state["has"]:
+    """ROBOT_LIBRARY_LISTENER of the current instance as listener descriptions."""
+    listener = getattr(_instance(handle), "ROBOT_LIBRARY_LISTENER", None)
+    if listener is None:
         return []
-    listener = _instance(handle).ROBOT_LIBRARY_LISTENER
-    return list(listener) if _is_list_like(listener) else [listener]
-
-
-def _register_listeners(handle, actions):
-    try:
-        listeners = _library_listeners(handle)
-        descriptors = [_listener_descriptor(listener, library=True) for listener in listeners]
-    except Exception as err:
-        _STATE["listeners"][handle] = {"has": False}
-        actions.append(["error", f"Registering listeners failed: {_error(err)['message']}"])
-        return
-    if descriptors:
-        actions.append(["register", descriptors])
-
-
-def _unregister_listeners(handle, actions, close=False):
-    try:
-        has = bool(_library_listeners(handle))
-    except Exception:
-        has = False
-    if has:
-        actions.append(["unregister", close])
+    listeners = list(listener) if _is_list_like(listener) else [listener]
+    return [_listener_descriptor(item, library=True) for item in listeners]
 
 
 _LISTENER_EVENTS = ("start_suite", "end_suite", "start_test", "end_test", "start_keyword", "end_keyword",
@@ -1653,7 +1607,7 @@ def _capture_stdout():
             _log(line, level)
 
 
-_STATE = {"libraries": {}, "scopes": {}, "listeners": {}, "listener_methods": {}}
+_STATE = {"libraries": {}, "scopes": {}, "listener_methods": {}}
 
 
 def _dispatch(request):
@@ -1681,8 +1635,14 @@ def _dispatch(request):
                 _STATE["scopes"][handle] = {"factory": factory, "scope": scope, "cache": []}
                 if scope != "GLOBAL":
                     libraries[handle] = None
-        elif method == "scope":
-            response["result"] = encode(_scope_event(request["handle"], request["event"]))
+        elif method == "push_instance":
+            _push_instance(request["handle"])
+            response["result"] = None
+        elif method == "pop_instance":
+            _pop_instance(request["handle"])
+            response["result"] = None
+        elif method == "library_listeners":
+            response["result"] = encode(_library_listeners(request["handle"]))
         elif method == "copy":
             # TestLibrary.copy(name=alias): same code, own instance handling.
             source = request["handle"]
