@@ -798,6 +798,12 @@ def _static_tags(attr):
 
 def _static_entry(name, kw_name, attr):
     tags, error = _static_tags(attr)
+    try:
+        inspect.signature(attr)
+    except TypeError as err:  # PythonArgumentParser: not callable
+        error = str(err)
+    except ValueError:
+        pass
     entry = {"name": kw_name, "method": name, "spec": _spec(attr), "doc": inspect.getdoc(attr) or "", "tags": tags}
     if not error:
         try:
@@ -912,7 +918,7 @@ def _keywords(lib):
                 attr = getattr(lib, name)
             except Exception:
                 continue
-            if not callable(attr):
+            if not callable(attr) or getattr(attr, "robot_not_keyword", False):
                 continue
             kw_name = getattr(attr, "robot_name", None) or _printable_name(name, code_style=True)
             result.append(_static_entry(name, kw_name, attr))
@@ -1446,6 +1452,8 @@ def _dispatch(request):
         elif method == "setattr":
             setattr(_REFS[request["ref"]], request["name"], decode(request.get("value")))
             response["result"] = None
+        elif method == "len":
+            response["result"] = len(_REFS[request["ref"]])
         elif method == "call_ref":
             target = _REFS[request["ref"]]
             args = [decode(a) for a in (request.get("args") or [])]

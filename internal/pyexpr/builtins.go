@@ -512,8 +512,15 @@ func Len(v any) (int, error) {
 		return len(x.Items), nil
 	case *Dict:
 		return x.Len(), nil
+	case Sized:
+		return x.PyLen()
 	}
 	return 0, errorf("TypeError", "object of type '%s' has no len()", TypeName(v))
+}
+
+// Sized objects (foreign objects) support len().
+type Sized interface {
+	PyLen() (int, error)
 }
 
 // ToInt mirrors Python int(value, base).

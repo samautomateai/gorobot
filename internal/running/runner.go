@@ -108,7 +108,10 @@ type Runner struct {
 	// libListeners are library listeners, one list per running suite.
 	libListeners  [][]*pyListener
 	pyHandleNames map[string]string
-	inListener    bool
+	// lazyValues counts temporary variables holding non-string arguments
+	// of run keyword variants.
+	lazyValues int
+	inListener bool
 }
 
 // NewRunner creates a runner.

@@ -125,6 +125,23 @@ func (r *Ref) Call(args []any, kwargs map[string]any) (any, error) {
 // Identity identifies the Python object (Python's default equality).
 func (r *Ref) Identity() string { return r.ID }
 
+// PyLen is len(obj).
+func (r *Ref) PyLen() (int, error) {
+	if r.provider == nil {
+		return 0, &pyexpr.Error{Type: "TypeError", Message: fmt.Sprintf("object of type '%s' has no len()", r.Type)}
+	}
+	v, err := r.provider.simple(map[string]any{"method": "len", "ref": r.ID})
+	if err != nil {
+		if f, ok := err.(*Failure); ok {
+			typ, msg, _ := strings.Cut(f.Message, ": ")
+			return 0, &pyexpr.Error{Type: typ, Message: msg}
+		}
+		return 0, err
+	}
+	n, _ := v.(int64)
+	return int(n), nil
+}
+
 // AsList is list(obj) for list-like objects (robot.utils.is_list_like).
 func (r *Ref) AsList() ([]any, bool, error) {
 	if r.provider == nil {

@@ -93,3 +93,47 @@ Second
 		t.Errorf("got %d tests", len(got))
 	}
 }
+
+const callbackLib = `
+from robot.libraries.BuiltIn import BuiltIn
+
+class Sized:
+    def __init__(self):
+        self.n = 0
+    def __len__(self):
+        return self.n
+
+class CallbackLib:
+    def set_int_variable(self):
+        BuiltIn().set_test_variable("${FROM LIB}", 42)
+    def sized(self, n):
+        s = Sized()
+        s.n = int(n)
+        return s
+`
+
+func TestNonStringValuesToRunKeywordVariants(t *testing.T) {
+	if pybridge.Executable() == "" {
+		t.Skip("no Python interpreter")
+	}
+	got := runSource(t, `*** Settings ***
+Library    CallbackLib.py
+
+*** Test Cases ***
+Int Through BuiltIn
+    Set Int Variable
+    Should Be Equal    ${FROM LIB}    ${42}
+    Variable Should Not Exist    ${__gorobot_value_1}
+
+Length Of Python Object
+    ${s} =    Sized    3
+    Length Should Be    ${s}    3
+    ${n} =    Get Length    ${s}
+    Should Be Equal    ${n}    ${3}
+`, Options{}, map[string]string{"CallbackLib.py": callbackLib})
+	for name, tr := range got {
+		if tr.Status != PASS {
+			t.Errorf("%s: %s %q", name, tr.Status, tr.Message)
+		}
+	}
+}

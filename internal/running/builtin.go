@@ -62,13 +62,25 @@ func importLibraryKeyword() *LibKeyword {
 func lazy(name, doc string, run func(r *Runner, raw []string) (any, error)) *LibKeyword {
 	return &LibKeyword{Name: name, Spec: ParseLibSpec("*args"), Doc: doc, Lazy: true, Run: func(r *Runner, a *Bound) (any, error) {
 		raw := make([]string, len(a.VarArgs))
+		var temporary []string
 		for i, v := range a.VarArgs {
 			if s, ok := v.(string); ok {
 				raw[i] = s
-			} else {
-				raw[i] = pyexpr.Str(v)
+				continue
 			}
+			// Non-string values (from Python libraries calling BuiltIn
+			// methods) resolve to themselves like replace_scalar(value).
+			r.lazyValues++
+			name := fmt.Sprintf("__gorobot_value_%d", r.lazyValues)
+			r.scopes.Current().Set(name, v)
+			temporary = append(temporary, name)
+			raw[i] = "${" + name + "}"
 		}
+		defer func() {
+			for _, name := range temporary {
+				r.scopes.Current().Delete(name)
+			}
+		}()
 		return run(r, raw)
 	}}
 }
