@@ -501,14 +501,22 @@ func (p *Provider) Import(name string, args []any, kwargs [][2]any, paths []stri
 		return "", nil, resp.Error
 	}
 	var result struct {
-		Handle   string    `json:"handle"`
-		Keywords []Keyword `json:"keywords"`
-		Scope    string    `json:"scope"`
+		Handle   string          `json:"handle"`
+		Keywords []Keyword       `json:"keywords"`
+		Scope    string          `json:"scope"`
+		Dynamic  json.RawMessage `json:"dynamic"`
 	}
 	dec := json.NewDecoder(bytesReader(resp.Result))
 	dec.UseNumber() // keep 3 and 3.0 distinct in argument defaults
 	if err := dec.Decode(&result); err != nil {
 		return "", nil, err
+	}
+	if len(result.Dynamic) > 0 {
+		kws, err := buildDynamicKeywords(result.Dynamic)
+		if err != nil {
+			return "", nil, err
+		}
+		result.Keywords = kws
 	}
 	sort.SliceStable(result.Keywords, func(i, j int) bool { return result.Keywords[i].Name < result.Keywords[j].Name })
 	if p.scopes == nil {

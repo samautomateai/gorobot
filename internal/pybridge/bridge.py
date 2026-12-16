@@ -1093,10 +1093,6 @@ def _static_entry(name, kw_name, attr):
     return entry
 
 
-class _DynamicError(Exception):
-    """robot.errors.DataError raised by dynamic API handling."""
-
-
 class _PlainError(Exception):
     """Library errors reported as is (no 'Importing library failed' prefix)."""
     GOROBOT_PLAIN = True
@@ -1117,62 +1113,23 @@ def _dynamic_method(lib, underscore_name):
     return None
 
 
-def _call_dynamic(method, *args):
+def _call_dynamic(method, *args, describe=None):
+    """Calls a dynamic API method; the engine validates the result."""
+    result = {"method": method.__name__}
     try:
-        result = method(*args)
-        if inspect.iscoroutine(result) and not _loop_running():
-            result = _run_async(result)
-        return result
+        value = method(*args)
+        if inspect.iscoroutine(value) and not _loop_running():
+            value = _run_async(value)
+        result["value"] = describe(value) if describe else encode(value)
+    except _TypeDescriptionError as err:
+        result["type_error"] = str(err)
     except Exception as err:
-        raise _DynamicError(f"Calling dynamic method '{method.__name__}' failed: {_error(err)['message']}")
-
-
-def _to_string(method, value, allow_tuple=False, allow_none=False):
-    if isinstance(value, str):
-        return value
-    if isinstance(value, bytes):
-        try:
-            return value.decode("UTF-8")
-        except UnicodeError as err:
-            raise _DynamicError(f"Calling dynamic method '{method.__name__}' failed: {_error_message(err)}")
-    if allow_tuple and _is_list_like(value) and len(value) > 0:
-        return tuple(value)
-    if allow_none and value is None:
-        return value
-    allowed = "a string or a non-empty tuple" if allow_tuple else "a string"
-    raise _DynamicError(f"Calling dynamic method '{method.__name__}' failed: "
-                        f"Return value must be {allowed}, got {_type_name(value)}.")
-
-
-def _to_list_of_strings(method, value, allow_tuples=False):
-    items = () if value is None else value
-    if not _is_list_like(items):
-        items = None
-    result = []
-    for item in items or ():
-        if isinstance(item, (str, bytes)) or (allow_tuples and _is_list_like(item) and len(item) > 0):
-            result.append(_to_string(method, item, allow_tuples))
-        else:
-            items = None
-            break
-    if items is None:
-        allowed = "strings or non-empty tuples" if allow_tuples else "strings"
-        raise _DynamicError(f"Calling dynamic method '{method.__name__}' failed: "
-                            f"Return value must be a list of {allowed}, got {_type_name(value)}.")
+        result["error"] = _error(err)["message"]
     return result
 
 
 def _library_name(lib):
     return lib.__name__ if inspect.ismodule(lib) else type(lib).__name__
-
-
-def _keyword_names(lib, getter):
-    """GetKeywordNames with DynamicKeywordCreator.get_keyword_names errors."""
-    try:
-        names = _to_list_of_strings(getter, _call_dynamic(getter))
-    except _DynamicError as err:
-        raise _PlainError(f"Getting keyword names from library '{_library_name(lib)}' failed: {err}")
-    return list(dict.fromkeys(names))
 
 
 def _supports_named_args(runner):
@@ -1183,13 +1140,46 @@ def _supports_named_args(runner):
         return False
 
 
+def _dynamic_library(lib, getter, runner):
+    """Raw results of the dynamic library API; the engine builds keywords."""
+    names = _call_dynamic(getter)
+    info = {"library": _library_name(lib), "names": names, "run_keyword": runner.__name__,
+            "named_support": _supports_named_args(runner), "keywords": []}
+    raw = decode(names["value"]) if "value" in names else None
+    if not _is_list_like(raw):
+        return info
+    describer = _DESCRIBER[0] or _Describer()
+    for name in dict.fromkeys(n for n in raw if isinstance(n, (str, bytes))):
+        keyword = {"name": encode(name)}
+        for method_name in ("get_keyword_arguments", "get_keyword_tags", "get_keyword_documentation"):
+            method = _dynamic_method(lib, method_name)
+            if method:
+                keyword[method_name] = _call_dynamic(method, name)
+        args = decode(keyword.get("get_keyword_arguments", {}).get("value"))
+        defaults = {}
+        for a in args if _is_list_like(args) else ():
+            if isinstance(a, tuple) and len(a) == 2 and isinstance(a[0], str):
+                defaults[a[0]] = a[1]
+        keyword["default_types"] = _describe_defaults(defaults, describer)
+        method = _dynamic_method(lib, "get_keyword_types")
+        if method:
+            keyword["get_keyword_types"] = _call_dynamic(method, name,
+                                                         describe=lambda t: _describe_types(t, describer))
+        info["keywords"].append(keyword)
+    return info
+
+
 def _keywords(lib):
     getter = _dynamic_method(lib, "get_keyword_names")
     runner = _dynamic_method(lib, "run_keyword")
     result = []
     if callable(getter) and not callable(runner):
         # Hybrid library: names come from get_keyword_names, methods are normal.
-        for name in _keyword_names(lib, getter):
+        names = _call_dynamic(getter)
+        raw = decode(names["value"]) if "value" in names else None
+        if not _is_list_like(raw) or not all(isinstance(n, (str, bytes)) for n in raw):
+            return {"library": _library_name(lib), "names": names, "hybrid": True, "keywords": []}
+        for name in dict.fromkeys(n.decode() if isinstance(n, bytes) else n for n in raw):
             try:
                 attr = getattr(lib, name)
             except Exception:
@@ -1200,43 +1190,7 @@ def _keywords(lib):
             result.append(_static_entry(name, kw_name, attr))
         return result
     if callable(getter) and callable(runner):
-        named_support = _supports_named_args(runner)
-        for name in _keyword_names(lib, getter):
-            entry = {"name": _printable_name(name, code_style=True), "method": "__dynamic__:" + name,
-                     "spec": _dynamic_spec(["*varargs"]), "doc": "", "tags": [],
-                     "dynamic": True, "named_support": named_support}
-            try:
-                arg_getter = _dynamic_method(lib, "get_keyword_arguments")
-                args = _call_dynamic(arg_getter, name) if arg_getter else None
-                if args is None:
-                    args = ["*varargs", "**kwargs"] if named_support else ["*varargs"]
-                else:
-                    args = _to_list_of_strings(arg_getter, args, allow_tuples=True)
-                spec = _dynamic_spec(args, strict=True)
-                if not named_support:
-                    prefix = f"Too few '{runner.__name__}' method parameters to support "
-                    if spec["named_only"]:
-                        raise _DynamicError(prefix + "named-only arguments.")
-                    if spec["kwargs"]:
-                        raise _DynamicError(prefix + "free named arguments.")
-                entry["spec"] = spec
-                defaults = {}
-                for a in args:
-                    if isinstance(a, tuple) and len(a) == 2:
-                        defaults[a[0]] = a[1]
-                types_getter = _dynamic_method(lib, "get_keyword_types")
-                _add_type_info(spec, None, types=_call_dynamic(types_getter, name) if types_getter else {},
-                               defaults=defaults)
-                tag_getter = _dynamic_method(lib, "get_keyword_tags")
-                if tag_getter:
-                    entry["tags"] = _to_list_of_strings(tag_getter, _call_dynamic(tag_getter, name))
-                doc_getter = _dynamic_method(lib, "get_keyword_documentation")
-                if doc_getter:
-                    entry["doc"] = _to_string(doc_getter, _call_dynamic(doc_getter, name) or "")
-            except (_DynamicError, _TypeDescriptionError) as err:
-                entry["error"] = str(err)
-            result.append(entry)
-        return result
+        return _dynamic_library(lib, getter, runner)
     for name in dir(lib):
         if not _is_included(lib, name):
             continue
@@ -1262,81 +1216,7 @@ def _keywords(lib):
     return result
 
 
-def _dynamic_spec(args, strict=False):
-    """DynamicArgumentParser.parse; with strict, invalid specs raise errors."""
-    if strict:
-        _validate_dynamic_spec(args)
-    spec = {"positional": [], "defaults": [], "varargs": "", "kwargs": "", "named_only": [], "types": {},
-            "positional_only": 0}
-    named_only_seen = False
-    for a in args or []:
-        if isinstance(a, tuple):
-            if not (len(a) in (1, 2) and isinstance(a[0], str) and not (a[0].startswith("*") and len(a) == 2)):
-                continue
-            name, default = a[0], a[1] if len(a) == 2 else _NOT_SET
-        elif "=" in a:
-            name, default = a.split("=", 1)
-        else:
-            name, default = a, _NOT_SET
-        target = "named_only" if named_only_seen else "positional"
-        if spec["kwargs"]:
-            continue
-        if name == "/":
-            spec["positional_only"] = len(spec["positional"])
-        elif default is not _NOT_SET:
-            spec[target].append(name)
-            spec["defaults"].append([name, encode(default)])
-        elif name.startswith("**"):
-            spec["kwargs"] = name[2:]
-        elif name.startswith("*"):
-            if not named_only_seen and name != "*":
-                spec["varargs"] = name[1:]
-            named_only_seen = True
-        else:
-            spec[target].append(name)
-    return spec
-
-
 _NOT_SET = object()
-
-
-def _validate_dynamic_spec(arguments):
-    """ArgumentSpecParser.parse validation for DynamicArgumentParser."""
-    def error(message):
-        raise _DynamicError(f"Invalid argument specification: {message}")
-    var_named = False
-    named_only_seen = positional_only_seen = False
-    defaults = False
-    for arg in arguments:
-        default = _NOT_SET
-        if isinstance(arg, tuple):
-            if not (len(arg) in (1, 2) and isinstance(arg[0], str)
-                    and not (arg[0].startswith("*") and len(arg) == 2)):
-                error(f'Invalid argument "{arg}".')
-            if len(arg) == 2:
-                default = arg[1]
-            arg = arg[0]
-        elif "=" in arg:
-            arg, default = arg.split("=", 1)
-        if var_named:
-            error("Only last argument can be kwargs.")
-        elif arg == "/":
-            if positional_only_seen:
-                error("Too many positional-only separators.")
-            if named_only_seen:
-                error("Positional-only separator must be before named-only arguments.")
-            positional_only_seen = True
-            defaults = False
-        elif default is not _NOT_SET:
-            defaults = True
-        elif arg[:2] == "**":
-            var_named = True
-        elif arg[:1] == "*":
-            if named_only_seen:
-                error("Cannot have multiple varargs.")
-            named_only_seen = True
-        elif defaults and not named_only_seen:
-            error("Non-default argument after default arguments.")
 
 
 class _EvaluationNamespace(dict):
@@ -1521,44 +1401,9 @@ def _variables(path, args):
     return result
 
 
-def _validate_variable_file_args(func, pos, named):
-    """ArgumentValidator for get_variables (counts only)."""
-    try:
-        params = list(inspect.signature(func).parameters.values())
-    except (TypeError, ValueError):
-        return
-    positional = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
-    varargs = any(p.kind is p.VAR_POSITIONAL for p in params)
-    minargs = len([p for p in positional if p.default is p.empty])
-    maxargs = len(positional)
-    given = len(pos) + len([n for n in named if n in [p.name for p in positional]])
-    if minargs <= given and (varargs or given <= maxargs):
-        return
-    if varargs:
-        expected = "at least %d argument%s" % (minargs, "" if minargs == 1 else "s")
-    elif minargs == maxargs:
-        expected = "%d argument%s" % (minargs, "" if minargs == 1 else "s")
-    else:
-        expected = "%d to %d arguments" % (minargs, maxargs)
-    raise _VariableFileError("Variable file expected %s, got %d." % (expected, given))
-
-
 class _VariableFileError(Exception):
     """A DataError: reported without the exception name."""
     ROBOT_SUPPRESS_NAME = True
-
-
-def _named_arg(func, arg):
-    name, sep, _ = arg.partition("=")
-    if not sep:
-        return False
-    try:
-        params = inspect.signature(func).parameters
-    except (TypeError, ValueError):
-        return False
-    if any(p.kind is p.VAR_KEYWORD for p in params.values()):
-        return name.isidentifier()
-    return name in params and params[name].kind in (params[name].POSITIONAL_OR_KEYWORD, params[name].KEYWORD_ONLY)
 
 
 class _Model(types.SimpleNamespace):
@@ -1631,6 +1476,8 @@ def _dispatch(request):
                 _DESCRIBER[0] = None
             response["result"] = {"handle": handle, "keywords": keywords,
                                   "doc": inspect.getdoc(lib) or "", "scope": scope}
+            if isinstance(keywords, dict):
+                response["result"].update(keywords=[], dynamic=keywords)
             if factory is not None:
                 _STATE["scopes"][handle] = {"factory": factory, "scope": scope, "cache": []}
                 if scope != "GLOBAL":
