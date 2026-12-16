@@ -511,6 +511,12 @@ func (p *Provider) Import(name string, args []any, kwargs [][2]any, paths []stri
 	if err := dec.Decode(&result); err != nil {
 		return "", nil, err
 	}
+	for i := range result.Keywords {
+		if result.Keywords[i].Name == "" {
+			// Keyword names come from robot.utils.printable_name in Go.
+			result.Keywords[i].Name = PrintableName(result.Keywords[i].Method, true)
+		}
+	}
 	if len(result.Dynamic) > 0 {
 		kws, err := buildDynamicKeywords(result.Dynamic)
 		if err != nil {

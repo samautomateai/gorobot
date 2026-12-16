@@ -638,36 +638,6 @@ def _listener_name(listener):
     return getattr(listener, "__name__", None) or type(listener).__name__
 
 
-def _printable_name(string, code_style=False):
-    """robot.utils.printable_name."""
-    if code_style and "_" in string:
-        string = string.replace("_", " ")
-    parts = string.split()
-    if code_style and len(parts) == 1 and not (string.isalpha() and string.islower()):
-        parts = _split_camel_case(parts[0])
-    return " ".join(part[0].upper() + part[1:] for part in parts)
-
-
-def _split_camel_case(string):
-    tokens, token = [], []
-    for prev, char, nxt in zip(" " + string, string, string[1:] + " "):
-        if prev.isdigit():
-            boundary = not char.isdigit()
-        elif char.isupper():
-            boundary = nxt.islower() or prev.isalpha() and not prev.isupper()
-        else:
-            boundary = char.isdigit()
-        if boundary:
-            if token:
-                tokens.append("".join(token))
-            token = [char]
-        else:
-            token.append(char)
-    if token:
-        tokens.append("".join(token))
-    return tokens
-
-
 def _static_candidate(owner, name):
     """Return the attribute without triggering properties, or raise."""
     try:
@@ -1186,7 +1156,7 @@ def _keywords(lib):
                 continue
             if not callable(attr) or getattr(attr, "robot_not_keyword", False):
                 continue
-            kw_name = getattr(attr, "robot_name", None) or _printable_name(name, code_style=True)
+            kw_name = getattr(attr, "robot_name", None) or ""
             result.append(_static_entry(name, kw_name, attr))
         return result
     if callable(getter) and callable(runner):
@@ -1211,7 +1181,7 @@ def _keywords(lib):
             continue
         if not _is_keyword(lib, name, attr):
             continue
-        kw_name = getattr(attr, "robot_name", None) or _printable_name(name, code_style=True)
+        kw_name = getattr(attr, "robot_name", None) or ""
         result.append(_static_entry(name, kw_name, attr))
     return result
 
