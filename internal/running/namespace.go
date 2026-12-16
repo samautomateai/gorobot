@@ -20,6 +20,8 @@ type LibKeyword struct {
 	Name string
 	Spec ArgSpec
 	Doc  string
+	// Tags are the keyword's own tags (not those in the documentation).
+	Tags []string
 	Run  func(r *Runner, a *Bound) (any, error)
 	// Lazy keywords receive raw (unresolved) argument strings in VarArgs,
 	// used by Run Keyword If style keywords whose branches must not be resolved eagerly.

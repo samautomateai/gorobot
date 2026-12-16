@@ -4,60 +4,50 @@ import (
 	"strings"
 )
 
-// MatchTagPattern evaluates a tag pattern (with AND, OR, NOT and wildcards)
-// against a set of tags.
+// MatchTagPattern is robot.model.TagPattern.match: NOT has the lowest
+// precedence, then OR and AND (or the deprecated &). Matching ignores case,
+// spaces and underscores and supports glob wildcards.
 func MatchTagPattern(pattern string, tags []string) bool {
-	for _, alt := range splitOperator(pattern, "OR") {
-		if matchAnd(alt, tags) {
-			return true
-		}
+	normalized := make([]string, len(tags))
+	for i, t := range tags {
+		normalized[i] = normName(t)
 	}
-	return false
+	return matchTagPattern(pattern, normalized)
 }
 
-func splitOperator(s, op string) []string {
-	var parts []string
-	rest := s
-	sep := op
-	for {
-		i := strings.Index(rest, sep)
-		if i < 0 {
-			parts = append(parts, strings.TrimSpace(rest))
-			return parts
+func matchTagPattern(pattern string, tags []string) bool {
+	if strings.Contains(pattern, "NOT") {
+		parts := strings.Split(" "+pattern+" ", "NOT")
+		if first := parts[0]; normName(first) != "" && !matchTagPattern(first, tags) {
+			return false
 		}
-		parts = append(parts, strings.TrimSpace(rest[:i]))
-		rest = rest[i+len(sep):]
-	}
-}
-
-func matchAnd(pattern string, tags []string) bool {
-	notParts := splitOperator(pattern, "NOT")
-	must := notParts[0]
-	if must != "" {
-		for _, p := range splitOperator(must, "AND") {
-			if !matchSingle(p, tags) {
+		for _, p := range parts[1:] {
+			if matchTagPattern(p, tags) {
 				return false
 			}
 		}
+		return true
 	}
-	for _, n := range notParts[1:] {
-		allMatch := true
-		for _, p := range splitOperator(n, "AND") {
-			if !matchSingle(p, tags) {
-				allMatch = false
-				break
+	if strings.Contains(pattern, "OR") {
+		for _, p := range strings.Split(" "+pattern+" ", "OR") {
+			if matchTagPattern(p, tags) {
+				return true
 			}
 		}
-		if allMatch {
-			return false
-		}
+		return false
 	}
-	return must != "" || len(notParts) > 1
-}
-
-func matchSingle(pattern string, tags []string) bool {
+	pattern = strings.ReplaceAll(pattern, "&", " AND ")
+	if strings.Contains(pattern, "AND") {
+		for _, p := range strings.Split(" "+pattern+" ", "AND") {
+			if !matchTagPattern(p, tags) {
+				return false
+			}
+		}
+		return true
+	}
+	np := normName(pattern)
 	for _, t := range tags {
-		if globMatch(pattern, t, true) {
+		if globMatch(np, t, false) {
 			return true
 		}
 	}
@@ -148,15 +138,4 @@ func matchSuite(patterns []string, s *Suite) bool {
 		}
 	}
 	return false
-}
-
-func staticTags(s *Suite, t *Test) []string {
-	var tags []string
-	tags = append(tags, s.TestTags...)
-	if t.Tags != nil {
-		tags = append(tags, t.Tags...)
-	} else {
-		tags = append(tags, s.DefaultTags...)
-	}
-	return tags
 }

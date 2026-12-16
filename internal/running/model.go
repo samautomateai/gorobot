@@ -424,6 +424,9 @@ func parseFile(path, source, kind string) (*Suite, error) {
 			continue
 		}
 		kw := buildKeyword(def, path, suite.Resource.Name)
+		// KeywordBuilder: Keyword Tags first, then own [Tags] where -pattern
+		// removes tags.
+		kw.Tags = addTags(normalizeTags(suite.KeywordTags), kw.Tags, true)
 		if _, err := UserSpec(kw.Args); err != nil && kw.Error == "" {
 			// KeywordBuilder.visit_Arguments reports and stores the error.
 			kw.Error = err.Error()

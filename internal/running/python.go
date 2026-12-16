@@ -246,7 +246,7 @@ func (r *Runner) pythonKeyword(handle string, k pybridge.Keyword) (*LibKeyword, 
 		return nil, err
 	}
 	method := k.Method
-	return &LibKeyword{Name: k.Name, Spec: spec, Doc: k.Doc, Types: k.Spec.Types, Run: func(r *Runner, b *Bound) (any, error) {
+	return &LibKeyword{Name: k.Name, Spec: spec, Doc: k.Doc, Tags: k.Tags, Types: k.Spec.Types, Run: func(r *Runner, b *Bound) (any, error) {
 		if k.Dynamic {
 			return r.callDynamic(handle, method, k, spec, rawDefaults, conv, b)
 		}

@@ -325,7 +325,9 @@ func (r *Runner) runSuite(s *Suite, parent *SuiteResult, parentFailure, parentSk
 		}
 	}
 	for _, t := range s.Tests {
-		res.Tests = append(res.Tests, r.runTest(t, res, failure, skipped))
+		if tr := r.runTest(t, res, failure, skipped); tr != nil {
+			res.Tests = append(res.Tests, tr)
+		}
 	}
 	if r.parallelEnabled(s) {
 		res.Suites = append(res.Suites, r.runChildrenParallel(s.Suites, res, failure)...)
@@ -491,35 +493,6 @@ func (r *Runner) setSuiteDocAndMetadata(res *SuiteResult) {
 	st.Set("SUITE METADATA", metadataDict(res.Metadata))
 }
 
-func (r *Runner) computeTags(t *Test) []string {
-	s := r.suiteModel
-	var tags []string
-	tags = append(tags, s.TestTags...)
-	if t.Tags != nil {
-		tags = append(tags, t.Tags...)
-	} else {
-		tags = append(tags, s.DefaultTags...)
-	}
-	var out []string
-	remove := map[string]bool{}
-	for _, tag := range tags {
-		if strings.HasPrefix(tag, "-") && len(tag) > 1 {
-			remove[normName(tag[1:])] = true
-		}
-	}
-	for _, tag := range tags {
-		v, err := r.res.ReplaceString(tag)
-		if err == nil {
-			tag = v
-		}
-		if tag == "" || strings.EqualFold(tag, "NONE") || strings.HasPrefix(tag, "-") || remove[normName(tag)] {
-			continue
-		}
-		out = AddTag(out, tag)
-	}
-	return out
-}
-
 // AddTag adds a tag unless an equivalent one exists, keeping tags sorted.
 func AddTag(tags []string, tag string) []string {
 	for _, t := range tags {
@@ -544,12 +517,18 @@ func hasTag(tags []string, pattern string) bool {
 }
 
 func (r *Runner) runTest(t *Test, suite *SuiteResult, parentFailure, parentSkip string) *TestResult {
+	tags := r.computeTags(t)
+	if hasTag(tags, "robot:exclude") {
+		// SuiteRunner.visit_test: tags created using variables can exclude
+		// the test only after they are resolved.
+		return nil
+	}
 	res := &TestResult{ID: fmt.Sprintf("%s-t%d", suite.ID, len(suite.Tests)+1), Name: t.Name, Doc: t.Doc, Line: t.Line, Parent: suite, Start: time.Now()}
 	r.test, r.testModel = res, t
 	msg := ""
 	r.testMessage = &msg
 	r.scopes.StartTest()
-	res.Tags = r.computeTags(t)
+	res.Tags = tags
 	res.Name = r.res.ReplaceStringIgnoreErrors(t.Name)
 	res.Doc = r.res.ReplaceStringIgnoreErrors(t.Doc)
 	for _, m := range t.Metadata {
@@ -1120,15 +1099,29 @@ func (r *Runner) runKeywordStep(st Step) error {
 
 func (r *Runner) describe(res *Result, h *handler) {
 	if h.library != nil {
-		res.Name, res.Owner, res.Doc = h.lib.Name, h.library.Name, firstLine(h.lib.Doc)
+		res.Name, res.Owner, res.Doc = h.lib.Name, h.library.Name, shortDocParagraph(h.lib.Doc)
+		// LibraryKeywordRunner: all_tags; -tag has no special meaning here.
+		res.Tags = addTags(h.lib.Tags, docTags(h.lib.Doc, func() {
+			r.Log("WARN", fmt.Sprintf("Invalid documentation in '%s': Not having an empty row before 'Tags:' is deprecated.", h.lib.Name), false)
+		}), false)
+		if len(res.Tags) == 0 {
+			res.Tags = nil
+		}
 		if h.embedded != nil {
 			res.SourceName, res.Name = h.lib.Name, h.name
 		}
 		return
 	}
 	res.Owner = h.resource
-	res.Doc = firstLine(h.user.Doc)
-	res.Tags = h.user.Tags
+	res.Doc = shortDocParagraph(r.res.ReplaceStringIgnoreErrors(h.user.Doc))
+	// UserKeywordRunner: all_tags (doc tags too) with variables resolved.
+	tags := h.user.Tags
+	if extra := docTags(h.user.Doc, func() {
+		r.Log("WARN", fmt.Sprintf("Invalid documentation in '%s': Not having an empty row before 'Tags:' is deprecated.", h.user.Name), false)
+	}); extra != nil {
+		tags = addTags(tags, extra, true)
+	}
+	res.Tags = normalizeTags(replaceListIgnoringErrors(r.res, tags))
 	if h.embedded != nil {
 		res.SourceName = h.user.Name
 		if name, err := r.res.ReplaceString(h.name); err == nil {
@@ -1151,11 +1144,6 @@ func (r *Runner) warnIfDeprecated(res *Result) {
 		name = res.Owner + "." + name
 	}
 	r.Log("WARN", fmt.Sprintf("Keyword '%s' is deprecated. %s", name, strings.TrimSpace(parts[len(parts)-1])), false)
-}
-
-func firstLine(s string) string {
-	line, _, _ := strings.Cut(s, "\n")
-	return line
 }
 
 func normalizeAssign(a []string) []string {
