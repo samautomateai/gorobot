@@ -66,6 +66,15 @@ func (r *Ref) HasKind(kind string) bool {
 	return false
 }
 
+// Recreate creates an object of the same type from a converted value
+// (type(obj)(value)).
+func (r *Ref) Recreate(value any) (any, error) {
+	if r.provider == nil {
+		return nil, fmt.Errorf("cannot recreate %s", r.Type)
+	}
+	return r.provider.simple(map[string]any{"method": "recreate", "ref": r.ID, "value": Encode(value)})
+}
+
 // StrFailure is the error message of str(obj), if it fails.
 func (r *Ref) StrFailure() string { return r.StrError }
 

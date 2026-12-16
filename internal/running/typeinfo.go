@@ -490,17 +490,25 @@ func (t *TypeInfo) noConversionNeeded(v any) bool {
 	case t.custom != nil, t.recursiveID != "":
 		return false
 	case t.abc != "":
-		if !isInstanceABC(v, t.abc) {
+		if strings.HasPrefix(t.abc, "exact:") {
+			fv, ok := v.(foreignValue)
+			if !ok || !fv.IsInstance(t.class) {
+				return false
+			}
+		} else if !isInstanceABC(v, t.abc) {
+			return false
+		}
+		if _, isStr := v.(string); isStr && t.Kind != "str" {
 			return false
 		}
 		if len(t.Nested) == 0 {
 			return true
 		}
 		if _, foreign := v.(foreignValue); foreign {
-			return false
+			return t.foreignItemsNeedNoConversion(v)
 		}
 	}
-	if fv, ok := v.(foreignValue); ok {
+	if fv, ok := v.(foreignValue); ok && t.Kind != "union" && t.Kind != "literal" && t.Kind != "any" && t.Kind != "object" {
 		return t.class != "" && len(t.Nested) == 0 && fv.IsInstance(t.class)
 	}
 	switch t.Kind {
@@ -841,6 +849,9 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 		var l *pyexpr.List
 		switch x := v.(type) {
 		case string:
+			if t.Kind == "frozenset" && x == "frozenset()" {
+				return pyexpr.NewSet(true), nil
+			}
 			name := map[string]string{"list": "list", "sequence": "Sequence", "set": "set", "frozenset": "set"}[t.Kind]
 			setOK := t.Kind == "set" || t.Kind == "frozenset"
 			parsed, err := literalEval(x, name, func(p any) bool {
@@ -871,6 +882,26 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 		if l == nil {
 			return nil, &convError{}
 		}
+		if fv, ok := v.(foreignValue); ok && t.Kind == "sequence" && (!t.mutable || fv.HasKind("MutableSequence")) {
+			// SequenceConverter keeps the object type: type(value)(converted items).
+			if len(t.Nested) == 0 {
+				return v, nil
+			}
+			items := make([]any, len(l.Items))
+			for i, it := range l.Items {
+				idx := strconv.Itoa(i)
+				c, err := t.Nested[0].Convert(it, &idx, "Item")
+				if err != nil {
+					return nil, &convError{err.Error()}
+				}
+				items[i] = c
+			}
+			out, err := fv.Recreate(pyexpr.NewList(items...))
+			if err != nil {
+				return nil, &convError{"Cannot recreate object after converting items."}
+			}
+			return out, nil
+		}
 		tuple := l.Tuple && t.Kind == "sequence" && !t.mutable
 		items := append([]any{}, l.Items...)
 		if len(t.Nested) > 0 {
@@ -888,6 +919,11 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 			}
 		}
 		if t.Kind == "set" || t.Kind == "frozenset" {
+			for _, it := range items {
+				if err := pyexpr.CheckHashable(it); err != nil {
+					return nil, &convError{err.Error()}
+				}
+			}
 			return pyexpr.NewSet(t.Kind == "frozenset", items...), nil
 		}
 		return &pyexpr.List{Items: items, Tuple: tuple}, nil
@@ -951,6 +987,10 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 		} else {
 			return nil, &convError{}
 		}
+		fv, foreign := v.(foreignValue)
+		if foreign && t.Kind == "mapping" && (!t.mutable || fv.HasKind("MutableMapping")) && len(t.Nested) < 2 {
+			return v, nil
+		}
 		out := pyexpr.NewDict()
 		for _, k := range d.Keys() {
 			val, _ := d.Get(k)
@@ -967,6 +1007,13 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 				k, val = ck, cv
 			}
 			out.Set(k, val)
+		}
+		if foreign && t.Kind == "mapping" && (!t.mutable || fv.HasKind("MutableMapping")) {
+			rec, err := fv.Recreate(out)
+			if err != nil {
+				return nil, &convError{"Cannot recreate object after converting items."}
+			}
+			return rec, nil
 		}
 		return out, nil
 	case "union":
@@ -1058,6 +1105,62 @@ func (t *TypeInfo) convertValue(v any) (any, *convError) {
 	return v, nil
 }
 
+// literalOnly tells whether s could be accepted by ast.literal_eval: the
+// only names allowed are True, False and None (and set() for an empty set).
+func literalOnly(s string) bool {
+	rs := []rune(s)
+	for i := 0; i < len(rs); {
+		c := rs[i]
+		switch {
+		case c == '\'' || c == '"':
+			q := c
+			triple := i+2 < len(rs) && rs[i+1] == q && rs[i+2] == q
+			if triple {
+				end := strings.Index(string(rs[i+3:]), strings.Repeat(string(q), 3))
+				if end < 0 {
+					return true // let the parser report it
+				}
+				i += 3 + len([]rune(string(rs[i+3:])[:end])) + 3
+				continue
+			}
+			i++
+			for i < len(rs) && rs[i] != q {
+				if rs[i] == '\\' {
+					i++
+				}
+				i++
+			}
+			i++
+		case unicode.IsDigit(c):
+			for i < len(rs) && (unicode.IsLetter(rs[i]) || unicode.IsDigit(rs[i]) || rs[i] == '_' || rs[i] == '.') {
+				i++
+			}
+		case unicode.IsLetter(c) || c == '_':
+			start := i
+			for i < len(rs) && (unicode.IsLetter(rs[i]) || unicode.IsDigit(rs[i]) || rs[i] == '_') {
+				i++
+			}
+			word := string(rs[start:i])
+			if i < len(rs) && (rs[i] == '\'' || rs[i] == '"') && len(word) <= 2 && strings.Trim(strings.ToLower(word), "rbu") == "" {
+				continue // string prefix
+			}
+			switch word {
+			case "True", "False", "None":
+			case "set":
+				rest := strings.TrimLeft(string(rs[i:]), " ")
+				if !strings.HasPrefix(rest, "()") {
+					return false
+				}
+			default:
+				return false
+			}
+		default:
+			i++
+		}
+	}
+	return true
+}
+
 // latin1 is bytes.decode('latin-1').
 func latin1(b []byte) string {
 	r := make([]rune, len(b))
@@ -1141,6 +1244,9 @@ func convertBytesValue(v any) (any, *convError) {
 
 // literalEval is TypeConverter._literal_eval.
 func literalEval(s, name string, ok func(any) bool) (any, *convError) {
+	if !literalOnly(s) {
+		return nil, &convError{"Invalid expression."}
+	}
 	v, err := pyexpr.Evaluate(s, &pyexpr.Env{Names: map[string]any{}})
 	if err != nil {
 		if pe, isPy := err.(*pyexpr.Error); isPy && pe.Type == "TypeError" {

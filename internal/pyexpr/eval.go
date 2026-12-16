@@ -1021,3 +1021,6 @@ func checkHashable(k any) error {
 	}
 	return nil
 }
+
+// CheckHashable reports TypeError for values that cannot be dict keys or set items.
+func CheckHashable(k any) error { return checkHashable(k) }

@@ -1,6 +1,7 @@
 package running
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/samautomateai/gorobot/internal/pybridge"
@@ -406,5 +407,111 @@ func TestPythonArgumentsBinding(t *testing.T) {
 	}
 	if !custom.foreign() || custom.TypeName() != "X" {
 		t.Fatal("custom type name")
+	}
+}
+
+func TestLiteralOnlyAndContainers(t *testing.T) {
+	for src, want := range map[string]bool{
+		"[1, 'a', b'x', None, True]": true, "set()": true, "{'k': (1, 2.5e3)}": true, "'''x'''": true,
+		"[len]": false, "frozenset()": false, "set([1])": false, "r'x' + u\"y\"": true, "0x1F": true, "'a\\'b'": true,
+	} {
+		if got := literalOnly(src); got != want {
+			t.Errorf("literalOnly(%q) = %v", src, got)
+		}
+	}
+	fs, _ := ParseType("frozenset")
+	if out, err := fs.Convert("frozenset()", nil, "Argument"); err != nil || pyexpr.Repr(out) != "frozenset()" {
+		t.Errorf("frozenset(): %v %v", out, err)
+	}
+	if _, err := newTypeInfo("set").Convert("({},)", nil, "Argument"); err == nil || !strings.Contains(err.Error(), "unhashable") {
+		t.Errorf("unhashable: %v", err)
+	}
+	seqInt := &TypeInfo{Name: "Sequence", Kind: "sequence", abc: "Sequence", Nested: []*TypeInfo{newTypeInfo("int")}, nestedSeen: true}
+	if seqInt.foreignItemsNeedNoConversion(int64(1)) {
+		t.Error("non foreign")
+	}
+	m := &TypeInfo{Name: "Mapping", Kind: "mapping", abc: "Mapping", Nested: []*TypeInfo{newTypeInfo("int"), newTypeInfo("int")}, nestedSeen: true}
+	if m.foreignItemsNeedNoConversion("x") || (&TypeInfo{Kind: "int"}).foreignItemsNeedNoConversion("x") {
+		t.Error("foreign items")
+	}
+	if seqInt.noConversionNeeded("[1]") {
+		t.Error("string is not a sequence argument")
+	}
+}
+
+const containerLib = `
+from collections import deque
+from collections.abc import Mapping, Sequence
+
+
+class Items(Sequence):
+    def __init__(self, items):
+        self.items = list(items)
+    def __getitem__(self, i):
+        return self.items[i]
+    def __len__(self):
+        return len(self.items)
+
+
+class NoArgs(Sequence):
+    def __init__(self):
+        self.items = ["1"]
+    def __getitem__(self, i):
+        return self.items[i]
+    def __len__(self):
+        return 1
+
+
+def make_deque():
+    return deque([1, 2])
+
+def make_items():
+    return Items(["1", "2"])
+
+def make_noargs():
+    return NoArgs()
+
+def same(value: Sequence[int], original):
+    return value is original
+
+def converted(value: Sequence[int]):
+    return [type(value).__name__, list(value)]
+
+def mapping(value: Mapping[str, int]):
+    return dict(value)
+`
+
+func TestForeignContainerConversion(t *testing.T) {
+	if pybridge.Executable() == "" {
+		t.Skip("no Python interpreter")
+	}
+	got := runSource(t, `*** Settings ***
+Library    ContainerLib.py
+
+*** Test Cases ***
+Kept
+    ${d} =    Make Deque
+    ${same} =    Same    ${d}    ${d}
+    Should Be True    ${same}
+
+Recreated
+    ${i} =    Make Items
+    ${v} =    Converted    ${i}
+    Should Be Equal    ${v}    ${{['Items', [1, 2]]}}
+    ${m} =    Mapping    {'a': '1'}
+    Should Be Equal    ${m}    ${{{'a': 1}}}
+
+Cannot recreate
+    ${n} =    Make Noargs
+    Converted    ${n}
+`, Options{}, map[string]string{"ContainerLib.py": containerLib})
+	for name, tr := range got {
+		if name == "Cannot recreate" {
+			if tr.Status != FAIL || !strings.Contains(tr.Message, "Cannot recreate object after converting items.") {
+				t.Errorf("%s: %q", name, tr.Message)
+			}
+		} else if tr.Status != PASS {
+			t.Errorf("%s: %s %q", name, tr.Status, tr.Message)
+		}
 	}
 }

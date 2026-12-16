@@ -559,6 +559,7 @@ type foreignValue interface {
 	Coerce(kind string) (any, error)
 	StrFailure() string
 	IsInstance(class string) bool
+	Recreate(value any) (any, error)
 }
 
 // isInstanceABC is isinstance(value, abc) for the abstract base classes that
@@ -573,9 +574,14 @@ func isInstanceABC(v any, abc string) bool {
 		case int64, bool, *pyexpr.BigInt:
 			return true
 		}
-	case "Real":
+	case "Real", "Complex", "Number":
 		switch v.(type) {
 		case int64, bool, float64, *pyexpr.BigInt:
+			return true
+		}
+	case "Rational":
+		switch v.(type) {
+		case int64, bool, *pyexpr.BigInt:
 			return true
 		}
 	case "Sequence", "MutableSequence", "Collection":
@@ -601,6 +607,41 @@ func isInstanceABC(v any, abc string) bool {
 	case "PathLike", "PurePath":
 		_, ok := v.(*pyexpr.Path)
 		return ok
+	}
+	return false
+}
+
+// foreignItemsNeedNoConversion checks the items of a foreign container
+// against nested types (no_conversion_needed of container converters).
+func (t *TypeInfo) foreignItemsNeedNoConversion(v any) bool {
+	switch t.Kind {
+	case "mapping", "dict":
+		d, ok := dictLike(v)
+		if !ok || len(t.Nested) != 2 {
+			return false
+		}
+		for _, k := range d.Keys() {
+			val, _ := d.Get(k)
+			if !t.Nested[0].noConversionNeeded(k) || !t.Nested[1].noConversionNeeded(val) {
+				return false
+			}
+		}
+		return true
+	case "sequence", "list", "set", "frozenset":
+		ll, ok := v.(pyexpr.ListLike)
+		if !ok {
+			return false
+		}
+		items, isList, err := ll.AsList()
+		if err != nil || !isList {
+			return false
+		}
+		for _, it := range items {
+			if !t.Nested[0].noConversionNeeded(it) {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }

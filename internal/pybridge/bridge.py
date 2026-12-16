@@ -876,7 +876,8 @@ _ABC_KINDS = [
 
 
 _ABC_NAMES = [
-    ("Integral", numbers.Integral), ("Real", numbers.Real), ("Sequence", collections.abc.Sequence),
+    ("Integral", numbers.Integral), ("Rational", numbers.Rational), ("Real", numbers.Real),
+    ("Complex", numbers.Complex), ("Number", numbers.Number), ("Sequence", collections.abc.Sequence),
     ("MutableSequence", collections.abc.MutableSequence), ("Mapping", collections.abc.Mapping),
     ("MutableMapping", collections.abc.MutableMapping), ("Set", collections.abc.Set),
     ("MutableSet", collections.abc.MutableSet), ("Collection", collections.abc.Collection),
@@ -979,11 +980,15 @@ class _Describer:
         except TypeError:
             kind = None
         desc = {}
+        if hint in (collections.abc.Sequence, collections.abc.Mapping):
+            desc["abc"] = hint.__name__
         if kind is None and isinstance(hint, type):
             kind = next((k for base, k in _ABC_KINDS if issubclass(hint, base)), "")
             if kind:
                 # isinstance checks use the hint itself (abstract base classes, subclasses).
-                desc["abc"] = next((n for n, base in _ABC_NAMES if base is hint), "") or "exact:" + hint.__name__
+                desc["abc"] = next((n for n, base in _ABC_NAMES if base is hint), "") or (
+                    "PurePath" if issubclass(hint, pathlib.PurePath) and not issubclass(hint, pathlib.Path)
+                    else "exact:" + hint.__name__)
                 desc["mutable"] = issubclass(hint, (collections.abc.MutableSequence, collections.abc.MutableMapping,
                                                     collections.abc.MutableSet))
         name = "Any" if hint is typing.Any else _type_repr(hint) if isinstance(hint, type) else str(hint)
@@ -1772,6 +1777,9 @@ def _dispatch(request):
         elif method == "setattr":
             setattr(_REFS[request["ref"]], request["name"], decode(request.get("value")))
             response["result"] = None
+        elif method == "recreate":
+            original = _REFS[request["ref"]]
+            response["result"] = encode(type(original)(decode(request["value"])))
         elif method == "coerce":
             response["result"] = encode(_coerce(_REFS[request["ref"]], request["kind"]))
         elif method == "convert":
