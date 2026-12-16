@@ -569,61 +569,33 @@ def _pop_instance(handle):
         _STATE["libraries"][handle] = info["cache"].pop()
 
 
-def _library_listeners(handle):
-    """ROBOT_LIBRARY_LISTENER of the current instance as listener descriptions."""
+def _library_listeners(handle, candidates):
+    """ROBOT_LIBRARY_LISTENER of the current instance; strings are imported by the engine."""
     listener = getattr(_instance(handle), "ROBOT_LIBRARY_LISTENER", None)
     if listener is None:
         return []
     listeners = list(listener) if _is_list_like(listener) else [listener]
-    return [_listener_descriptor(item, library=True) for item in listeners]
+    return [{"string": item} if isinstance(item, str) else _listener_descriptor(item, candidates)
+            for item in listeners]
 
 
-_LISTENER_EVENTS = ("start_suite", "end_suite", "start_test", "end_test", "start_keyword", "end_keyword",
-                    "log_message", "message", "output_file", "log_file", "report_file", "xunit_file", "close")
-
-
-def _listener_descriptor(listener, library=False, args=(), paths=()):
-    """ListenerFacade: import string listeners and describe the events."""
-    if isinstance(listener, str):
-        name, largs = _split_args_from_name_or_path(listener)
-        listener, _ = _import(name, largs, [])
+def _listener_descriptor(listener, candidates):
+    """Registers a listener and reports its API version and which of the
+    candidate methods it has; the engine validates and maps events."""
     libraries = _STATE["libraries"]
     handle = str(len(libraries) + 1)
     libraries[handle] = listener
-    version = getattr(listener, "ROBOT_LISTENER_API_VERSION", 3)
+    version = getattr(listener, "ROBOT_LISTENER_API_VERSION", _NOT_SET)
+    return {"handle": handle, "name": _listener_name(listener),
+            "has_version": version is not _NOT_SET, "version": None if version is _NOT_SET else version,
+            "methods": [c for c in candidates if _truthy_attr(listener, c)]}
+
+
+def _truthy_attr(obj, name):
     try:
-        version = int(version)
-    except (TypeError, ValueError):
-        raise ValueError(f"Listener '{_listener_name(listener)}' uses unsupported API version '{version}'.")
-    if version not in (2, 3):
-        raise ValueError(f"Listener '{_listener_name(listener)}' uses unsupported API version '{version}'.")
-    events = []
-    for event in _LISTENER_EVENTS:
-        method = None
-        candidates = [event, "".join([event.split("_")[0]] + [t.capitalize() for t in event.split("_")[1:]])]
-        if library:
-            candidates += ["_" + c for c in candidates]
-        for candidate in candidates:
-            attr = getattr(listener, candidate, None)
-            if callable(attr):
-                method = candidate
-                break
-        if method:
-            events.append(event)
-            _STATE["listener_methods"][(handle, event)] = method
-    return {"handle": handle, "version": version, "events": events}
-
-
-def _split_args_from_name_or_path(name):
-    """robot.utils.split_args_from_name_or_path."""
-    if os.path.exists(name):
-        return name, []
-    sep = ";" if ";" in name else ":"
-    if sep == ":" and len(name) > 2 and name[1] == ":" and name[2] in "/\\":
-        head, *args = name[2:].split(sep)
-        return name[:2] + head, args
-    head, *args = name.split(sep)
-    return head, args
+        return bool(getattr(obj, name, None))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _listener_name(listener):
@@ -1391,7 +1363,7 @@ def _capture_stdout():
             _log(line, level)
 
 
-_STATE = {"libraries": {}, "scopes": {}, "listener_methods": {}}
+_STATE = {"libraries": {}, "scopes": {}}
 
 
 def _dispatch(request):
@@ -1428,7 +1400,9 @@ def _dispatch(request):
             _pop_instance(request["handle"])
             response["result"] = None
         elif method == "library_listeners":
-            response["result"] = encode(_library_listeners(request["handle"]))
+            response["result"] = encode(_library_listeners(request["handle"], request.get("candidates") or []))
+        elif method == "library_instance_listener":
+            response["result"] = encode(_listener_descriptor(_instance(request["handle"]), request.get("candidates") or []))
         elif method == "copy":
             # TestLibrary.copy(name=alias): same code, own instance handling.
             source = request["handle"]
@@ -1486,26 +1460,24 @@ def _dispatch(request):
             response["result"] = encode(_variables(request["path"], (request.get("args") or [])))
         elif method == "listener":
             target, _ = _import(request["name"], request.get("args") or [], request.get("paths") or [])
-            response["result"] = encode(_listener_descriptor(target))
+            response["result"] = encode(_listener_descriptor(target, request.get("candidates") or []))
         elif method == "event":
-            target = libraries[request["handle"]]
-            func = getattr(target, _STATE["listener_methods"].get((request["handle"], request["event"]), request["event"]))
+            # The engine decides the method and the call shape: "payload" is
+            # the value as is, "name" its name item and "model" a model object.
+            func = getattr(libraries[request["handle"]], request["attr"])
             payload = decode(request.get("payload"))
-            if request["event"] in ("close",):
-                func()
-            elif request["event"] in ("output_file", "log_file", "report_file", "xunit_file"):
-                func(payload)
-            elif request["version"] == 2:
-                if request["event"] in ("log_message", "message"):
-                    func(payload)
+            model = []
+            args = []
+            for kind in request.get("call") or []:
+                if kind == "model":
+                    if not model:
+                        model.append(_namespace(payload))
+                    args.append(model[0])
+                elif kind == "name":
+                    args.append(payload.get("name"))
                 else:
-                    func(payload.get("name"), payload)
-            else:
-                obj = _namespace(payload)
-                if request["event"] in ("log_message", "message"):
-                    func(obj)
-                else:
-                    func(obj, obj)
+                    args.append(payload)
+            func(*args)
             response["result"] = None
         elif method == "getattr":
             response["result"] = encode(getattr(_REFS[request["ref"]], request["name"]))

@@ -553,24 +553,6 @@ func (p *Provider) PopInstance(handle string) error {
 	return err
 }
 
-// LibraryListeners returns the listeners of the library's current instance
-// (ROBOT_LIBRARY_LISTENER), creating the instance if needed.
-func (p *Provider) LibraryListeners(handle string) ([]*Listener, error) {
-	v, err := p.simple(map[string]any{"method": "library_listeners", "handle": handle})
-	if err != nil {
-		return nil, err
-	}
-	var out []*Listener
-	if list, ok := v.(*pyexpr.List); ok {
-		for _, d := range list.Items {
-			if dd, ok := d.(*pyexpr.Dict); ok {
-				out = append(out, listenerFromDict(dd))
-			}
-		}
-	}
-	return out, nil
-}
-
 // ConvertCustom runs custom argument converter index of a library. Status
 // is "ok" (out is the result), "rejected" (the converter does not accept
 // the value's type) or "error" (msg is the error, already formatted).
@@ -909,48 +891,14 @@ func (r *byteReader) Read(p []byte) (int, error) {
 
 func bytesReader(b []byte) io.Reader { return &byteReader{b: b} }
 
-// Listener is a Python listener instance in the provider.
-type Listener struct {
-	Handle  string
-	Version int
-	Events  map[string]bool
-}
-
-// ImportListener loads a Python listener class or module.
-func (p *Provider) ImportListener(name string, args []any, paths []string) (*Listener, error) {
-	enc := make([]any, len(args))
-	for i, a := range args {
-		enc[i] = Encode(a)
-	}
-	p.pending = args
-	defer func() { p.pending = nil }()
-	v, err := p.simple(map[string]any{"method": "listener", "name": name, "args": enc, "paths": paths})
-	if err != nil {
-		return nil, err
-	}
-	return listenerFromDict(v.(*pyexpr.Dict)), nil
-}
-
-func listenerFromDict(d *pyexpr.Dict) *Listener {
-	handle, _ := d.Get("handle")
-	version, _ := d.Get("version")
-	events, _ := d.Get("events")
-	n, _ := version.(int64)
-	l := &Listener{Handle: pyexpr.Str(handle), Version: int(n), Events: map[string]bool{}}
-	if list, ok := events.(*pyexpr.List); ok {
-		for _, e := range list.Items {
-			l.Events[pyexpr.Str(e)] = true
-		}
-	}
-	return l
-}
-
 // Event sends a listener event; callbacks let listeners run keywords.
 func (p *Provider) Event(l *Listener, event string, payload any, cb Callback) ([]Log, error) {
-	if !l.Events[event] {
+	attr, ok := l.methods[event]
+	if !ok {
 		return nil, nil
 	}
-	resp, err := p.request(map[string]any{"method": "event", "handle": l.Handle, "event": event, "version": l.Version, "payload": Encode(payload)}, cb)
+	resp, err := p.request(map[string]any{"method": "event", "handle": l.Handle, "attr": attr,
+		"call": listenerCall(event, l.Version), "payload": Encode(payload)}, cb)
 	if err != nil {
 		return nil, err
 	}

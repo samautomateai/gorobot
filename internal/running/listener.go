@@ -135,7 +135,7 @@ func boolStr(b bool) string {
 // loadListeners imports Python listeners given as NAME[:arg[:arg]] or path.
 func (r *Runner) loadListeners() {
 	for _, spec := range r.opts.Listeners {
-		name, args := splitListenerSpec(spec)
+		name, args := pybridge.SplitArgsFromNameOrPath(spec)
 		if err := r.ensurePython(); err != nil {
 			r.reportError("Taking listener '" + name + "' into use failed: " + err.Error())
 			continue
@@ -161,20 +161,6 @@ func (r *Runner) loadListeners() {
 		}
 		r.extraListeners = append(r.extraListeners, &pyListener{r: r, l: l})
 	}
-}
-
-func splitListenerSpec(spec string) (string, []string) {
-	sep := ":"
-	if strings.Contains(spec, ";") {
-		sep = ";"
-	}
-	// Keep Windows drive letters such as C:\path\listener.py intact.
-	if len(spec) > 2 && spec[1] == ':' && (spec[2] == '\\' || spec[2] == '/') && sep == ":" {
-		rest := strings.Split(spec[2:], sep)
-		return spec[:2] + rest[0], rest[1:]
-	}
-	parts := strings.Split(spec, sep)
-	return parts[0], parts[1:]
 }
 
 // OutputWritten notifies listeners about a written output file.

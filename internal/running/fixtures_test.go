@@ -347,10 +347,10 @@ def close():
 	if !sawBug || !sawMissing {
 		t.Fatalf("listener errors not reported: %v", r.Errors())
 	}
-	if n, a := splitListenerSpec(`C:\x\l.py:arg`); n != `C:\x\l.py` || len(a) != 1 {
+	if n, a := pybridge.SplitArgsFromNameOrPath(`C:\x\l.py:arg`); n != `C:\x\l.py` || len(a) != 1 {
 		t.Fatalf("windows spec: %s %v", n, a)
 	}
-	if n, a := splitListenerSpec("mod;a;b"); n != "mod" || len(a) != 2 {
+	if n, a := pybridge.SplitArgsFromNameOrPath("mod;a;b"); n != "mod" || len(a) != 2 {
 		t.Fatalf("semicolon spec: %s %v", n, a)
 	}
 }
